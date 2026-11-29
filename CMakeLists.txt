@@ -1,18 +1,46 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.1.0 LANGUAGES CXX)
+project(SakuraEngine VERSION 0.3.0 LANGUAGES C CXX)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
-option(SAKURA_BUILD_TESTS "Build the dependency-free core tests" ON)
+option(SAKURA_BUILD_STUDIO_CLI "Build the dependency-free multi-threaded C++20 reference renderer CLI" ON)
+option(SAKURA_BUILD_WALNUT_EDITOR "Build the StudioCherno/Walnut Dear ImGui Docking Anime Editor" ON)
+option(SAKURA_BUILD_TESTS "Build the core, Wicked-anime, VFX, Lua, Audio, Network, Packager & Walnut tests" ON)
 
+set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+find_package(Threads REQUIRED)
+
+# Embedded Lua 5.4.7 VM (mirrors Wicked Engine's WickedEngine/LUA)
+file(GLOB SAKURA_LUA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
+add_library(sakura_lua STATIC ${SAKURA_LUA_SOURCES})
+target_include_directories(sakura_lua PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua")
+if(UNIX AND NOT APPLE)
+    target_compile_definitions(sakura_lua PRIVATE LUA_USE_POSIX)
+endif()
+
+# Core Engine + Wicked Anime + Animation + VFX + ShaderGraph + Audio + Lua + Networking + Packager
 add_library(sakura_core
     src/core/Math.cpp
     src/core/Scene.cpp
+    src/anime/WickedAnimeSystems.cpp
+    src/anime/WickedAnimeRig.cpp
+    src/engine/ECSAnimation.cpp
+    src/engine/VFXSystem.cpp
+    src/engine/ShaderGraph.cpp
+    src/engine/AudioSystem.cpp
+    src/engine/LuaScripting.cpp
+    src/engine/Networking.cpp
+    src/engine/AssetPackaging.cpp
+    src/renderer/SoftwareRenderer.cpp
 )
 target_include_directories(sakura_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(sakura_core PUBLIC Threads::Threads sakura_lua)
+if(UNIX)
+    target_link_libraries(sakura_core PUBLIC m dl)
+endif()
 target_compile_features(sakura_core PUBLIC cxx_std_20)
 if(MSVC)
     target_compile_options(sakura_core PRIVATE /W4 /permissive-)
@@ -20,10 +48,45 @@ else()
     target_compile_options(sakura_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+# StudioCherno/Walnut + Dear ImGui Docking Library & SakuraEditor
+add_library(sakura_walnut STATIC
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/imgui_demo.cpp
+    third_party/walnut/Walnut/Application.cpp
+    third_party/walnut/Walnut/Image.cpp
+    third_party/walnut/Walnut/Random.cpp
+    third_party/walnut/Walnut/Input/Input.cpp
+    src/editor/SakuraWalnutEditor.cpp
+)
+target_include_directories(sakura_walnut PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/walnut"
+)
+target_link_libraries(sakura_walnut PUBLIC sakura_core)
+
+if(SAKURA_BUILD_WALNUT_EDITOR)
+    add_executable(SakuraWalnutEditor src/editor/SakuraEditorMain.cpp)
+    target_link_libraries(SakuraWalnutEditor PRIVATE sakura_walnut)
+endif()
+
+if(SAKURA_BUILD_STUDIO_CLI)
+    add_executable(SakuraStudioCLI src/cli/SakuraStudioCLI.cpp)
+    target_link_libraries(SakuraStudioCLI PRIVATE sakura_core)
+    if(MSVC)
+        target_compile_options(SakuraStudioCLI PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(SakuraStudioCLI PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
 if(SAKURA_BUILD_TESTS)
     enable_testing()
     add_executable(sakura_core_tests tests/CoreTests.cpp)
-    target_link_libraries(sakura_core_tests PRIVATE sakura_core)
+    target_link_libraries(sakura_core_tests PRIVATE sakura_walnut sakura_core)
     add_test(NAME sakura_core_tests COMMAND sakura_core_tests)
 endif()
 
@@ -81,11 +144,10 @@ if(SAKURA_BUILD_VULKAN_DEMO)
         if(MSVC)
             target_compile_options(SakuraEngine PRIVATE /W4 /permissive-)
         else()
-            # Vulkan's C structs are intentionally zero-initialized by sType-first aggregates.
             target_compile_options(SakuraEngine PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
         endif()
         add_dependencies(SakuraEngine sakura_shaders)
     else()
-        message(WARNING "Vulkan SDK and/or GLFW 3.3 was not found. The interactive Vulkan demo is skipped; sakura_core and its tests remain available. Install both dependencies and reconfigure to build SakuraEngine.")
+        message(WARNING "Vulkan SDK and/or GLFW 3.3 was not found. The interactive Vulkan demo is skipped; sakura_core, SakuraWalnutEditor, SakuraStudioCLI, and tests remain available.")
     endif()
 endif()

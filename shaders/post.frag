@@ -350,8 +350,11 @@ vec3 agxToneMap(vec3 val) {
     val = agx_mat * max(val, vec3(1e-6));
     val = clamp(log2(val), -12.47393, 4.026069);
     val = (val - (-12.47393)) / (4.026069 - (-12.47393));
-    val = agxDefaultContrastApprox(val);
+    val = pow(clamp(agxDefaultContrastApprox(val), 0.0, 1.0), vec3(2.2));
     val = agx_mat_inv * val;
+    val = pow(clamp(val, 0.0, 1.0), vec3(1.28));
+    float agxLum = luma(val);
+    val = mix(vec3(agxLum), val, 1.34);
     return clamp(val, 0.0, 1.0);
 }
 
@@ -421,9 +424,52 @@ vec3 applyDepthOfField(vec2 uv, vec3 sharpCol, float centerDepth) {
     return mix(sharpCol, accum / max(wSum, 1e-4), cocCenter);
 }
 
+// Ported from Wicked Engine's WickedEngine/shaders/outlinePS.hlsl:
+// 3x3 Sobel depth + surface-normal discontinuity cartoon outline.
+vec4 computeWickedCartoonOutline(vec2 uv) {
+    float thickness = scene.outlineOverride.w;
+    if (thickness <= 0.01) return vec4(0.0);
+
+    vec4 centerG = texture(hdrGBufTex, uv);
+    float middle = centerG.w;
+    if (middle <= 0.01 || middle >= 180.0) return vec4(0.0);
+
+    vec2 ox = vec2(thickness * pp.texelSize.x, 0.0);
+    vec2 oy = vec2(0.0, thickness * pp.texelSize.y);
+
+    float g00 = texture(hdrGBufTex, uv - oy - ox).w;
+    float g01 = texture(hdrGBufTex, uv - oy).w;
+    float g02 = texture(hdrGBufTex, uv - oy + ox).w;
+    float g10 = texture(hdrGBufTex, uv - ox).w;
+    float g12 = texture(hdrGBufTex, uv + ox).w;
+    float g20 = texture(hdrGBufTex, uv + oy - ox).w;
+    float g21 = texture(hdrGBufTex, uv + oy).w;
+    float g22 = texture(hdrGBufTex, uv + oy + ox).w;
+
+    float sx = -g00 - 2.0 * g01 - g02 + g20 + 2.0 * g21 + g22;
+    float sy = -g00 - 2.0 * g10 - g20 + g02 + 2.0 * g12 + g22;
+    float depthGrad = sqrt(sx * sx + sy * sy);
+    float depthEdge = smoothstep(0.10 * middle, 0.22 * middle, depthGrad);
+
+    vec3 nL = normalize(texture(hdrGBufTex, uv - ox).xyz);
+    vec3 nR = normalize(texture(hdrGBufTex, uv + ox).xyz);
+    vec3 nU = normalize(texture(hdrGBufTex, uv - oy).xyz);
+    vec3 nD = normalize(texture(hdrGBufTex, uv + oy).xyz);
+    float normDiff = (1.0 - clamp(dot(nL, nR), -1.0, 1.0)) + (1.0 - clamp(dot(nU, nD), -1.0, 1.0));
+    float normEdge = smoothstep(0.55, 1.05, normDiff) * (1.0 - smoothstep(4.5, 12.0, middle));
+
+    float edge = max(depthEdge, normEdge * 0.72);
+    return vec4(scene.outlineOverride.rgb, edge * 0.88);
+}
+
 void main() {
     vec3 col = sampleHybridAA8(inUV);
     float centerDepth = texture(hdrGBufTex, inUV).w;
+
+    if (pp.flags.z == 0u) {
+        vec4 wickedOutline = computeWickedCartoonOutline(inUV);
+        col = mix(col, wickedOutline.rgb, wickedOutline.a);
+    }
 
     if (pp.flags.z == 0u && pp.dofParams.x > 0.5) {
         col = applyDepthOfField(inUV, col, centerDepth);
@@ -505,6 +551,22 @@ void main() {
     if (pp.colorGrade2.z > 1e-4) {
         float gn = fract(sin(dot(inUV * pp.texelSize.zw + scene.envParams.x * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
         col = clamp(col + gn * pp.colorGrade2.z, 0.0, 1.0);
+    }
+
+    // Optional Manga Radial Speed-Lines & Shadow Screentone Overlay (pp.flags.w >= 2u)
+    if (pp.flags.w >= 2u) {
+        vec2 dv = (inUV - vec2(0.5, 0.42)) * vec2(pp.texelSize.z / max(pp.texelSize.w, 1.0), 1.0);
+        float dist = length(dv);
+        if (dist > 0.42) {
+            float ang = atan(dv.y, dv.x);
+            float sector = floor((ang + 3.14159265) / 6.2831853 * 130.0);
+            float h = fract(sin(sector * 91.7 + floor(scene.envParams.x * 24.0) * 13.3) * 43758.5453);
+            if (h > 0.70) {
+                float af = abs(fract((ang + 3.14159265) / 6.2831853 * 130.0) - 0.5) * 2.0;
+                float mask = (1.0 - smoothstep(0.15, 0.72, af)) * smoothstep(0.42, 0.88, dist);
+                col = mix(col, vec3(0.98, 0.96, 1.0), mask * 0.65);
+            }
+        }
     }
 
     outColor = vec4(col, 1.0);

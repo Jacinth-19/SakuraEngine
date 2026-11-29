@@ -209,7 +209,44 @@ void main() {
     }
 
     float shadow = floorShadow(inLightClipPos);
-    col *= mix(0.45, 1.0, shadow);
+
+    // Wicked Engine analytical Capsule Soft Shadows (capsuleShadowHF.hlsli: Oat & Sander 2007)
+    // Controlled via scene.skyTopColor.a (0 = off, >0 = 1 - fade)
+    if (scene.skyTopColor.a > 0.01) {
+        vec3 coneDir = normalize(scene.lightDir.xyz);
+        float coneAngle = 0.58;
+        float cosCone = cos(coneAngle);
+        const vec3 capA[3] = vec3[](vec3(0.0, 0.98, 0.0), vec3(-0.14, 0.08, 0.03), vec3(0.14, 0.08, 0.03));
+        const vec3 capB[3] = vec3[](vec3(0.0, 1.85, 0.0), vec3(-0.135, 0.88, 0.0), vec3(0.135, 0.88, 0.0));
+        const float capR[3] = float[](0.25, 0.115, 0.115);
+        float capShadow = 1.0;
+        for (int ci = 0; ci < 3; ++ci) {
+            vec3 ld = capB[ci] - capA[ci];
+            vec3 l0 = capA[ci] - inWorldPos;
+            float a = dot(coneDir, ld);
+            float denom = max(dot(ld, ld) - a * a, 1e-5);
+            float t = clamp(dot(l0, coneDir * a - ld) / denom, 0.0, 1.0);
+            vec3 occluder = (capA[ci] + ld * t) - inWorldPos;
+            float len2 = max(dot(occluder, occluder), 1e-5);
+            float cosPhi = dot(occluder * inversesqrt(len2), coneDir);
+            float cosTheta = sqrt(len2 / (capR[ci] * capR[ci] + len2));
+            float r1 = acos(clamp(cosTheta, 0.0, 1.0));
+            float d = acos(clamp(cosPhi, -1.0, 1.0));
+            float inter = 0.0;
+            if (min(r1, coneAngle) <= max(r1, coneAngle) - d) {
+                inter = 1.0 - max(cosTheta, cosCone);
+            } else if (r1 + coneAngle > d) {
+                float dl = abs(r1 - coneAngle);
+                float x = 1.0 - clamp((d - dl) / max(r1 + coneAngle - dl, 1e-4), 0.0, 1.0);
+                inter = x * x * (-2.0 * x + 3.0) * (1.0 - max(cosTheta, cosCone));
+            }
+            float occ = clamp(1.0 - inter / max(1.0 - cosCone, 1e-4), 0.0, 1.0);
+            capShadow *= occ;
+        }
+        shadow = min(shadow, mix(1.0, capShadow, clamp(scene.skyTopColor.a, 0.0, 1.0)));
+    }
+
+    col *= mix(0.42, 1.0, shadow);
 
     float lineAlpha = max(max(minor, major), max(axisX, axisZ));
     float shadowDarkness = (1.0 - shadow) * 0.58;

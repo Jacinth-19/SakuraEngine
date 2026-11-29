@@ -1,5 +1,6 @@
 #include "sakura/vulkan/Application.hpp"
 
+#include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Scene.hpp"
 
 #include <vulkan/vulkan.h>
@@ -195,22 +196,28 @@ private:
     BufferResource skinBuffer_{};
     BufferResource morphBuffer_{};
     BufferResource activeMorphBuffer_{};
+    anime::WickedAnimeRig animeRig_{};
     DemoScene demoScene_{};
+    std::vector<anime::ComputedDrawCall> currentDraws_{};
     std::vector<MeshResource> meshes_;
     std::vector<MaterialResource> materials_;
 
-    float orbitYaw_{0.40f};
-    float orbitPitch_{0.22f};
-    float orbitDistance_{5.8f};
+    float orbitYaw_{0.36f};
+    float orbitPitch_{0.18f};
+    float orbitDistance_{4.6f};
     int debugMode_{0};
     int vfxType_{0};
     int toneMapMode_{1};
-    int rtxTier_{1};
+    int rtxTier_{2};
+    int emotionIndex_{0};
     bool pulseEnabled_{false};
     bool matcapEnabled_{false};
-    bool blushEnabled_{false};
+    bool blushEnabled_{true};
     bool dofEnabled_{false};
     bool shadowsEnabled_{true};
+    bool capsuleShadowsEnabled_{true};
+    bool cartoonOutlineEnabled_{true};
+    bool lookAtCameraEnabled_{true};
     bool aaEnabled_{true};
 
     void initWindow() {
@@ -1136,19 +1143,26 @@ private:
     }
 
     void createDemoResources() {
-        demoScene_ = makeDemoScene();
+        animeRig_ = anime::WickedAnimeRig::createShowcase();
+        demoScene_ = animeRig_.scene;
         if (demoScene_.materials.size() > kMaxMaterialCount) throw std::runtime_error("Demo exceeds the configured material descriptor budget.");
         meshes_.reserve(demoScene_.meshes.size());
-        for (const MeshData& mesh : demoScene_.meshes) {
-            if (mesh.vertices.empty() || mesh.indices.empty()) throw std::runtime_error("A demo mesh has no geometry.");
+        for (std::size_t i = 0; i < demoScene_.meshes.size(); ++i) {
+            const MeshData& mesh = demoScene_.meshes[i];
+            const bool dynamicTrail = (i == animeRig_.trailMeshIndex);
+            if (!dynamicTrail && (mesh.vertices.empty() || mesh.indices.empty())) {
+                throw std::runtime_error("A demo mesh has no geometry.");
+            }
             MeshResource gpu;
             gpu.vertexCount = static_cast<std::uint32_t>(mesh.vertices.size());
             gpu.indexCount = static_cast<std::uint32_t>(mesh.indices.size());
+            const std::size_t vCap = dynamicTrail ? std::max<std::size_t>(mesh.vertices.size(), 512u) : mesh.vertices.size();
+            const std::size_t iCap = dynamicTrail ? std::max<std::size_t>(mesh.indices.size(), 2048u) : mesh.indices.size();
             const VkMemoryPropertyFlags hostMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            gpu.vertices = createBuffer(sizeof(Vertex) * mesh.vertices.size(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, hostMemory);
-            gpu.indices = createBuffer(sizeof(std::uint32_t) * mesh.indices.size(), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, hostMemory);
-            writeBuffer(gpu.vertices, mesh.vertices.data(), sizeof(Vertex) * mesh.vertices.size());
-            writeBuffer(gpu.indices, mesh.indices.data(), sizeof(std::uint32_t) * mesh.indices.size());
+            gpu.vertices = createBuffer(sizeof(Vertex) * vCap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, hostMemory);
+            gpu.indices = createBuffer(sizeof(std::uint32_t) * iCap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, hostMemory);
+            if (!mesh.vertices.empty()) writeBuffer(gpu.vertices, mesh.vertices.data(), sizeof(Vertex) * mesh.vertices.size());
+            if (!mesh.indices.empty()) writeBuffer(gpu.indices, mesh.indices.data(), sizeof(std::uint32_t) * mesh.indices.size());
             meshes_.push_back(gpu);
         }
     }
@@ -1587,27 +1601,46 @@ private:
         if (keyPressed(GLFW_KEY_H)) shadowsEnabled_ = !shadowsEnabled_;
         if (keyPressed(GLFW_KEY_P)) pulseEnabled_ = !pulseEnabled_;
         if (keyPressed(GLFW_KEY_A)) aaEnabled_ = !aaEnabled_;
+        if (keyPressed(GLFW_KEY_C)) capsuleShadowsEnabled_ = !capsuleShadowsEnabled_;
+        if (keyPressed(GLFW_KEY_O)) cartoonOutlineEnabled_ = !cartoonOutlineEnabled_;
+        if (keyPressed(GLFW_KEY_L)) lookAtCameraEnabled_ = !lookAtCameraEnabled_;
+        if (keyPressed(GLFW_KEY_F)) animeRig_.expressions.forceTalking = !animeRig_.expressions.forceTalking;
+        if (keyPressed(GLFW_KEY_R)) animeRig_.springs.resetAll(animeRig_.lastRootMatrix, animeRig_.lastHeadMatrix);
+        if (keyPressed(GLFW_KEY_E)) {
+            static constexpr std::array<anime::ExpressionPreset, 6> kPresets{
+                anime::ExpressionPreset::Happy, anime::ExpressionPreset::Surprised,
+                anime::ExpressionPreset::Angry, anime::ExpressionPreset::Sad,
+                anime::ExpressionPreset::Relaxed, anime::ExpressionPreset::Neutral};
+            emotionIndex_ = (emotionIndex_ + 1) % static_cast<int>(kPresets.size());
+            animeRig_.config.activeEmotion = kPresets[static_cast<std::size_t>(emotionIndex_)];
+            animeRig_.applyConfig(animeRig_.config);
+        }
 
         const float cameraSpeed = 1.15f * deltaSeconds;
         if (keyDown(GLFW_KEY_LEFT)) orbitYaw_ -= cameraSpeed;
         if (keyDown(GLFW_KEY_RIGHT) || keyDown(GLFW_KEY_D)) orbitYaw_ += cameraSpeed;
         if (keyDown(GLFW_KEY_UP)) orbitPitch_ = std::min(1.15f, orbitPitch_ + cameraSpeed);
         if (keyDown(GLFW_KEY_DOWN)) orbitPitch_ = std::max(-0.12f, orbitPitch_ - cameraSpeed);
-        if (keyDown(GLFW_KEY_W)) orbitDistance_ = std::max(3.1f, orbitDistance_ - deltaSeconds * 2.0f);
+        if (keyDown(GLFW_KEY_W)) orbitDistance_ = std::max(2.2f, orbitDistance_ - deltaSeconds * 2.0f);
         if (keyDown(GLFW_KEY_S)) orbitDistance_ = std::min(10.5f, orbitDistance_ + deltaSeconds * 2.0f);
+    }
+
+    Vec3 currentCameraPosition() const noexcept {
+        const Vec3 target{0.0f, 1.38f, 0.0f};
+        const float cp = std::cos(orbitPitch_);
+        return {
+            target.x + std::sin(orbitYaw_) * cp * orbitDistance_,
+            target.y + std::sin(orbitPitch_) * orbitDistance_,
+            target.z + std::cos(orbitYaw_) * cp * orbitDistance_};
     }
 
     SceneUniform makeSceneUniform(float elapsedSeconds) const {
         SceneUniform scene{};
-        const Vec3 target{0.0f, 1.18f, 0.0f};
-        const float cp = std::cos(orbitPitch_);
-        const Vec3 cameraPosition{
-            target.x + std::sin(orbitYaw_) * cp * orbitDistance_,
-            target.y + std::sin(orbitPitch_) * orbitDistance_,
-            target.z + std::cos(orbitYaw_) * cp * orbitDistance_};
+        const Vec3 target{0.0f, 1.38f, 0.0f};
+        const Vec3 cameraPosition = currentCameraPosition();
         const float aspect = static_cast<float>(swapchainExtent_.width) / static_cast<float>(std::max(swapchainExtent_.height, 1u));
         scene.view = lookAt(cameraPosition, target, {0.0f, 1.0f, 0.0f});
-        scene.proj = perspective(radians(55.0f), aspect, 0.1f, 100.0f);
+        scene.proj = perspective(radians(50.0f), aspect, 0.1f, 100.0f);
         scene.viewProj = scene.proj * scene.view;
 
         const Vec3 lightPosition{-4.8f, 7.0f, 5.5f};
@@ -1626,13 +1659,13 @@ private:
         scene.backLightColor = {0.30f, 0.43f, 0.92f, 0.76f};
         scene.ambientColor = {0.28f, 0.32f, 0.50f, 0.70f};
         scene.fogColor = {0.34f, 0.37f, 0.58f, 0.012f};
-        scene.skyTopColor = {0.075f, 0.11f, 0.28f, 0.0f};
+        scene.skyTopColor = {0.075f, 0.11f, 0.28f, capsuleShadowsEnabled_ ? 0.82f : 0.0f};
         scene.skyHorizonColor = {0.82f, 0.46f, 0.57f, 0.22f};
-        scene.skyGroundColor = {0.085f, 0.11f, 0.19f, 0.20f};
-        scene.renderParams0 = {1.25f, 1.15f, 0.58f, 0.48f};
+        scene.skyGroundColor = {0.085f, 0.11f, 0.19f, 0.24f};
+        scene.renderParams0 = {1.25f, 1.15f, 0.65f, 0.58f};
         const float beat = pulseEnabled_ ? (0.5f + 0.5f * std::sin(elapsedSeconds * 4.2f)) : 0.0f;
         scene.renderParams1 = {1.15f, 0.95f, 1.0f, beat};
-        scene.outlineOverride = {0.075f, 0.045f, 0.13f, 0.0f};
+        scene.outlineOverride = {0.075f, 0.045f, 0.13f, cartoonOutlineEnabled_ ? 1.35f : 0.0f};
         scene.rimTintOverride = {0.60f, 0.76f, 1.0f, 0.16f};
         scene.viewportSize = {static_cast<float>(swapchainExtent_.width), static_cast<float>(swapchainExtent_.height),
             1.0f / static_cast<float>(swapchainExtent_.width), 1.0f / static_cast<float>(swapchainExtent_.height)};
@@ -1659,31 +1692,22 @@ private:
         params.grade0 = {1.12f, 1.04f, 1.08f, swapchainIsSrgb ? 1.0f : 2.2f};
         params.grade1 = {0.32f, 1.05f, 0.17f, 0.0f};
         params.flags = {static_cast<std::uint32_t>(toneMapMode_), aaEnabled_ ? 1u : 0u, 0u, 0u};
-        params.dofParams = {dofEnabled_ ? 1.0f : 0.0f, 5.2f, 3.4f, 5.5f};
+        params.dofParams = {dofEnabled_ ? 1.0f : 0.0f, 4.6f, 3.2f, 5.5f};
         params.colorGrade2 = {0.07f, 0.015f, 0.025f, 0.38f};
         return params;
     }
 
-    Mat4 modelForInstance(const DrawInstance& instance, std::size_t index, float elapsedSeconds) const {
-        Transform animated = instance.transform;
-        if (instance.animationAmount > 0.0f) {
-            animated.rotation.z += std::sin(elapsedSeconds * 2.1f + static_cast<float>(index) * 0.37f) * instance.animationAmount;
-        }
-        const Mat4 local = animated.matrix();
-        if (!instance.followsCharacter) return local;
-        const float idleTurn = std::sin(elapsedSeconds * 0.42f) * 0.10f;
-        return rotationY(idleTurn) * local;
-    }
-
-    DrawPushConstants makeDrawPush(const DrawInstance& instance, std::size_t index, float elapsedSeconds,
-                                   bool outlineSelection = false) const {
+    DrawPushConstants makeComputedDrawPush(const anime::ComputedDrawCall& call, float elapsedSeconds,
+                                           bool outlineSelection = false) const {
         DrawPushConstants push{};
-        push.model = modelForInstance(instance, index, elapsedSeconds);
-        push.vertexCount = meshes_[instance.mesh].vertexCount;
+        push.model = call.worldMatrix;
+        push.vertexCount = meshes_[call.meshIndex].vertexCount;
         push.pad0 = outlineSelection ? 1u : 0u;
-        const float dissolve = vfxType_ == 3 ? 0.26f + 0.12f * (0.5f + 0.5f * std::sin(elapsedSeconds * 0.7f)) : 0.0f;
-        push.vfxParams = {static_cast<float>(vfxType_), dissolve, 0.92f, blushEnabled_ ? 0.72f : 0.0f};
-        push.vfxTint = {0.19f, 0.86f, 1.0f, 1.94f};
+        const int activeVfx = call.isCharacter ? vfxType_ : 0;
+        const float dissolve = activeVfx == 3 ? 0.26f + 0.12f * (0.5f + 0.5f * std::sin(elapsedSeconds * 0.7f)) : 0.0f;
+        push.vfxParams = {static_cast<float>(activeVfx), dissolve, 0.92f,
+                          (call.isCharacter && blushEnabled_) ? 0.72f : 0.0f};
+        push.vfxTint = {0.19f, 0.86f, 1.0f, animeRig_.headWorldPosition.y};
         return push;
     }
 
@@ -1744,14 +1768,14 @@ private:
         const std::array<VkDescriptorSet, 2> shadowSets{frame.sceneSet, skinSet_};
         vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout_, 0,
             static_cast<std::uint32_t>(shadowSets.size()), shadowSets.data(), 0, nullptr);
-        for (std::size_t i = 0; i < demoScene_.instances.size(); ++i) {
-            const DrawInstance& instance = demoScene_.instances[i];
-            if (!instance.castsShadow || vfxType_ == 2) continue;
-            const MeshResource& mesh = meshes_[instance.mesh];
+        for (const anime::ComputedDrawCall& call : currentDraws_) {
+            if (!call.castsShadow || vfxType_ == 2) continue;
+            const MeshResource& mesh = meshes_[call.meshIndex];
+            if (mesh.indexCount == 0) continue;
             bindMesh(frame.commandBuffer, mesh);
             vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout_, 2,
-                1, &materials_[instance.material].descriptor, 0, nullptr);
-            DrawPushConstants push = makeDrawPush(instance, i, elapsedSeconds);
+                1, &materials_[call.materialIndex].descriptor, 0, nullptr);
+            DrawPushConstants push = makeComputedDrawPush(call, elapsedSeconds);
             push.vfxParams = {};
             vkCmdPushConstants(frame.commandBuffer, modelPipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0, sizeof(push), &push);
@@ -1794,29 +1818,35 @@ private:
         const std::array<VkDescriptorSet, 2> baseModelSets{frame.sceneSet, skinSet_};
         vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout_, 0,
             static_cast<std::uint32_t>(baseModelSets.size()), baseModelSets.data(), 0, nullptr);
-        for (std::size_t i = 0; i < demoScene_.instances.size(); ++i) {
-            const DrawInstance& instance = demoScene_.instances[i];
-            const MeshResource& mesh = meshes_[instance.mesh];
+        for (const anime::ComputedDrawCall& call : currentDraws_) {
+            const MeshResource& mesh = meshes_[call.meshIndex];
+            if (mesh.indexCount == 0) continue;
+            if (call.isAdditiveTrail) {
+                vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vrmVfxPipeline_);
+            }
             bindMesh(frame.commandBuffer, mesh);
             vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout_, 2,
-                1, &materials_[instance.material].descriptor, 0, nullptr);
-            const DrawPushConstants push = makeDrawPush(instance, i, elapsedSeconds);
+                1, &materials_[call.materialIndex].descriptor, 0, nullptr);
+            const DrawPushConstants push = makeComputedDrawPush(call, elapsedSeconds);
             vkCmdPushConstants(frame.commandBuffer, modelPipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0, sizeof(push), &push);
             vkCmdDrawIndexed(frame.commandBuffer, mesh.indexCount, 1, 0, 0, 0);
+            if (call.isAdditiveTrail) {
+                vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, activeVrmPipeline);
+            }
         }
 
         vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, outlinePipeline_);
         vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout_, 0,
             static_cast<std::uint32_t>(baseModelSets.size()), baseModelSets.data(), 0, nullptr);
-        for (std::size_t i = 0; i < demoScene_.instances.size(); ++i) {
-            const DrawInstance& instance = demoScene_.instances[i];
-            if (!instance.drawOutline) continue;
-            const MeshResource& mesh = meshes_[instance.mesh];
+        for (const anime::ComputedDrawCall& call : currentDraws_) {
+            if (!call.drawOutline) continue;
+            const MeshResource& mesh = meshes_[call.meshIndex];
+            if (mesh.indexCount == 0) continue;
             bindMesh(frame.commandBuffer, mesh);
             vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, modelPipelineLayout_, 2,
-                1, &materials_[instance.material].descriptor, 0, nullptr);
-            const DrawPushConstants push = makeDrawPush(instance, i, elapsedSeconds);
+                1, &materials_[call.materialIndex].descriptor, 0, nullptr);
+            const DrawPushConstants push = makeComputedDrawPush(call, elapsedSeconds);
             vkCmdPushConstants(frame.commandBuffer, modelPipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0, sizeof(push), &push);
             vkCmdDrawIndexed(frame.commandBuffer, mesh.indexCount, 1, 0, 0, 0);
@@ -1925,6 +1955,24 @@ private:
             previous = now;
             const float elapsed = std::chrono::duration<float>(now - start).count();
             updateInput(delta);
+            const Vec3 camPos = currentCameraPosition();
+            animeRig_.humanoid.lookAtEnabled = lookAtCameraEnabled_;
+            if (lookAtCameraEnabled_) animeRig_.humanoid.lookAtTarget = camPos;
+            animeRig_.stepSimulation(delta, elapsed, camPos);
+            currentDraws_ = animeRig_.buildDrawCalls(elapsed);
+            const MeshData& trailMesh = animeRig_.scene.meshes[animeRig_.trailMeshIndex];
+            if (trailMesh.vertices.size() <= 512u && trailMesh.indices.size() <= 2048u) {
+                meshes_[animeRig_.trailMeshIndex].vertexCount = static_cast<std::uint32_t>(trailMesh.vertices.size());
+                meshes_[animeRig_.trailMeshIndex].indexCount = static_cast<std::uint32_t>(trailMesh.indices.size());
+                if (!trailMesh.vertices.empty()) {
+                    writeBuffer(meshes_[animeRig_.trailMeshIndex].vertices, trailMesh.vertices.data(),
+                        sizeof(Vertex) * trailMesh.vertices.size());
+                }
+                if (!trailMesh.indices.empty()) {
+                    writeBuffer(meshes_[animeRig_.trailMeshIndex].indices, trailMesh.indices.data(),
+                        sizeof(std::uint32_t) * trailMesh.indices.size());
+                }
+            }
             drawFrame(elapsed);
             ++frames;
             if (std::chrono::duration<float>(now - titleUpdate).count() >= 0.75f) {

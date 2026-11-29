@@ -1,0 +1,135 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Walnut/Application.h"
+#include "Walnut/Image.h"
+#include "Walnut/Layer.h"
+
+#include "sakura/anime/WickedAnimeRig.hpp"
+#include "sakura/engine/AssetPackaging.hpp"
+#include "sakura/engine/AudioSystem.hpp"
+#include "sakura/engine/ECSAnimation.hpp"
+#include "sakura/engine/LuaScripting.hpp"
+#include "sakura/engine/Networking.hpp"
+#include "sakura/engine/ShaderGraph.hpp"
+#include "sakura/engine/VFXSystem.hpp"
+#include "sakura/renderer/SoftwareRenderer.hpp"
+
+namespace sakura::editor {
+
+enum class EditorWorkspaceLayout : std::uint32_t {
+    MainSceneStudio = 0,       // Hierarchy + 3D Viewport + Inspector + Asset Browser + Console/Lua REPL
+    ShaderGraphAndSequencer = 1 // Visual ShaderGraph + GLSL + Animation/LipSync Sequencer + Packager/Net
+};
+
+class SakuraEditorLayer : public Walnut::Layer {
+public:
+    explicit SakuraEditorLayer(EditorWorkspaceLayout initialLayout = EditorWorkspaceLayout::MainSceneStudio);
+    ~SakuraEditorLayer() override = default;
+
+    void OnAttach() override;
+    void OnDetach() override;
+    void OnUpdate(float ts) override;
+    void OnUIRender() override;
+
+    void RenderMainMenuBar();
+    void SetWorkspaceLayout(EditorWorkspaceLayout layout);
+    bool BuildStandalonePackage(const std::string& outputPakPath);
+
+    // Direct subsystem access for CLI / automated tests
+    ECSWorld& ecs() noexcept { return ecs_; }
+    anime::WickedAnimeRig& rig() noexcept { return rig_; }
+    AudioEngine& audio() noexcept { return audio_; }
+    LuaScriptEngine& lua() noexcept { return lua_; }
+    MultiplayerSession& network() noexcept { return network_; }
+    ShaderGraph& activeShaderGraph() noexcept { return shaderGraphs_[activeGraphIdx_]; }
+    PackageBuilder& packager() noexcept { return packager_; }
+    ProjectSettings& projectSettings() noexcept { return projectSettings_; }
+
+private:
+    void BuildDockLayout();
+    void RefreshViewportRender();
+    void RefreshShaderPreview();
+    void PopulateAssetThumbnails();
+
+    // Docked Walnut Editor Panels
+    void DrawToolbarPanel();
+    void DrawHierarchyPanel();
+    void DrawViewportPanel();
+    void DrawInspectorPanel();
+    void DrawAssetBrowserPanel();
+    void DrawConsoleAndLuaPanel();
+    void DrawShaderGraphPanel();
+    void DrawTimelineAndAudioPanel();
+    void DrawProjectAndNetworkPanel();
+
+private:
+    EditorWorkspaceLayout layoutMode_ = EditorWorkspaceLayout::MainSceneStudio;
+    bool dockInitialized_ = false;
+    bool isPlaying_ = true;
+    int gizmoMode_ = 0; // 0=Translate, 1=Rotate, 2=Scale
+    float simTime_ = 1.65f;
+    std::uint32_t frameCounter_ = 0u;
+
+    // Core Engine Subsystems
+    ECSWorld ecs_;
+    UndoHistory undoHistory_;
+    anime::WickedAnimeRig rig_;
+    renderer::SoftwareRenderer swRenderer_;
+    renderer::RenderFrameSettings viewportSettings_;
+
+    WeatherComponent weather_;
+    std::vector<EmittedParticleSystem> emitters_;
+    HairParticleSystem meadowHair_;
+    std::vector<ForceFieldComponent> forceFields_;
+
+    AudioEngine audio_;
+    int voiceInstId_ = -1;
+    int slashSfxInstId_ = -1;
+    int bgmInstId_ = -1;
+
+    LuaScriptEngine lua_;
+    std::vector<ScriptComponent> scripts_;
+    char luaCommandBuf_[256] = "BurstParticles(1, 28); backlog_post('Triggered spirit sparks!')";
+    char hierarchyFilter_[128] = "";
+
+    MultiplayerSession network_;
+
+    std::vector<ShaderGraph> shaderGraphs_;
+    std::size_t activeGraphIdx_ = 0u;
+    std::string cachedGlslSource_;
+
+    ProjectSettings projectSettings_;
+    PackageBuilder packager_;
+    std::size_t lastBuiltPakBytes_ = 0u;
+    std::string lastBuiltPakPath_;
+
+    // Scene Entities
+    Entity rootStageEntity_ = INVALID_ENTITY;
+    Entity heroineEntity_ = INVALID_ENTITY;
+    Entity headEntity_ = INVALID_ENTITY;
+    Entity springHairEntity_ = INVALID_ENTITY;
+    Entity katanaEntity_ = INVALID_ENTITY;
+    Entity petalEmitterEntity_ = INVALID_ENTITY;
+    Entity sparkEmitterEntity_ = INVALID_ENTITY;
+    Entity meadowEntity_ = INVALID_ENTITY;
+    Entity forceFieldEntity_ = INVALID_ENTITY;
+    Entity voiceAudioEntity_ = INVALID_ENTITY;
+    Entity directorScriptEntity_ = INVALID_ENTITY;
+    Entity weatherSunEntity_ = INVALID_ENTITY;
+    Entity animClipEntity_ = INVALID_ENTITY;
+    Entity selectedEntity_ = INVALID_ENTITY;
+
+    // Walnut GPU/Software Images for Viewport, ShaderGraph Preview & Asset Browser Cards
+    std::shared_ptr<Walnut::Image> viewportImage_;
+    std::shared_ptr<Walnut::Image> shaderPreviewImage_;
+    std::vector<std::shared_ptr<Walnut::Image>> assetThumbnails_;
+    int selectedAssetIdx_ = 0;
+    int consoleFilterLevel_ = -1; // -1 = All
+};
+
+} // namespace sakura::editor

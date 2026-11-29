@@ -1,0 +1,1574 @@
+#include "sakura/renderer/SoftwareRenderer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <numbers>
+#include <thread>
+#include <vector>
+
+namespace sakura::renderer {
+
+namespace {
+
+constexpr float kPi = std::numbers::pi_v<float>;
+
+float hash21(Vec2 p) noexcept {
+    const float h = std::sin(p.x * 127.1f + p.y * 311.7f) * 43758.5453123f;
+    return h - std::floor(h);
+}
+
+float valueNoise2(Vec2 p) noexcept {
+    const Vec2 i{std::floor(p.x), std::floor(p.y)};
+    const Vec2 f{p.x - i.x, p.y - i.y};
+    const Vec2 u{f.x * f.x * (3.0f - 2.0f * f.x), f.y * f.y * (3.0f - 2.0f * f.y)};
+    const float a = hash21(i);
+    const float b = hash21(i + Vec2{1.0f, 0.0f});
+    const float c = hash21(i + Vec2{0.0f, 1.0f});
+    const float d = hash21(i + Vec2{1.0f, 1.0f});
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float fbm2(Vec2 p) noexcept {
+    float sum = 0.0f;
+    float amp = 0.5f;
+    for (int i = 0; i < 4; ++i) {
+        sum += amp * valueNoise2(p);
+        p = Vec2{p.x * 2.03f + 13.7f, p.y * 2.01f + 7.3f};
+        amp *= 0.5f;
+    }
+    return sum;
+}
+
+Vec3 clampVec3(Vec3 v, float lo, float hi) noexcept {
+    return {clamp(v.x, lo, hi), clamp(v.y, lo, hi), clamp(v.z, lo, hi)};
+}
+
+Vec3 powVec3(Vec3 v, float e) noexcept {
+    return {std::pow(std::max(v.x, 0.0f), e),
+            std::pow(std::max(v.y, 0.0f), e),
+            std::pow(std::max(v.z, 0.0f), e)};
+}
+
+float luma(Vec3 c) noexcept {
+    return 0.299f * c.x + 0.587f * c.y + 0.114f * c.z;
+}
+
+Vec3 acesToneMap(Vec3 x) noexcept {
+    constexpr float a = 2.51f;
+    constexpr float b = 0.03f;
+    constexpr float c = 2.43f;
+    constexpr float d = 0.59f;
+    constexpr float e = 0.14f;
+    Vec3 out{};
+    out.x = saturate((x.x * (a * x.x + b)) / (x.x * (c * x.x + d) + e));
+    out.y = saturate((x.y * (a * x.y + b)) / (x.y * (c * x.y + d) + e));
+    out.z = saturate((x.z * (a * x.z + b)) / (x.z * (c * x.z + d) + e));
+    return out;
+}
+
+Vec3 agxDefaultContrast(Vec3 x) noexcept {
+    const Vec3 x2 = x * x;
+    const Vec3 x4 = x2 * x2;
+    return Vec3{15.5f, 15.5f, 15.5f} * x4 * x2 -
+           Vec3{40.14f, 40.14f, 40.14f} * x4 * x +
+           Vec3{31.96f, 31.96f, 31.96f} * x4 -
+           Vec3{6.868f, 6.868f, 6.868f} * x2 * x +
+           Vec3{0.4298f, 0.4298f, 0.4298f} * x2 +
+           Vec3{0.1191f, 0.1191f, 0.1191f} * x -
+           Vec3{0.00232f, 0.00232f, 0.00232f};
+}
+
+Vec3 agxToneMap(Vec3 val) noexcept {
+    val = {std::max(val.x, 1.0e-6f), std::max(val.y, 1.0e-6f), std::max(val.z, 1.0e-6f)};
+    // Inset matrix (AgX)
+    Vec3 inset{
+        0.842479062253094f * val.x + 0.0784335999999992f * val.y + 0.0792237451477643f * val.z,
+        0.0423282422610123f * val.x + 0.878468636469772f * val.y + 0.0791661274605434f * val.z,
+        0.0423756549057051f * val.x + 0.0784336f * val.y + 0.879142973793104f * val.z};
+    inset = {
+        clamp(std::log2(std::max(inset.x, 1.0e-6f)), -12.47393f, 4.026069f),
+        clamp(std::log2(std::max(inset.y, 1.0e-6f)), -12.47393f, 4.026069f),
+        clamp(std::log2(std::max(inset.z, 1.0e-6f)), -12.47393f, 4.026069f)};
+    inset = (inset - Vec3{-12.47393f, -12.47393f, -12.47393f}) * (1.0f / (4.026069f + 12.47393f));
+    const Vec3 curved = powVec3(clampVec3(agxDefaultContrast(inset), 0.0f, 1.0f), 2.2f);
+    Vec3 outset{
+        1.19687900512017f * curved.x - 0.0980208811401368f * curved.y - 0.0990297440797205f * curved.z,
+        -0.0528968517574562f * curved.x + 1.15190312990417f * curved.y - 0.0989611768448433f * curved.z,
+        -0.0529716355144438f * curved.x - 0.0980434501171241f * curved.y + 1.15107367264116f * curved.z};
+    // AgX Punchy look (vibrant anime contrast & chroma retention)
+    outset = powVec3(clampVec3(outset, 0.0f, 1.0f), 1.28f);
+    const float lum = luma(outset);
+    outset = mix(Vec3{lum, lum, lum}, outset, 1.34f);
+    return clampVec3(outset, 0.0f, 1.0f);
+}
+
+Vec3 uchimuraToneMap(Vec3 x) noexcept {
+    auto ch = [](float v) noexcept {
+        constexpr float P = 1.0f, a = 1.0f, m = 0.22f, l = 0.4f, c = 1.33f;
+        const float l0 = ((P - m) * l) / a;
+        const float S0 = m + l0;
+        const float S1 = m + a * l0;
+        const float C2 = (a * P) / (P - S1);
+        const float CP = -C2 / P;
+        const float w0 = 1.0f - smoothstep(0.0f, m, v);
+        const float w2 = v >= (m + l0) ? 1.0f : 0.0f;
+        const float w1 = 1.0f - w0 - w2;
+        const float T = m * std::pow(std::max(v / m, 0.0f), c);
+        const float S = P - (P - S1) * std::exp(CP * (v - S0));
+        const float L = m + a * (v - m);
+        return saturate(T * w0 + L * w1 + S * w2);
+    };
+    return {ch(x.x), ch(x.y), ch(x.z)};
+}
+
+struct MoodPalette {
+    Vec3 skyTop;
+    Vec3 skyHorizon;
+    Vec3 skyGround;
+    Vec3 keyLightColor;
+    float keyIntensity;
+    Vec3 lightPosition;
+    Vec3 fillColor;
+    Vec3 rimColor;
+    Vec3 ambientColor;
+};
+
+MoodPalette getMoodPalette(int mood) noexcept {
+    if (mood == 1) {
+        // Golden Sunset Shrine
+        return {
+            {0.12f, 0.10f, 0.30f},
+            {0.98f, 0.48f, 0.36f},
+            {0.10f, 0.08f, 0.16f},
+            {1.0f, 0.76f, 0.54f},
+            1.35f,
+            {-3.6f, 4.4f, -6.5f},
+            {0.44f, 0.46f, 0.88f},
+            {1.0f, 0.58f, 0.40f},
+            {0.34f, 0.30f, 0.48f},
+        };
+    }
+    if (mood == 2) {
+        // Moonlit Cyber Sakura
+        return {
+            {0.04f, 0.07f, 0.20f},
+            {0.32f, 0.48f, 0.78f},
+            {0.05f, 0.08f, 0.15f},
+            {0.78f, 0.88f, 1.0f},
+            1.20f,
+            {-4.2f, 6.8f, 5.2f},
+            {0.58f, 0.32f, 0.85f},
+            {0.32f, 0.88f, 1.0f},
+            {0.22f, 0.28f, 0.48f},
+        };
+    }
+    // 0: Sakura Twilight Studio (Default)
+    return {
+        {0.08f, 0.12f, 0.32f},
+        {0.88f, 0.50f, 0.64f},
+        {0.085f, 0.11f, 0.19f},
+        {1.0f, 0.86f, 0.74f},
+        1.28f,
+        {-4.4f, 6.8f, 5.4f},
+        {0.38f, 0.52f, 0.90f},
+        {0.48f, 0.68f, 1.0f},
+        {0.32f, 0.35f, 0.54f},
+    };
+}
+
+Vec3 evaluateAnimeSky(Vec3 rayDir, Vec3 sunDir, const MoodPalette& mood, float timeSec) noexcept {
+    const float y = clamp(rayDir.y, -1.0f, 1.0f);
+    const float upT = std::pow(saturate(y), 0.58f);
+    Vec3 sky = y >= 0.0f
+                   ? mix(mood.skyHorizon, mood.skyTop, upT)
+                   : mix(mood.skyHorizon * 0.72f, mood.skyGround, saturate(-y * 2.5f));
+
+    // Horizon atmospheric peach-pink band
+    const float horizonGlow = std::exp(-std::abs(y) * 5.8f);
+    sky += mood.skyHorizon * (horizonGlow * 0.32f);
+
+    // Stylized anime cumulus clouds in upper hemisphere
+    if (y > 0.03f) {
+        const Vec2 cloudUV{
+            rayDir.x / (y + 0.28f) * 1.15f + timeSec * 0.02f,
+            rayDir.z / (y + 0.28f) * 1.15f + 2.4f};
+        const float n1 = fbm2(cloudUV * 1.4f);
+        const float n2 = fbm2(cloudUV * 2.9f + Vec2{4.1f, -1.7f});
+        const float puff = smoothstep(0.49f, 0.74f, n1 * 0.72f + n2 * 0.34f) * smoothstep(0.03f, 0.22f, y) *
+                           (1.0f - smoothstep(0.62f, 0.95f, y));
+        if (puff > 0.005f) {
+            const float litTop = smoothstep(0.45f, 0.78f, fbm2(cloudUV * 1.4f + Vec2{0.0f, 0.14f}));
+            const Vec3 cloudShadow = mix(mood.skyTop * 1.35f, mood.skyHorizon * 0.85f, 0.5f);
+            const Vec3 cloudLit = mix(Vec3{1.0f, 0.95f, 0.92f}, mood.keyLightColor, 0.35f) * 1.25f;
+            const Vec3 cloudCol = mix(cloudShadow, cloudLit, litTop);
+            sky = mix(sky, cloudCol, puff * 0.78f);
+        }
+
+        // Subtle high-altitude anime twilight stars
+        const Vec2 starCell{std::floor(rayDir.x * 95.0f), std::floor(rayDir.y * 95.0f + rayDir.z * 73.0f)};
+        const float starRand = hash21(starCell);
+        if (starRand > 0.994f && y > 0.28f && puff < 0.15f) {
+            const float twinkle = 0.6f + 0.4f * std::sin(timeSec * 3.0f + starRand * 50.0f);
+            sky += Vec3{0.95f, 0.96f, 1.0f} * twinkle * smoothstep(0.28f, 0.68f, y) * 0.85f;
+        }
+    }
+
+    // Anime sun disc & warm corona
+    const float sunCos = dot(rayDir, sunDir);
+    if (sunCos > 0.75f) {
+        const float sunAngle = std::acos(clamp(sunCos, -1.0f, 1.0f));
+        const float disc = 1.0f - smoothstep(0.032f, 0.045f, sunAngle);
+        const float corona = std::exp(-sunAngle * 11.0f) * 0.65f + std::exp(-sunAngle * 3.5f) * 0.22f;
+        sky += mood.keyLightColor * (disc * 3.4f + corona * 0.95f);
+    }
+
+    return sky;
+}
+
+struct PreparedTriangle {
+    Vec4 clip0, clip1, clip2;
+    Vec3 world0, world1, world2;
+    Vec3 norm0, norm1, norm2;
+    Vec2 uv0, uv1, uv2;
+    Vec4 col0, col1, col2;
+    float sMinX{0.0f}, sMaxX{0.0f}, sMinY{0.0f}, sMaxY{0.0f};
+    Vec2 s0{}, s1{}, s2{};
+    float invW0{1.0f}, invW1{1.0f}, invW2{1.0f};
+    float z0{0.0f}, z1{0.0f}, z2{0.0f};
+    float invArea{0.0f};
+    std::size_t materialIndex{0};
+    bool isCharacter{true};
+    bool isOutlinePass{false};
+    bool isAdditive{false};
+};
+
+struct ShadowMapBuffer {
+    int size{1536};
+    Mat4 lightViewProj{};
+    std::vector<float> depth;
+
+    float samplePcf(Vec3 worldPos, bool enabled) const noexcept {
+        if (!enabled || depth.empty()) return 1.0f;
+        const Vec4 clip = lightViewProj * Vec4{worldPos.x, worldPos.y, worldPos.z, 1.0f};
+        if (std::abs(clip.w) < 1.0e-6f) return 1.0f;
+        const Vec3 ndc{clip.x / clip.w, clip.y / clip.w, clip.z / clip.w};
+        const float u = ndc.x * 0.5f + 0.5f;
+        const float v = ndc.y * 0.5f + 0.5f;
+        if (u < 0.005f || u > 0.995f || v < 0.005f || v > 0.995f || ndc.z < 0.0f || ndc.z > 1.0f) {
+            return 1.0f;
+        }
+
+        static constexpr std::array<Vec2, 8> kPoisson{{
+            {-0.707f, -0.707f}, {0.707f, -0.707f}, {-0.707f, 0.707f}, {0.707f, 0.707f},
+            {-0.92f, 0.0f}, {0.92f, 0.0f}, {0.0f, -0.92f}, {0.0f, 0.92f}
+        }};
+        const float texel = 1.6f / static_cast<float>(size);
+        const float bias = 0.0032f;
+        float lit = 0.0f;
+        for (const Vec2& off : kPoisson) {
+            const int sx = std::clamp(static_cast<int>((u + off.x * texel) * static_cast<float>(size)), 0, size - 1);
+            const int sy = std::clamp(static_cast<int>((v + off.y * texel) * static_cast<float>(size)), 0, size - 1);
+            const float stored = depth[static_cast<std::size_t>(sy * size + sx)];
+            lit += (ndc.z - bias <= stored) ? 1.0f : 0.0f;
+        }
+        return lit * (1.0f / static_cast<float>(kPoisson.size()));
+    }
+};
+
+// Minimal 5x7 uppercase bitmap glyphs for diagnostic breakdown badges
+void drawBadgeText(ImageRGBA8& img, int startX, int startY, const std::string& text, int scale = 2) {
+    auto glyphRows = [](char ch) -> std::array<std::uint8_t, 7> {
+        switch (ch) {
+            case 'A': return {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+            case 'B': return {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E};
+            case 'C': return {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E};
+            case 'D': return {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C};
+            case 'E': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F};
+            case 'F': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10};
+            case 'G': return {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E};
+            case 'H': return {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+            case 'I': return {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E};
+            case 'K': return {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11};
+            case 'L': return {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F};
+            case 'M': return {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11};
+            case 'N': return {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
+            case 'O': return {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+            case 'P': return {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10};
+            case 'R': return {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11};
+            case 'S': return {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E};
+            case 'T': return {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
+            case 'U': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+            case 'V': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04};
+            case 'W': return {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11};
+            case 'X': return {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11};
+            case 'Y': return {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
+            case 'Z': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+            case '1': return {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E};
+            case '2': return {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F};
+            case '3': return {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E};
+            case '4': return {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02};
+            case '+': return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
+            case '-': return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+            case '/': return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
+            case ':': return {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00};
+            default:  return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+        }
+    };
+
+    const int pad = 6;
+    const int boxW = static_cast<int>(text.size()) * 6 * scale + pad * 2;
+    const int boxH = 7 * scale + pad * 2;
+    for (int y = startY - pad; y < startY + boxH - pad; ++y) {
+        if (y < 0 || y >= static_cast<int>(img.height)) continue;
+        for (int x = startX - pad; x < startX + boxW - pad; ++x) {
+            if (x < 0 || x >= static_cast<int>(img.width)) continue;
+            const std::size_t idx = (static_cast<std::size_t>(y) * img.width + static_cast<std::size_t>(x)) * 4;
+            img.pixels[idx + 0] = static_cast<std::uint8_t>(img.pixels[idx + 0] * 0.25f + 12);
+            img.pixels[idx + 1] = static_cast<std::uint8_t>(img.pixels[idx + 1] * 0.25f + 14);
+            img.pixels[idx + 2] = static_cast<std::uint8_t>(img.pixels[idx + 2] * 0.25f + 26);
+        }
+    }
+
+    int cursorX = startX;
+    for (char raw : text) {
+        const char ch = (raw >= 'a' && raw <= 'z') ? static_cast<char>(raw - 'a' + 'A') : raw;
+        const auto rows = glyphRows(ch);
+        for (int r = 0; r < 7; ++r) {
+            for (int c = 0; c < 5; ++c) {
+                if ((rows[static_cast<std::size_t>(r)] & (1u << (4 - c))) == 0) continue;
+                for (int sy = 0; sy < scale; ++sy) {
+                    for (int sx = 0; sx < scale; ++sx) {
+                        const int px = cursorX + c * scale + sx;
+                        const int py = startY + r * scale + sy;
+                        if (px >= 0 && px < static_cast<int>(img.width) && py >= 0 && py < static_cast<int>(img.height)) {
+                            const std::size_t idx = (static_cast<std::size_t>(py) * img.width + static_cast<std::size_t>(px)) * 4;
+                            img.pixels[idx + 0] = 250;
+                            img.pixels[idx + 1] = 236;
+                            img.pixels[idx + 2] = 248;
+                            img.pixels[idx + 3] = 255;
+                        }
+                    }
+                }
+            }
+        }
+        cursorX += 6 * scale;
+    }
+}
+
+void drawLine2D(ImageRGBA8& img, Vec2 a, Vec2 b, Vec4 rgba, float thickness = 1.6f) {
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 0.5f) return;
+    const int minX = std::max(0, static_cast<int>(std::floor(std::min(a.x, b.x) - thickness - 1.0f)));
+    const int maxX = std::min(static_cast<int>(img.width) - 1, static_cast<int>(std::ceil(std::max(a.x, b.x) + thickness + 1.0f)));
+    const int minY = std::max(0, static_cast<int>(std::floor(std::min(a.y, b.y) - thickness - 1.0f)));
+    const int maxY = std::min(static_cast<int>(img.height) - 1, static_cast<int>(std::ceil(std::max(a.y, b.y) + thickness + 1.0f)));
+    const float len2 = dx * dx + dy * dy;
+
+    for (int y = minY; y <= maxY; ++y) {
+        for (int x = minX; x <= maxX; ++x) {
+            const float px = static_cast<float>(x) + 0.5f;
+            const float py = static_cast<float>(y) + 0.5f;
+            const float t = saturate(((px - a.x) * dx + (py - a.y) * dy) / len2);
+            const float cx = a.x + t * dx;
+            const float cy = a.y + t * dy;
+            const float dist = std::sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+            const float cov = (1.0f - smoothstep(thickness * 0.5f, thickness * 0.5f + 1.0f, dist)) * rgba.w;
+            if (cov <= 0.01f) continue;
+            const std::size_t idx = (static_cast<std::size_t>(y) * img.width + static_cast<std::size_t>(x)) * 4;
+            img.pixels[idx + 0] = static_cast<std::uint8_t>(lerp(static_cast<float>(img.pixels[idx + 0]), rgba.x * 255.0f, cov));
+            img.pixels[idx + 1] = static_cast<std::uint8_t>(lerp(static_cast<float>(img.pixels[idx + 1]), rgba.y * 255.0f, cov));
+            img.pixels[idx + 2] = static_cast<std::uint8_t>(lerp(static_cast<float>(img.pixels[idx + 2]), rgba.z * 255.0f, cov));
+        }
+    }
+}
+
+bool projectToScreen(const Mat4& viewProj, Vec3 world, float width, float height, Vec2& outScreen) noexcept {
+    const Vec4 clip = viewProj * Vec4{world.x, world.y, world.z, 1.0f};
+    if (clip.w <= 0.05f) return false;
+    const float ndcX = clip.x / clip.w;
+    const float ndcY = clip.y / clip.w;
+    outScreen = {(ndcX * 0.5f + 0.5f) * width, (ndcY * 0.5f + 0.5f) * height};
+    return true;
+}
+
+} // namespace
+
+ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const RenderFrameSettings& settings) const {
+    const std::uint32_t outW = std::max(settings.width, 64u);
+    const std::uint32_t outH = std::max(settings.height, 64u);
+    const std::uint32_t scale = settings.supersample2x ? 2u : 1u;
+    const std::uint32_t rw = outW * scale;
+    const std::uint32_t rh = outH * scale;
+    const float fRW = static_cast<float>(rw);
+    const float fRH = static_cast<float>(rh);
+
+    const MoodPalette mood = getMoodPalette(settings.skyMood);
+    const float aspect = static_cast<float>(outW) / static_cast<float>(outH);
+    const Mat4 view = lookAt(settings.camera.position, settings.camera.target, {0.0f, 1.0f, 0.0f});
+    const Mat4 proj = perspective(radians(settings.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
+    const Mat4 viewProj = proj * view;
+    const Mat4 invViewProj = inverse(viewProj);
+
+    const Vec3 lightTarget{0.0f, 1.25f, 0.0f};
+    const Vec3 keyDir = normalize(mood.lightPosition - lightTarget);
+    const Vec3 fillDir = normalize(Vec3{0.56f, 0.38f, 0.72f});
+    const Vec3 backDir = normalize(Vec3{-0.36f, 0.52f, -0.76f});
+
+    // 1. Build draw list & rasterize Directional Shadow Map (1536x1536)
+    const auto draws = rig.buildDrawCalls(settings.elapsedSeconds);
+    const auto capsules = rig.buildCapsuleOccluders();
+
+    ShadowMapBuffer shadowMap;
+    shadowMap.size = 1280;
+    shadowMap.depth.assign(static_cast<std::size_t>(shadowMap.size * shadowMap.size), 1.0f);
+    shadowMap.lightViewProj =
+        orthographic(-3.8f, 3.8f, -3.8f, 3.8f, 0.1f, 22.0f) *
+        lookAt(mood.lightPosition, lightTarget, {0.0f, 1.0f, 0.0f});
+
+    for (const anime::ComputedDrawCall& call : draws) {
+        if (!call.castsShadow || call.isAdditiveTrail) continue;
+        const MeshData& mesh = rig.scene.meshes[call.meshIndex];
+        for (std::size_t idx = 0; idx + 2 < mesh.indices.size(); idx += 3) {
+            const Vertex& v0 = mesh.vertices[mesh.indices[idx]];
+            const Vertex& v1 = mesh.vertices[mesh.indices[idx + 1]];
+            const Vertex& v2 = mesh.vertices[mesh.indices[idx + 2]];
+            const Vec3 w0 = transformPoint(call.worldMatrix, {v0.position[0], v0.position[1], v0.position[2]});
+            const Vec3 w1 = transformPoint(call.worldMatrix, {v1.position[0], v1.position[1], v1.position[2]});
+            const Vec3 w2 = transformPoint(call.worldMatrix, {v2.position[0], v2.position[1], v2.position[2]});
+            const Vec4 c0 = shadowMap.lightViewProj * Vec4{w0.x, w0.y, w0.z, 1.0f};
+            const Vec4 c1 = shadowMap.lightViewProj * Vec4{w1.x, w1.y, w1.z, 1.0f};
+            const Vec4 c2 = shadowMap.lightViewProj * Vec4{w2.x, w2.y, w2.z, 1.0f};
+            const float fS = static_cast<float>(shadowMap.size);
+            const Vec2 p0{(c0.x / c0.w * 0.5f + 0.5f) * fS, (c0.y / c0.w * 0.5f + 0.5f) * fS};
+            const Vec2 p1{(c1.x / c1.w * 0.5f + 0.5f) * fS, (c1.y / c1.w * 0.5f + 0.5f) * fS};
+            const Vec2 p2{(c2.x / c2.w * 0.5f + 0.5f) * fS, (c2.y / c2.w * 0.5f + 0.5f) * fS};
+            const float area = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+            if (std::abs(area) < 1.0e-5f) continue;
+            const float invA = 1.0f / area;
+
+            const int minX = std::max(0, static_cast<int>(std::floor(std::min({p0.x, p1.x, p2.x}))));
+            const int maxX = std::min(shadowMap.size - 1, static_cast<int>(std::ceil(std::max({p0.x, p1.x, p2.x}))));
+            const int minY = std::max(0, static_cast<int>(std::floor(std::min({p0.y, p1.y, p2.y}))));
+            const int maxY = std::min(shadowMap.size - 1, static_cast<int>(std::ceil(std::max({p0.y, p1.y, p2.y}))));
+            const float d0 = c0.z / c0.w, d1 = c1.z / c1.w, d2 = c2.z / c2.w;
+
+            for (int y = minY; y <= maxY; ++y) {
+                const float py = static_cast<float>(y) + 0.5f;
+                for (int x = minX; x <= maxX; ++x) {
+                    const float px = static_cast<float>(x) + 0.5f;
+                    const float b0 = ((p1.x - px) * (p2.y - py) - (p1.y - py) * (p2.x - px)) * invA;
+                    const float b1 = ((p2.x - px) * (p0.y - py) - (p2.y - py) * (p0.x - px)) * invA;
+                    const float b2 = 1.0f - b0 - b1;
+                    if (b0 >= 0.0f && b1 >= 0.0f && b2 >= 0.0f) {
+                        const float z = b0 * d0 + b1 * d1 + b2 * d2;
+                        if (z >= 0.0f && z <= 1.0f) {
+                            float& cell = shadowMap.depth[static_cast<std::size_t>(y * shadowMap.size + x)];
+                            if (z < cell) cell = z;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Prepare opaque, hull-outline, and additive-trail triangles in clip/screen space
+    std::vector<PreparedTriangle> opaqueTris;
+    std::vector<PreparedTriangle> additiveTris;
+    opaqueTris.reserve(36000);
+
+    auto appendMeshTriangles = [&](const anime::ComputedDrawCall& call, bool outlinePass) {
+        const MeshData& mesh = rig.scene.meshes[call.meshIndex];
+        const MaterialUniform& matU = rig.scene.materials[call.materialIndex].uniform;
+        const bool doubleSided = (matU.flags.z & 1u) != 0u || call.isAdditiveTrail;
+        const Mat4 normalMatrix = transpose(inverse(call.worldMatrix));
+        const float outlineWidth = matU.outlineColorFactor.w * 1.10f;
+        if (outlinePass && outlineWidth <= 1.0e-5f) return;
+
+        for (std::size_t idx = 0; idx + 2 < mesh.indices.size(); idx += 3) {
+            const Vertex& v0 = mesh.vertices[mesh.indices[idx]];
+            const Vertex& v1 = mesh.vertices[mesh.indices[idx + 1]];
+            const Vertex& v2 = mesh.vertices[mesh.indices[idx + 2]];
+
+            Vec3 w0 = transformPoint(call.worldMatrix, {v0.position[0], v0.position[1], v0.position[2]});
+            Vec3 w1 = transformPoint(call.worldMatrix, {v1.position[0], v1.position[1], v1.position[2]});
+            Vec3 w2 = transformPoint(call.worldMatrix, {v2.position[0], v2.position[1], v2.position[2]});
+
+            const Vec3 n0 = normalize(transformDirection(normalMatrix, {v0.normal[0], v0.normal[1], v0.normal[2]}));
+            const Vec3 n1 = normalize(transformDirection(normalMatrix, {v1.normal[0], v1.normal[1], v1.normal[2]}));
+            const Vec3 n2 = normalize(transformDirection(normalMatrix, {v2.normal[0], v2.normal[1], v2.normal[2]}));
+
+            if (outlinePass) {
+                const float scale0 = clamp(length(settings.camera.position - w0) * 0.24f, 0.45f, 1.5f);
+                const float scale1 = clamp(length(settings.camera.position - w1) * 0.24f, 0.45f, 1.5f);
+                const float scale2 = clamp(length(settings.camera.position - w2) * 0.24f, 0.45f, 1.5f);
+                w0 += n0 * (outlineWidth * scale0);
+                w1 += n1 * (outlineWidth * scale1);
+                w2 += n2 * (outlineWidth * scale2);
+            }
+
+            const Vec4 c0 = viewProj * Vec4{w0.x, w0.y, w0.z, 1.0f};
+            const Vec4 c1 = viewProj * Vec4{w1.x, w1.y, w1.z, 1.0f};
+            const Vec4 c2 = viewProj * Vec4{w2.x, w2.y, w2.z, 1.0f};
+            if (c0.w <= 0.1f || c1.w <= 0.1f || c2.w <= 0.1f) continue;
+
+            PreparedTriangle tri{};
+            tri.world0 = w0; tri.world1 = w1; tri.world2 = w2;
+            tri.norm0 = n0; tri.norm1 = n1; tri.norm2 = n2;
+            tri.uv0 = {v0.uv[0], v0.uv[1]};
+            tri.uv1 = {v1.uv[0], v1.uv[1]};
+            tri.uv2 = {v2.uv[0], v2.uv[1]};
+            tri.col0 = {v0.color[0], v0.color[1], v0.color[2], v0.color[3]};
+            tri.col1 = {v1.color[0], v1.color[1], v1.color[2], v1.color[3]};
+            tri.col2 = {v2.color[0], v2.color[1], v2.color[2], v2.color[3]};
+            tri.invW0 = 1.0f / c0.w;
+            tri.invW1 = 1.0f / c1.w;
+            tri.invW2 = 1.0f / c2.w;
+            tri.s0 = {(c0.x * tri.invW0 * 0.5f + 0.5f) * fRW, (c0.y * tri.invW0 * 0.5f + 0.5f) * fRH};
+            tri.s1 = {(c1.x * tri.invW1 * 0.5f + 0.5f) * fRW, (c1.y * tri.invW1 * 0.5f + 0.5f) * fRH};
+            tri.s2 = {(c2.x * tri.invW2 * 0.5f + 0.5f) * fRW, (c2.y * tri.invW2 * 0.5f + 0.5f) * fRH};
+            tri.z0 = c0.z * tri.invW0 + (outlinePass ? 0.00045f : 0.0f);
+            tri.z1 = c1.z * tri.invW1 + (outlinePass ? 0.00045f : 0.0f);
+            tri.z2 = c2.z * tri.invW2 + (outlinePass ? 0.00045f : 0.0f);
+
+            // In Vulkan Y-down screen space, front-facing CCW triangles have area < 0, back-facing have area > 0
+            const float area = (tri.s1.x - tri.s0.x) * (tri.s2.y - tri.s0.y) -
+                               (tri.s1.y - tri.s0.y) * (tri.s2.x - tri.s0.x);
+            if (outlinePass) {
+                if (area <= 1.0e-5f) continue; // cull front faces, keep extruded back faces!
+            } else if (!doubleSided) {
+                if (area >= -1.0e-5f) continue; // cull back faces
+            } else if (std::abs(area) < 1.0e-5f) {
+                continue;
+            }
+
+            tri.invArea = 1.0f / area;
+            tri.sMinX = std::min({tri.s0.x, tri.s1.x, tri.s2.x});
+            tri.sMaxX = std::max({tri.s0.x, tri.s1.x, tri.s2.x});
+            tri.sMinY = std::min({tri.s0.y, tri.s1.y, tri.s2.y});
+            tri.sMaxY = std::max({tri.s0.y, tri.s1.y, tri.s2.y});
+            if (tri.sMaxX < 0.0f || tri.sMinX >= fRW || tri.sMaxY < 0.0f || tri.sMinY >= fRH) continue;
+
+            tri.materialIndex = call.materialIndex;
+            tri.isCharacter = call.isCharacter;
+            tri.isOutlinePass = outlinePass;
+            tri.isAdditive = call.isAdditiveTrail;
+
+            if (call.isAdditiveTrail) {
+                additiveTris.push_back(tri);
+            } else {
+                opaqueTris.push_back(tri);
+            }
+        }
+    };
+
+    for (const anime::ComputedDrawCall& call : draws) {
+        appendMeshTriangles(call, false);
+        if (call.drawOutline && !call.isAdditiveTrail) {
+            appendMeshTriangles(call, true);
+        }
+    }
+
+    // Append optional Wicked HairParticleSystem meadow mesh & EmittedParticleSystem billboard meshes!
+    auto appendRawWorldMesh = [&](const MeshData& rawMesh, std::size_t matIdx, bool isAdditive) {
+        for (std::size_t idx = 0; idx + 2 < rawMesh.indices.size(); idx += 3) {
+            const Vertex& v0 = rawMesh.vertices[rawMesh.indices[idx]];
+            const Vertex& v1 = rawMesh.vertices[rawMesh.indices[idx + 1]];
+            const Vertex& v2 = rawMesh.vertices[rawMesh.indices[idx + 2]];
+            const Vec3 w0{v0.position[0], v0.position[1], v0.position[2]};
+            const Vec3 w1{v1.position[0], v1.position[1], v1.position[2]};
+            const Vec3 w2{v2.position[0], v2.position[1], v2.position[2]};
+            const Vec4 c0 = viewProj * Vec4{w0.x, w0.y, w0.z, 1.0f};
+            const Vec4 c1 = viewProj * Vec4{w1.x, w1.y, w1.z, 1.0f};
+            const Vec4 c2 = viewProj * Vec4{w2.x, w2.y, w2.z, 1.0f};
+            if (c0.w <= 0.1f || c1.w <= 0.1f || c2.w <= 0.1f) continue;
+
+            PreparedTriangle tri{};
+            tri.world0 = w0; tri.world1 = w1; tri.world2 = w2;
+            tri.norm0 = normalize(Vec3{v0.normal[0], v0.normal[1], v0.normal[2]});
+            tri.norm1 = normalize(Vec3{v1.normal[0], v1.normal[1], v1.normal[2]});
+            tri.norm2 = normalize(Vec3{v2.normal[0], v2.normal[1], v2.normal[2]});
+            tri.uv0 = {v0.uv[0], v0.uv[1]};
+            tri.uv1 = {v1.uv[0], v1.uv[1]};
+            tri.uv2 = {v2.uv[0], v2.uv[1]};
+            tri.col0 = {v0.color[0], v0.color[1], v0.color[2], v0.color[3]};
+            tri.col1 = {v1.color[0], v1.color[1], v1.color[2], v1.color[3]};
+            tri.col2 = {v2.color[0], v2.color[1], v2.color[2], v2.color[3]};
+            tri.invW0 = 1.0f / c0.w;
+            tri.invW1 = 1.0f / c1.w;
+            tri.invW2 = 1.0f / c2.w;
+            tri.s0 = {(c0.x * tri.invW0 * 0.5f + 0.5f) * fRW, (c0.y * tri.invW0 * 0.5f + 0.5f) * fRH};
+            tri.s1 = {(c1.x * tri.invW1 * 0.5f + 0.5f) * fRW, (c1.y * tri.invW1 * 0.5f + 0.5f) * fRH};
+            tri.s2 = {(c2.x * tri.invW2 * 0.5f + 0.5f) * fRW, (c2.y * tri.invW2 * 0.5f + 0.5f) * fRH};
+            tri.z0 = c0.z * tri.invW0;
+            tri.z1 = c1.z * tri.invW1;
+            tri.z2 = c2.z * tri.invW2;
+            const float area = (tri.s1.x - tri.s0.x) * (tri.s2.y - tri.s0.y) -
+                               (tri.s1.y - tri.s0.y) * (tri.s2.x - tri.s0.x);
+            if (std::abs(area) < 1.0e-5f) continue;
+            tri.invArea = 1.0f / area;
+            tri.sMinX = std::min({tri.s0.x, tri.s1.x, tri.s2.x});
+            tri.sMaxX = std::max({tri.s0.x, tri.s1.x, tri.s2.x});
+            tri.sMinY = std::min({tri.s0.y, tri.s1.y, tri.s2.y});
+            tri.sMaxY = std::max({tri.s0.y, tri.s1.y, tri.s2.y});
+            if (tri.sMaxX < 0.0f || tri.sMinX >= fRW || tri.sMaxY < 0.0f || tri.sMinY >= fRH) continue;
+            tri.materialIndex = matIdx;
+            tri.isCharacter = false;
+            tri.isOutlinePass = false;
+            tri.isAdditive = isAdditive;
+            if (isAdditive) additiveTris.push_back(tri);
+            else opaqueTris.push_back(tri);
+        }
+    };
+
+    if (settings.hairMeadowMesh != nullptr && !settings.hairMeadowMesh->indices.empty()) {
+        appendRawWorldMesh(*settings.hairMeadowMesh, 3u, false); // Moonlit cloth/meadow toon response
+    }
+    if (settings.extraAdditiveVfxMeshes != nullptr) {
+        for (const MeshData& pm : *settings.extraAdditiveVfxMeshes) {
+            if (!pm.indices.empty()) {
+                appendRawWorldMesh(pm, 98u, true);
+            }
+        }
+    }
+
+    // 3. Allocate HDR Color + GBuffer + Depth + Material-ID/Stencil buffers at supersampled resolution (rw x rh)
+    const std::size_t totalPixels = static_cast<std::size_t>(rw) * rh;
+    std::vector<Vec3> hdrColor(totalPixels, Vec3{0.0f, 0.0f, 0.0f});
+    std::vector<Vec4> gBuffer(totalPixels, Vec4{0.0f, 1.0f, 0.0f, 500.0f}); // xyz = normal, w = linear dist
+    std::vector<float> zBuffer(totalPixels, 1.0f);
+    std::vector<Vec3> debugShadeBuf(totalPixels, Vec3{0.0f, 0.0f, 0.0f});
+    std::vector<std::uint8_t> matIdBuf(totalPixels, 255u);
+    std::vector<Vec3> stencilEyeColor(totalPixels, Vec3{0.0f, 0.0f, 0.0f});
+    std::vector<std::uint8_t> stencilEyeMask(totalPixels, 0u);
+
+    // Multi-threaded Sky + Reflective Stage Floor + Capsule Soft Shadows pass!
+    const unsigned int hwThreads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    auto parallelRows = [&](std::uint32_t totalRows, auto&& rowFn) {
+        std::vector<std::thread> workers;
+        workers.reserve(hwThreads);
+        const std::uint32_t chunk = (totalRows + hwThreads - 1u) / hwThreads;
+        for (unsigned int t = 0; t < hwThreads; ++t) {
+            const std::uint32_t yStart = t * chunk;
+            const std::uint32_t yEnd = std::min(totalRows, yStart + chunk);
+            if (yStart >= yEnd) break;
+            workers.emplace_back([=, &rowFn]() {
+                for (std::uint32_t y = yStart; y < yEnd; ++y) rowFn(y);
+            });
+        }
+        for (std::thread& th : workers) th.join();
+    };
+
+    const float capsuleConeAngle = radians(rig.config.capsuleShadowAngleDeg);
+    const float capsuleStrength = rig.config.capsuleShadowsEnabled ? (1.0f - saturate(rig.config.capsuleShadowFade)) : 0.0f;
+
+    parallelRows(rh, [&](std::uint32_t y) {
+        const float v = (static_cast<float>(y) + 0.5f) / fRH;
+        const float ndcY = v * 2.0f - 1.0f;
+        for (std::uint32_t x = 0; x < rw; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / fRW;
+            const float ndcX = u * 2.0f - 1.0f;
+            const Vec4 nearWorld4 = invViewProj * Vec4{ndcX, ndcY, 0.0f, 1.0f};
+            const Vec4 farWorld4 = invViewProj * Vec4{ndcX, ndcY, 1.0f, 1.0f};
+            const Vec3 nearW = {nearWorld4.x / nearWorld4.w, nearWorld4.y / nearWorld4.w, nearWorld4.z / nearWorld4.w};
+            const Vec3 farW = {farWorld4.x / farWorld4.w, farWorld4.y / farWorld4.w, farWorld4.z / farWorld4.w};
+            const Vec3 rayDir = normalize(farW - nearW);
+
+            const std::size_t pidx = static_cast<std::size_t>(y) * rw + x;
+            Vec3 col = evaluateAnimeSky(rayDir, keyDir, mood, settings.elapsedSeconds);
+            debugShadeBuf[pidx] = col * 0.5f;
+
+            // Analytic stage floor intersection at y = 0 (within radius 14m)
+            if (rayDir.y < -1.0e-4f && settings.camera.position.y > 0.0f) {
+                const float tFloor = -settings.camera.position.y / rayDir.y;
+                if (tFloor > 0.1f && tFloor < 36.0f) {
+                    const Vec3 hitPos = settings.camera.position + rayDir * tFloor;
+                    const float radial = std::sqrt(hitPos.x * hitPos.x + hitPos.z * hitPos.z);
+                    if (radial < 14.0f) {
+                        const float fade = 1.0f - smoothstep(6.5f, 13.8f, radial);
+                        const float gx = std::abs(std::fmod(std::abs(hitPos.x) + 0.5f, 1.0f) - 0.5f);
+                        const float gz = std::abs(std::fmod(std::abs(hitPos.z) + 0.5f, 1.0f) - 0.5f);
+                        const float majorGrid = (1.0f - smoothstep(0.008f, 0.022f, std::min(gx, gz))) * 0.28f;
+                        const float gxm = std::abs(std::fmod(std::abs(hitPos.x * 4.0f) + 0.5f, 1.0f) - 0.5f);
+                        const float gzm = std::abs(std::fmod(std::abs(hitPos.z * 4.0f) + 0.5f, 1.0f) - 0.5f);
+                        const float minorGrid = (1.0f - smoothstep(0.015f, 0.045f, std::min(gxm, gzm))) * 0.11f;
+
+                        // Luminous anime summoning/pedestal rings around character feet
+                        const float ringOuter = std::exp(-std::pow((radial - 0.92f) * 26.0f, 2.0f));
+                        const float ringInner = std::exp(-std::pow((radial - 0.68f) * 34.0f, 2.0f)) * 0.7f;
+                        const float runeSpokes = (radial > 0.66f && radial < 0.94f)
+                            ? smoothstep(0.92f, 0.995f, std::cos(std::atan2(hitPos.z, hitPos.x) * 12.0f + settings.elapsedSeconds * 0.4f)) * 0.42f
+                            : 0.0f;
+
+                        Vec3 floorCol = mix(Vec3{0.08f, 0.10f, 0.17f}, mood.skyHorizon * 0.32f, 0.35f);
+                        floorCol = mix(floorCol, Vec3{0.25f, 0.31f, 0.46f}, minorGrid);
+                        floorCol = mix(floorCol, Vec3{0.38f, 0.46f, 0.64f}, majorGrid);
+                        floorCol += Vec3{0.42f, 0.78f, 1.0f} * (ringOuter * 0.72f + ringInner * 0.48f + runeSpokes);
+
+                        // Water-mirror reflection of anime sky
+                        const float ripple = std::sin(radial * 16.0f - settings.elapsedSeconds * 3.8f) * 0.02f;
+                        const Vec3 floorN = normalize(Vec3{ripple, 1.0f, ripple * 0.7f});
+                        const Vec3 reflDir = normalize(rayDir - 2.0f * dot(rayDir, floorN) * floorN);
+                        const float fresnel = std::pow(1.0f - saturate(-rayDir.y), 2.8f);
+                        const Vec3 skyRefl = evaluateAnimeSky(reflDir, keyDir, mood, settings.elapsedSeconds);
+                        floorCol = mix(floorCol, skyRefl * 0.85f, clamp(0.18f + 0.52f * fresnel, 0.0f, 0.68f));
+
+                        // Shadow Map PCF + Wicked Engine Analytical Capsule Soft Shadows!
+                        float shadow = shadowMap.samplePcf(hitPos, true);
+                        float capOcc = 1.0f;
+                        if (capsuleStrength > 0.01f) {
+                            for (const anime::CapsuleOccluder& cap : capsules) {
+                                capOcc *= anime::directionalOcclusionCapsule(hitPos, cap, keyDir, capsuleConeAngle);
+                            }
+                            shadow = std::min(shadow, lerp(1.0f, capOcc, capsuleStrength));
+                        }
+                        floorCol *= lerp(0.36f, 1.0f, shadow);
+
+                        const float alpha = saturate(0.72f * fade);
+                        col = mix(col, floorCol, alpha);
+                        const float diagShadow = lerp(0.18f, 0.86f, shadow) * lerp(0.55f, 1.0f, capOcc);
+                        debugShadeBuf[pidx] = Vec3{diagShadow * 0.88f, diagShadow * 0.90f, diagShadow * 1.04f};
+
+                        const Vec4 clipFloor = viewProj * Vec4{hitPos.x, hitPos.y, hitPos.z, 1.0f};
+                        zBuffer[pidx] = clipFloor.z / clipFloor.w;
+                        gBuffer[pidx] = {0.0f, 1.0f, 0.0f, tFloor};
+                    }
+                }
+            }
+            hdrColor[pidx] = col;
+        }
+    });
+
+    // 4. Tile-binned parallel triangle rasterization (32x32 tiles across threads, zero race conditions!)
+    constexpr std::uint32_t kTileSize = 32;
+    const std::uint32_t tilesX = (rw + kTileSize - 1u) / kTileSize;
+    const std::uint32_t tilesY = (rh + kTileSize - 1u) / kTileSize;
+    const std::uint32_t totalTiles = tilesX * tilesY;
+
+    std::vector<std::vector<std::uint32_t>> tileOpaqueBins(totalTiles);
+    for (std::uint32_t ti = 0; ti < static_cast<std::uint32_t>(opaqueTris.size()); ++ti) {
+        const PreparedTriangle& tri = opaqueTris[ti];
+        const int tx0 = std::clamp(static_cast<int>(std::floor(tri.sMinX)) / static_cast<int>(kTileSize), 0, static_cast<int>(tilesX) - 1);
+        const int tx1 = std::clamp(static_cast<int>(std::ceil(tri.sMaxX)) / static_cast<int>(kTileSize), 0, static_cast<int>(tilesX) - 1);
+        const int ty0 = std::clamp(static_cast<int>(std::floor(tri.sMinY)) / static_cast<int>(kTileSize), 0, static_cast<int>(tilesY) - 1);
+        const int ty1 = std::clamp(static_cast<int>(std::ceil(tri.sMaxY)) / static_cast<int>(kTileSize), 0, static_cast<int>(tilesY) - 1);
+        for (int ty = ty0; ty <= ty1; ++ty) {
+            for (int tx = tx0; tx <= tx1; ++tx) {
+                tileOpaqueBins[static_cast<std::size_t>(ty) * tilesX + static_cast<std::size_t>(tx)].push_back(ti);
+            }
+        }
+    }
+
+    auto shadeFragment = [&](const PreparedTriangle& tri, Vec3 worldPos, Vec3 N, Vec2 uv, Vec4 vCol,
+                             Vec3& outShadeOnly) -> Vec3 {
+        const MaterialUniform& mat = rig.scene.materials[tri.materialIndex].uniform;
+        if (tri.isOutlinePass) {
+            outShadeOnly = {mat.outlineColorFactor.x, mat.outlineColorFactor.y, mat.outlineColorFactor.z};
+            return outShadeOnly;
+        }
+
+        const Vec3 V = normalize(settings.camera.position - worldPos);
+        if ((mat.flags.z & 1u) != 0u && dot(N, V) < 0.0f) {
+            N = -N;
+        }
+
+        Vec3 baseRgb{
+            mat.baseColorFactor.x * vCol.x,
+            mat.baseColorFactor.y * vCol.y,
+            mat.baseColorFactor.z * vCol.z};
+
+        // Procedural anime cheek blush & diagonal manga hatch lines on facial skin!
+        float blushOverlay = 0.0f;
+        if (tri.isCharacter && rig.config.blushEnabled && tri.materialIndex == 0) {
+            const Vec3 headCenter = rig.headWorldPosition;
+            const float dy = worldPos.y - (headCenter.y - 0.055f);
+            const float dx = std::abs(worldPos.x - headCenter.x) - 0.115f;
+            const float dz = worldPos.z - (headCenter.z + 0.16f);
+            if (dz > 0.0f && std::abs(dy) < 0.075f && std::abs(dx) < 0.085f) {
+                const float ellipse = 1.0f - saturate((dx * dx) / (0.058f * 0.058f) + (dy * dy) / (0.036f * 0.036f));
+                const float hatchSin = std::sin((worldPos.x * 165.0f + worldPos.y * 120.0f));
+                const float hatch = 0.72f + 0.28f * smoothstep(0.35f, 0.85f, hatchSin);
+                blushOverlay = ellipse * hatch * 0.78f;
+                baseRgb = mix(baseRgb, Vec3{1.0f, 0.36f, 0.48f}, blushOverlay * 0.58f);
+            }
+        }
+
+        // Anime iris radial gradient & upper-lid eye shadow depth!
+        if (tri.materialIndex == 5) {
+            const float radial = saturate((worldPos.y - (rig.headWorldPosition.y - 0.045f)) * 14.0f);
+            baseRgb = mix(Vec3{0.28f, 0.92f, 1.0f}, Vec3{0.05f, 0.16f, 0.46f}, radial);
+        }
+
+        const float shadow = shadowMap.samplePcf(worldPos, true);
+        const float ndotl = dot(N, keyDir);
+        const float toony = clamp(mat.shadeColorFactor.w, 0.0f, 0.99f);
+        const float shift = mat.emissiveFactor.w;
+        const float feather = std::max(0.004f, (1.0f - toony) * 0.5f);
+
+        Vec3 shadeColor{
+            baseRgb.x * mat.shadeColorFactor.x,
+            baseRgb.y * mat.shadeColorFactor.y,
+            baseRgb.z * mat.shadeColorFactor.z};
+
+        // Wicked Engine SHADERTYPE_CARTOON 2-stage monochrome wraparound -> smoothstep -> warm SSS tint
+        float shading = 0.0f;
+        if (mat.flags.x == 2u) {
+            const float sssWrap = 0.18f;
+            const float ndlMono = ((ndotl + shift) + sssWrap) / (1.0f + sssWrap);
+            shading = smoothstep(0.005f, std::max(0.05f, feather * 1.35f), ndlMono) * lerp(0.34f, 1.0f, shadow);
+            shadeColor = mix(shadeColor, shadeColor * Vec3{1.04f, 0.72f, 0.70f}, 0.28f);
+        } else {
+            shading = smoothstep(-feather, feather, ndotl + shift) * lerp(0.30f, 1.0f, shadow);
+        }
+
+        // 2D SDF Face Threshold Shadow for smooth artifact-free anime cheek/nose cel shading!
+        if (settings.advancedAnime.sdfFaceShadowEnabled && tri.isCharacter && tri.materialIndex == 0 &&
+            worldPos.y > (rig.headWorldPosition.y - 0.17f) && worldPos.z > (rig.headWorldPosition.z - 0.02f)) {
+            AnimeAdvancedRenderFeatures faceFeat = settings.advancedAnime;
+            faceFeat.headCenter = rig.headWorldPosition;
+            const float sdfLit = evaluateAnimeSdfFaceShadow(worldPos, faceFeat, keyDir);
+            shading = lerp(shading, sdfLit * lerp(0.45f, 1.0f, shadow), 0.72f);
+        }
+
+        // Subsurface skin terminator warmth
+        const float terminator = std::exp(-std::pow((ndotl + shift) * 4.2f, 2.0f)) * 0.62f;
+        shadeColor += Vec3{0.22f, 0.06f, 0.04f} * terminator * baseRgb;
+
+        const Vec3 baseShaded = mix(shadeColor, baseRgb, shading);
+        outShadeOnly = baseShaded;
+
+        const Vec3 keyLight = mood.keyLightColor * mood.keyIntensity;
+        const Vec3 fillLight = mood.fillColor * (0.72f * std::max(dot(N, fillDir) * 0.5f + 0.5f, 0.0f));
+        const Vec3 backLight = mood.rimColor * (0.68f * std::pow(std::max(dot(N, backDir), 0.0f), 1.5f));
+        const Vec3 skyHemi = mix(mood.skyGround, mix(mood.skyHorizon, mood.skyTop, 0.5f), saturate(N.y * 0.5f + 0.5f));
+        const Vec3 gi = mix(mood.ambientColor, skyHemi, 0.42f) * 0.75f;
+
+        Vec3 finalRgb = baseShaded * (keyLight * lerp(0.44f, 0.94f, shading) + fillLight * 0.46f + backLight * 0.36f + gi * 0.80f);
+
+        const Vec3 H = normalize(keyDir + V);
+        const float NoH = saturate(dot(N, H));
+
+        // Wicked Cartoon crisp specular lobe
+        const float celSpec = (mat.flags.x == 2u)
+            ? smoothstep(0.976f, 0.992f, NoH) * 0.20f * shadow
+            : std::pow(NoH, 48.0f) * 0.14f * shadow;
+        finalRgb += mood.keyLightColor * celSpec;
+
+        // Wicked Engine D_Charlie microfacet cloth sheen on coat, blouse & pleated skirt
+        if ((mat.flags.z & 2u) != 0u) {
+            const float rough = clamp(mat.params1.y, 0.20f, 0.85f);
+            const float invAlpha = 1.0f / rough;
+            const float sin2h = std::max(1.0f - NoH * NoH, 0.008f);
+            const float dCharlie = std::min((2.0f + invAlpha) * std::pow(sin2h, invAlpha * 0.5f) / (2.0f * kPi), 3.5f);
+            const Vec3 sheenTint = mix(baseRgb, Vec3{mat.rimColorFactor.x, mat.rimColorFactor.y, mat.rimColorFactor.z}, 0.55f);
+            finalRgb += sheenTint * (dCharlie * 0.075f * std::max(ndotl * 0.5f + 0.5f, 0.0f));
+        }
+
+        // Anisotropic Kajiya-Kay Dual-Shift angel-ring hair highlight bands on indigo hair strands
+        if (mat.params1.y < 0.28f && tri.materialIndex == 1) {
+            const float sh1 = settings.advancedAnime.kajiyaDualHairSheen ? settings.advancedAnime.primaryShift : 0.28f;
+            const float sh2 = settings.advancedAnime.kajiyaDualHairSheen ? settings.advancedAnime.secondaryShift : 0.0f;
+            const Vec3 Hshift1 = normalize(keyDir + V + Vec3{0.0f, sh1, 0.0f});
+            const Vec3 Hshift2 = normalize(keyDir + V + Vec3{0.0f, sh2, 0.0f});
+            const float anisoRing = std::pow(saturate(1.0f - std::abs(Hshift1.y)), 26.0f);
+            const float anisoSoft = std::pow(saturate(1.0f - std::abs(Hshift2.y)), 12.0f) * 0.34f;
+            finalRgb += settings.advancedAnime.secondarySpecTint *
+                        ((anisoRing + anisoSoft) * std::max(ndotl * 0.5f + 0.5f, 0.0f) * 0.56f);
+        }
+
+        // Fresnel rim light + sky rim
+        const float fresnel = saturate(1.0f - std::max(dot(N, V), 0.0f) + mat.params0.x);
+        const float rimInt = std::pow(fresnel, std::max(0.5f, mat.rimColorFactor.w));
+        const Vec3 rimCol{mat.rimColorFactor.x, mat.rimColorFactor.y, mat.rimColorFactor.z};
+        finalRgb += rimCol * (rimInt * 0.62f * lerp(0.35f, 1.0f, shading));
+
+        // Warm sakura point accent light
+        const Vec3 ptPos{0.95f, 2.35f, 1.65f};
+        const Vec3 toPt = ptPos - worldPos;
+        const float ptDist = length(toPt);
+        if (ptDist < 4.2f) {
+            const float att = std::pow(1.0f - saturate(ptDist / 4.2f), 2.0f) / (1.0f + ptDist * ptDist * 0.4f);
+            finalRgb += baseRgb * Vec3{1.0f, 0.38f, 0.58f} * (att * 0.55f * smoothstep(-0.2f, 0.45f, dot(N, toPt / std::max(ptDist, 1.0e-4f))));
+        }
+
+        // Emissive contribution (catchlights, gold ornaments, blade core)
+        finalRgb += Vec3{mat.emissiveFactor.x, mat.emissiveFactor.y, mat.emissiveFactor.z} * 1.35f;
+
+        if (blushOverlay > 0.01f) {
+            finalRgb = mix(finalRgb, finalRgb * Vec3{1.05f, 0.66f, 0.74f} + Vec3{0.24f, 0.04f, 0.08f}, blushOverlay * 0.65f);
+        }
+
+        // Character VFX modes (1 = Hologram, 6 = Prismatic Iridescence)
+        if (tri.isCharacter && rig.config.vfxMode == 1) {
+            const float scan = 0.5f + 0.5f * std::sin(worldPos.y * 85.0f - settings.elapsedSeconds * 10.0f);
+            finalRgb += Vec3{0.22f, 0.88f, 1.0f} * (std::pow(fresnel, 1.8f) * 1.4f + scan * 0.35f);
+        } else if (tri.isCharacter && rig.config.vfxMode == 6) {
+            const float wave = worldPos.y * 2.5f - settings.elapsedSeconds * 2.4f;
+            const Vec3 rainbow{0.5f + 0.5f * std::sin(wave), 0.5f + 0.5f * std::sin(wave + 2.1f), 0.5f + 0.5f * std::sin(wave + 4.2f)};
+            finalRgb += rainbow * std::pow(fresnel, 2.0f) * 0.75f;
+        }
+        (void)uv;
+        return finalRgb;
+    };
+
+    parallelRows(tilesY, [&](std::uint32_t ty) {
+        for (std::uint32_t tx = 0; tx < tilesX; ++tx) {
+            const auto& bin = tileOpaqueBins[static_cast<std::size_t>(ty) * tilesX + tx];
+            if (bin.empty()) continue;
+            const int tileMinX = static_cast<int>(tx * kTileSize);
+            const int tileMaxX = static_cast<int>(std::min(rw, (tx + 1u) * kTileSize)) - 1;
+            const int tileMinY = static_cast<int>(ty * kTileSize);
+            const int tileMaxY = static_cast<int>(std::min(rh, (ty + 1u) * kTileSize)) - 1;
+
+            for (std::uint32_t triIdx : bin) {
+                const PreparedTriangle& tri = opaqueTris[triIdx];
+                const int x0 = std::max(tileMinX, static_cast<int>(std::floor(tri.sMinX)));
+                const int x1 = std::min(tileMaxX, static_cast<int>(std::ceil(tri.sMaxX)));
+                const int y0 = std::max(tileMinY, static_cast<int>(std::floor(tri.sMinY)));
+                const int y1 = std::min(tileMaxY, static_cast<int>(std::ceil(tri.sMaxY)));
+
+                for (int y = y0; y <= y1; ++y) {
+                    const float py = static_cast<float>(y) + 0.5f;
+                    for (int x = x0; x <= x1; ++x) {
+                        const float px = static_cast<float>(x) + 0.5f;
+                        const float b0 = ((tri.s1.x - px) * (tri.s2.y - py) - (tri.s1.y - py) * (tri.s2.x - px)) * tri.invArea;
+                        const float b1 = ((tri.s2.x - px) * (tri.s0.y - py) - (tri.s2.y - py) * (tri.s0.x - px)) * tri.invArea;
+                        const float b2 = 1.0f - b0 - b1;
+                        if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f) continue;
+
+                        const float z = b0 * tri.z0 + b1 * tri.z1 + b2 * tri.z2;
+                        if (z < 0.0f || z > 1.0f) continue;
+                        const std::size_t pidx = static_cast<std::size_t>(y) * rw + static_cast<std::size_t>(x);
+                        const bool isEyePeekCandidate = (!tri.isOutlinePass) &&
+                            (tri.materialIndex == 4u || tri.materialIndex == 5u ||
+                             tri.materialIndex == 8u || tri.materialIndex == 9u);
+                        if (z >= zBuffer[pidx] && !(settings.advancedAnime.stencilSeeThroughEyes && isEyePeekCandidate &&
+                                                     matIdBuf[pidx] == 1u && (z - zBuffer[pidx]) < 0.015f)) {
+                            continue;
+                        }
+
+                        // Perspective-correct interpolation
+                        const float pw0 = b0 * tri.invW0;
+                        const float pw1 = b1 * tri.invW1;
+                        const float pw2 = b2 * tri.invW2;
+                        const float invWSum = 1.0f / std::max(pw0 + pw1 + pw2, 1.0e-7f);
+                        const float w0 = pw0 * invWSum;
+                        const float w1 = pw1 * invWSum;
+                        const float w2 = pw2 * invWSum;
+
+                        const Vec3 worldPos = tri.world0 * w0 + tri.world1 * w1 + tri.world2 * w2;
+                        const Vec3 worldNorm = normalize(tri.norm0 * w0 + tri.norm1 * w1 + tri.norm2 * w2);
+                        const Vec2 uv = tri.uv0 * w0 + tri.uv1 * w1 + tri.uv2 * w2;
+                        const Vec4 vCol = tri.col0 * w0 + tri.col1 * w1 + tri.col2 * w2;
+
+                        Vec3 shadeOnly{};
+                        const Vec3 litFrag = shadeFragment(tri, worldPos, worldNorm, uv, vCol, shadeOnly);
+                        const bool isEyeOrBrow = (!tri.isOutlinePass) &&
+                            (tri.materialIndex == 4u || tri.materialIndex == 5u ||
+                             tri.materialIndex == 8u || tri.materialIndex == 9u);
+                        if (isEyeOrBrow) {
+                            stencilEyeMask[pidx] = 1u;
+                            stencilEyeColor[pidx] = litFrag;
+                        }
+                        if (z < zBuffer[pidx]) {
+                            hdrColor[pidx] = litFrag;
+                            debugShadeBuf[pidx] = shadeOnly;
+                            zBuffer[pidx] = z;
+                            matIdBuf[pidx] = tri.isOutlinePass ? 250u : static_cast<std::uint8_t>(tri.materialIndex);
+                            gBuffer[pidx] = {worldNorm.x, worldNorm.y, worldNorm.z, length(settings.camera.position - worldPos)};
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // 4b. Stencil See-Through Eyes/Brows Over Bangs + Depth-Offset Screen-Space Hair-to-Face Cast Fringe Shadows!
+    if (settings.advancedAnime.stencilSeeThroughEyes || settings.advancedAnime.screenSpaceHairShadow) {
+        const int shadowOffY = std::max(1, static_cast<int>(std::round(settings.advancedAnime.hairShadowPixelOffset * static_cast<float>(scale))));
+        const int shadowOffX = static_cast<int>(std::round(-keyDir.x * 4.0f * static_cast<float>(scale)));
+        parallelRows(rh, [&](std::uint32_t y) {
+            for (std::uint32_t x = 0; x < rw; ++x) {
+                const std::size_t pidx = static_cast<std::size_t>(y) * rw + x;
+                const std::uint8_t mId = matIdBuf[pidx];
+                // Stencil see-through: hair bangs softly reveal eyes/lashes/brows underneath!
+                if (settings.advancedAnime.stencilSeeThroughEyes && mId == 1u && stencilEyeMask[pidx] != 0u) {
+                    hdrColor[pidx] = mix(stencilEyeColor[pidx], hdrColor[pidx], settings.advancedAnime.bangOverEyeOpacity);
+                }
+                // Screen-space hair-to-face fringe shadow cast onto facial skin!
+                if (settings.advancedAnime.screenSpaceHairShadow && mId == 0u) {
+                    const int sy = std::clamp(static_cast<int>(y) - shadowOffY, 0, static_cast<int>(rh) - 1);
+                    const int sx = std::clamp(static_cast<int>(x) - shadowOffX, 0, static_cast<int>(rw) - 1);
+                    const std::size_t casterIdx = static_cast<std::size_t>(sy) * rw + static_cast<std::size_t>(sx);
+                    if (matIdBuf[casterIdx] == 1u && std::abs(gBuffer[casterIdx].w - gBuffer[pidx].w) < 0.24f) {
+                        hdrColor[pidx] = hdrColor[pidx] * settings.advancedAnime.hairShadowTint;
+                        debugShadeBuf[pidx] = debugShadeBuf[pidx] * settings.advancedAnime.hairShadowTint;
+                    }
+                }
+            }
+        });
+    }
+
+    // 5. Alpha-blended Wicked RibbonTrail Spirit Slash + Drifting Sakura Petals!
+    for (const PreparedTriangle& tri : additiveTris) {
+        const int x0 = std::max(0, static_cast<int>(std::floor(tri.sMinX)));
+        const int x1 = std::min(static_cast<int>(rw) - 1, static_cast<int>(std::ceil(tri.sMaxX)));
+        const int y0 = std::max(0, static_cast<int>(std::floor(tri.sMinY)));
+        const int y1 = std::min(static_cast<int>(rh) - 1, static_cast<int>(std::ceil(tri.sMaxY)));
+
+        for (int y = y0; y <= y1; ++y) {
+            const float py = static_cast<float>(y) + 0.5f;
+            for (int x = x0; x <= x1; ++x) {
+                const float px = static_cast<float>(x) + 0.5f;
+                const float b0 = ((tri.s1.x - px) * (tri.s2.y - py) - (tri.s1.y - py) * (tri.s2.x - px)) * tri.invArea;
+                const float b1 = ((tri.s2.x - px) * (tri.s0.y - py) - (tri.s2.y - py) * (tri.s0.x - px)) * tri.invArea;
+                const float b2 = 1.0f - b0 - b1;
+                if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f) continue;
+
+                const float z = b0 * tri.z0 + b1 * tri.z1 + b2 * tri.z2;
+                const std::size_t pidx = static_cast<std::size_t>(y) * rw + static_cast<std::size_t>(x);
+                if (z < 0.0f || z > zBuffer[pidx]) continue;
+
+                const Vec2 uv = tri.uv0 * b0 + tri.uv1 * b1 + tri.uv2 * b2;
+                const Vec4 vCol = tri.col0 * b0 + tri.col1 * b1 + tri.col2 * b2;
+                if (tri.materialIndex == 98u) {
+                    // EmittedParticleSystem Billboard: Radial 4-Point Anime Star Spark & Soft Blossom Glow
+                    const float dx = (uv.x - 0.5f) * 2.0f;
+                    const float dy = (uv.y - 0.5f) * 2.0f;
+                    const float dist = std::sqrt(dx * dx + dy * dy);
+                    if (dist >= 1.0f) continue;
+                    const float radial = std::pow(1.0f - dist, 2.2f);
+                    const float crossStar = std::exp(-std::abs(dx) * 8.5f) * std::exp(-std::abs(dy) * 1.65f) +
+                                            std::exp(-std::abs(dy) * 8.5f) * std::exp(-std::abs(dx) * 1.65f);
+                    const float core = std::exp(-dist * dist * 6.5f);
+                    const float shape = saturate(radial * 0.55f + crossStar * 0.62f + core * 0.75f);
+                    const float alpha = saturate(vCol.w * shape);
+                    const Vec3 glow = mix(Vec3{vCol.x, vCol.y, vCol.z} * 1.55f, Vec3{1.0f, 0.98f, 0.96f} * 2.6f, core * 0.72f);
+                    hdrColor[pidx] += glow * alpha;
+                } else {
+                    // Wicked RibbonTrail Spirit Slash: Luminous hot core along centerline (uv.y = 0.5)
+                    const float core = std::exp(-std::pow((uv.y - 0.5f) * 4.8f, 2.0f));
+                    const float streak = 0.65f + 0.35f * std::sin(uv.x * 26.0f - settings.elapsedSeconds * 8.0f);
+                    const float alpha = saturate(vCol.w * (0.45f + 0.75f * core) * streak);
+                    const Vec3 glow = mix(Vec3{vCol.x, vCol.y, vCol.z} * 1.45f, Vec3{1.0f, 0.96f, 0.98f} * 2.4f, core * 0.65f);
+                    hdrColor[pidx] += glow * alpha;
+                }
+            }
+        }
+    }
+
+    // Floating Sakura Petals (billboard.frag equivalent)
+    for (int i = 0; i < 22; ++i) {
+        const float fi = static_cast<float>(i);
+        const float phase = settings.elapsedSeconds * 0.45f + fi * 2.39996f;
+        const float radius = 0.62f + 0.95f * hash21({fi, 3.7f});
+        const float yPos = 0.35f + std::fmod(fi * 0.29f + settings.elapsedSeconds * 0.22f, 2.55f);
+        const Vec3 petalWorld{std::sin(phase) * radius, yPos, std::cos(phase * 0.92f) * radius * 0.85f};
+        const Vec4 clip = viewProj * Vec4{petalWorld.x, petalWorld.y, petalWorld.z, 1.0f};
+        if (clip.w <= 0.2f) continue;
+        const float pz = clip.z / clip.w;
+        const Vec2 center{(clip.x / clip.w * 0.5f + 0.5f) * fRW, (clip.y / clip.w * 0.5f + 0.5f) * fRH};
+        const float radPx = (0.036f + 0.014f * static_cast<float>(i % 3)) * fRH / clip.w;
+        const float rot = phase * 1.7f;
+        const float cr = std::cos(rot), sr = std::sin(rot);
+
+        const int x0 = std::max(0, static_cast<int>(center.x - radPx));
+        const int x1 = std::min(static_cast<int>(rw) - 1, static_cast<int>(center.x + radPx));
+        const int y0 = std::max(0, static_cast<int>(center.y - radPx));
+        const int y1 = std::min(static_cast<int>(rh) - 1, static_cast<int>(center.y + radPx));
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                const std::size_t pidx = static_cast<std::size_t>(y) * rw + static_cast<std::size_t>(x);
+                if (pz >= zBuffer[pidx]) continue;
+                const float dx = (static_cast<float>(x) - center.x) / std::max(radPx, 1.0f);
+                const float dy = (static_cast<float>(y) - center.y) / std::max(radPx, 1.0f);
+                const float lx = dx * cr - dy * sr;
+                const float ly = (dx * sr + dy * cr) * 1.45f;
+                // Classic notched sakura petal SDF
+                const float notch = ly > 0.2f ? std::abs(lx) * 0.45f : 0.0f;
+                const float dist = std::sqrt(lx * lx * 1.6f + (ly - notch) * (ly - notch));
+                if (dist < 0.85f) {
+                    const float a = (1.0f - smoothstep(0.55f, 0.85f, dist)) * 0.86f;
+                    const Vec3 pCol = (i % 3 == 0) ? Vec3{1.0f, 0.78f, 0.88f} : Vec3{1.0f, 0.62f, 0.78f};
+                    hdrColor[pidx] = mix(hdrColor[pidx], pCol * 1.32f, a);
+                }
+            }
+        }
+    }
+
+    // 6. Downsample SSAA 2x2 -> Output Resolution (outW x outH) HDR + GBuffer
+    const std::size_t outCount = static_cast<std::size_t>(outW) * outH;
+    std::vector<Vec3> resolvedHdr(outCount);
+    std::vector<Vec4> resolvedGBuf(outCount);
+    std::vector<Vec3> resolvedShade(outCount);
+
+    parallelRows(outH, [&](std::uint32_t y) {
+        for (std::uint32_t x = 0; x < outW; ++x) {
+            const std::size_t oidx = static_cast<std::size_t>(y) * outW + x;
+            if (scale == 2u) {
+                const std::size_t r0 = static_cast<std::size_t>(y * 2u) * rw + (x * 2u);
+                const std::size_t r1 = r0 + 1u;
+                const std::size_t r2 = r0 + rw;
+                const std::size_t r3 = r2 + 1u;
+                resolvedHdr[oidx] = (hdrColor[r0] + hdrColor[r1] + hdrColor[r2] + hdrColor[r3]) * 0.25f;
+                resolvedShade[oidx] = (debugShadeBuf[r0] + debugShadeBuf[r1] + debugShadeBuf[r2] + debugShadeBuf[r3]) * 0.25f;
+                resolvedGBuf[oidx] = (gBuffer[r0] + gBuffer[r1] + gBuffer[r2] + gBuffer[r3]) * 0.25f;
+            } else {
+                resolvedHdr[oidx] = hdrColor[oidx];
+                resolvedShade[oidx] = debugShadeBuf[oidx];
+                resolvedGBuf[oidx] = gBuffer[oidx];
+            }
+        }
+    });
+
+    // 7. Quarter-res Bloom Prefilter & Separable Blur for soft anime halation
+    const std::uint32_t bw = std::max(outW / 2u, 1u);
+    const std::uint32_t bh = std::max(outH / 2u, 1u);
+    std::vector<Vec3> bloomA(static_cast<std::size_t>(bw) * bh, Vec3{0.0f, 0.0f, 0.0f});
+    std::vector<Vec3> bloomB(static_cast<std::size_t>(bw) * bh, Vec3{0.0f, 0.0f, 0.0f});
+
+    for (std::uint32_t y = 0; y < bh; ++y) {
+        for (std::uint32_t x = 0; x < bw; ++x) {
+            const Vec3 c = resolvedHdr[static_cast<std::size_t>(std::min(y * 2u, outH - 1u)) * outW + std::min(x * 2u, outW - 1u)];
+            const float mx = std::max({c.x, c.y, c.z});
+            if (mx > 0.98f) {
+                bloomA[static_cast<std::size_t>(y) * bw + x] = c * ((mx - 0.98f) / mx);
+            }
+        }
+    }
+    static constexpr std::array<float, 9> kGauss{{0.05f, 0.09f, 0.12f, 0.15f, 0.18f, 0.15f, 0.12f, 0.09f, 0.05f}};
+    for (std::uint32_t y = 0; y < bh; ++y) {
+        for (std::uint32_t x = 0; x < bw; ++x) {
+            Vec3 acc{};
+            for (int k = -4; k <= 4; ++k) {
+                const int sx = std::clamp(static_cast<int>(x) + k * 2, 0, static_cast<int>(bw) - 1);
+                acc += bloomA[static_cast<std::size_t>(y) * bw + static_cast<std::size_t>(sx)] * kGauss[static_cast<std::size_t>(k + 4)];
+            }
+            bloomB[static_cast<std::size_t>(y) * bw + x] = acc;
+        }
+    }
+    for (std::uint32_t y = 0; y < bh; ++y) {
+        for (std::uint32_t x = 0; x < bw; ++x) {
+            Vec3 acc{};
+            for (int k = -4; k <= 4; ++k) {
+                const int sy = std::clamp(static_cast<int>(y) + k * 2, 0, static_cast<int>(bh) - 1);
+                acc += bloomB[static_cast<std::size_t>(sy) * bw + x] * kGauss[static_cast<std::size_t>(k + 4)];
+            }
+            bloomA[static_cast<std::size_t>(y) * bw + x] = acc;
+        }
+    }
+
+    // Check sun screen projection for Anime Sun Lens Flare & Volumetric Light Shafts
+    Vec2 sunUV{-10.0f, -10.0f};
+    float sunVis = 0.0f;
+    {
+        const Vec3 sunWorld = settings.camera.position + keyDir * 100.0f;
+        const Vec4 sunClip = viewProj * Vec4{sunWorld.x, sunWorld.y, sunWorld.z, 1.0f};
+        if (sunClip.w > 0.0f) {
+            sunUV = {sunClip.x / sunClip.w * 0.5f + 0.5f, sunClip.y / sunClip.w * 0.5f + 0.5f};
+            if (sunUV.x > -0.25f && sunUV.x < 1.25f && sunUV.y > -0.25f && sunUV.y < 1.25f) {
+                const int sx = std::clamp(static_cast<int>(sunUV.x * static_cast<float>(outW)), 0, static_cast<int>(outW) - 1);
+                const int sy = std::clamp(static_cast<int>(sunUV.y * static_cast<float>(outH)), 0, static_cast<int>(outH) - 1);
+                sunVis = resolvedGBuf[static_cast<std::size_t>(sy) * outW + static_cast<std::size_t>(sx)].w > 120.0f ? 1.0f : 0.25f;
+            }
+        }
+    }
+
+    // 8. Post-Process: Wicked Sobel Cartoon Outline + SSAO + DoF + Lens Flare + Bloom + Tone Mapping!
+    ImageRGBA8 out;
+    out.width = outW;
+    out.height = outH;
+    out.pixels.resize(outCount * 4u, 255u);
+
+    auto sampleGBufClamped = [&](int x, int y) -> Vec4 {
+        const int cx = std::clamp(x, 0, static_cast<int>(outW) - 1);
+        const int cy = std::clamp(y, 0, static_cast<int>(outH) - 1);
+        return resolvedGBuf[static_cast<std::size_t>(cy) * outW + static_cast<std::size_t>(cx)];
+    };
+
+    parallelRows(outH, [&](std::uint32_t y) {
+        const int iy = static_cast<int>(y);
+        const float uvY = (static_cast<float>(y) + 0.5f) / static_cast<float>(outH);
+        for (std::uint32_t x = 0; x < outW; ++x) {
+            const int ix = static_cast<int>(x);
+            const float uvX = (static_cast<float>(x) + 0.5f) / static_cast<float>(outW);
+            const std::size_t idx = static_cast<std::size_t>(y) * outW + x;
+
+            // Wicked Engine 3x3 Sobel Depth + Normal Cartoon Edge Detector (outlinePS.hlsl)
+            float sobelEdge = 0.0f;
+            const Vec4 centerG = resolvedGBuf[idx];
+            if (rig.config.cartoonSobelOutline && centerG.w < 120.0f) {
+                const int step = std::max(1, static_cast<int>( std::round(rig.config.outlineThickness)));
+                const float g00 = sampleGBufClamped(ix - step, iy - step).w;
+                const float g01 = sampleGBufClamped(ix, iy - step).w;
+                const float g02 = sampleGBufClamped(ix + step, iy - step).w;
+                const float g10 = sampleGBufClamped(ix - step, iy).w;
+                const float g12 = sampleGBufClamped(ix + step, iy).w;
+                const float g20 = sampleGBufClamped(ix - step, iy + step).w;
+                const float g21 = sampleGBufClamped(ix, iy + step).w;
+                const float g22 = sampleGBufClamped(ix + step, iy + step).w;
+
+                const float sx = -g00 - 2.0f * g01 - g02 + g20 + 2.0f * g21 + g22;
+                const float sy = -g00 - 2.0f * g10 - g20 + g02 + 2.0f * g12 + g22;
+                const float grad = std::sqrt(sx * sx + sy * sy);
+                const float thresh = rig.config.outlineThreshold * centerG.w;
+                const float dEdge = smoothstep(thresh, thresh * 2.1f + 0.02f, grad);
+
+                const Vec3 nL = normalize(Vec3{sampleGBufClamped(ix - step, iy).x, sampleGBufClamped(ix - step, iy).y, sampleGBufClamped(ix - step, iy).z});
+                const Vec3 nR = normalize(Vec3{sampleGBufClamped(ix + step, iy).x, sampleGBufClamped(ix + step, iy).y, sampleGBufClamped(ix + step, iy).z});
+                const Vec3 nU = normalize(Vec3{sampleGBufClamped(ix, iy - step).x, sampleGBufClamped(ix, iy - step).y, sampleGBufClamped(ix, iy - step).z});
+                const Vec3 nD = normalize(Vec3{sampleGBufClamped(ix, iy + step).x, sampleGBufClamped(ix, iy + step).y, sampleGBufClamped(ix, iy + step).z});
+                const float normDiff = (1.0f - clamp(dot(nL, nR), -1.0f, 1.0f)) + (1.0f - clamp(dot(nU, nD), -1.0f, 1.0f));
+                const float nEdge = smoothstep(0.62f, 1.15f, normDiff) * (1.0f - smoothstep(4.5f, 11.0f, centerG.w));
+                sobelEdge = std::max(dEdge, nEdge * 0.72f);
+            }
+
+            // Diagnostic render modes for Engine Breakdown
+            if (settings.debugView == RenderDebugView::WorldNormalsAndSobel) {
+                const Vec3 nVis = centerG.w < 120.0f
+                    ? Vec3{centerG.x * 0.5f + 0.5f, centerG.y * 0.5f + 0.5f, centerG.z * 0.5f + 0.5f}
+                    : Vec3{0.10f, 0.12f, 0.20f};
+                const Vec3 edgeMix = mix(nVis, Vec3{1.0f, 0.36f, 0.68f}, sobelEdge);
+                out.pixels[idx * 4 + 0] = static_cast<std::uint8_t>(saturate(edgeMix.x) * 255.0f);
+                out.pixels[idx * 4 + 1] = static_cast<std::uint8_t>(saturate(edgeMix.y) * 255.0f);
+                out.pixels[idx * 4 + 2] = static_cast<std::uint8_t>(saturate(edgeMix.z) * 255.0f);
+                continue;
+            }
+            if (settings.debugView == RenderDebugView::ToonAndCapsuleShadow) {
+                Vec3 sCol = powVec3(clampVec3(resolvedShade[idx], 0.0f, 1.0f), 1.0f / 2.2f);
+                sCol = mix(sCol, Vec3{0.08f, 0.04f, 0.12f}, sobelEdge * 0.85f);
+                out.pixels[idx * 4 + 0] = static_cast<std::uint8_t>(saturate(sCol.x) * 255.0f);
+                out.pixels[idx * 4 + 1] = static_cast<std::uint8_t>(saturate(sCol.y) * 255.0f);
+                out.pixels[idx * 4 + 2] = static_cast<std::uint8_t>(saturate(sCol.z) * 255.0f);
+                continue;
+            }
+
+            Vec3 col = resolvedHdr[idx];
+
+            // Bokeh Depth of Field (when enabled, keeps character crisp while softly blurring distant shrine/sky)
+            if (rig.config.dofEnabled) {
+                const float focusDist = length(settings.camera.position - settings.camera.target);
+                const float coc = saturate((std::abs(centerG.w - focusDist) - 1.1f) / 3.8f);
+                if (coc > 0.04f) {
+                    Vec3 dofAcc = col;
+                    float wSum = 1.0f;
+                    const float rPx = coc * 5.0f;
+                    for (int tap = 0; tap < 8; ++tap) {
+                        const float ang = static_cast<float>(tap) * (2.0f * kPi / 8.0f);
+                        const int sx = std::clamp(ix + static_cast<int>(std::cos(ang) * rPx), 0, static_cast<int>(outW) - 1);
+                        const int sy = std::clamp(iy + static_cast<int>(std::sin(ang) * rPx), 0, static_cast<int>(outH) - 1);
+                        dofAcc += resolvedHdr[static_cast<std::size_t>(sy) * outW + static_cast<std::size_t>(sx)];
+                        wSum += 1.0f;
+                    }
+                    col = mix(col, dofAcc / wSum, coc * 0.85f);
+                }
+            }
+
+            // Composite Wicked Sobel Cartoon Outline
+            if (sobelEdge > 0.01f) {
+                const Vec3 ink{rig.config.outlineColor.x, rig.config.outlineColor.y, rig.config.outlineColor.z};
+                col = mix(col, ink, sobelEdge * rig.config.outlineColor.w);
+            }
+
+            // Bloom + Warm Anime Film Halation
+            const Vec3 bSample = bloomA[static_cast<std::size_t>(std::min(y / 2u, bh - 1u)) * bw + std::min(x / 2u, bw - 1u)];
+            col += Vec3{bSample.x * 0.42f, bSample.y * 0.33f, bSample.z * 0.36f};
+
+            // Anime Sun Lens Flare & Volumetric Shafts when sun is in view
+            if (sunVis > 0.01f && rig.config.lightShaftsEnabled) {
+                const Vec2 dSun{(uvX - sunUV.x) * aspect, uvY - sunUV.y};
+                const float distSun = length(dSun);
+                const float ang = std::atan2(dSun.y, dSun.x);
+                const float rays = std::pow(std::abs(std::cos(ang * 3.0f)), 12.0f) * std::exp(-distSun * 4.2f);
+                const float streak = std::exp(-std::sqrt(dSun.x * dSun.x * 0.08f + dSun.y * dSun.y * 36.0f) * 3.2f);
+                col += mood.keyLightColor * ((rays * 0.35f + streak * 0.24f) * sunVis * rig.config.lightShaftsDensity * 2.0f);
+            }
+
+            // Exposure & Tone Mapping
+            col = col * 1.12f;
+            if (rig.config.toneMapMode == 0) col = acesToneMap(col);
+            else if (rig.config.toneMapMode == 2) col = uchimuraToneMap(col);
+            else col = agxToneMap(col);
+
+            // Subtle split toning & vibrance
+            const float lum = luma(col);
+            const Vec3 split = mix(Vec3{0.96f, 0.97f, 1.06f}, Vec3{1.03f, 1.01f, 0.97f}, smoothstep(0.15f, 0.85f, lum));
+            col = col * mix(Vec3{1.0f, 1.0f, 1.0f}, split, 0.35f);
+            const float sat = std::max({col.x, col.y, col.z}) - std::min({col.x, col.y, col.z});
+            col = mix(Vec3{lum, lum, lum}, col, 1.0f + 0.14f * (1.0f - sat));
+
+            // Gentle cinematic vignette
+            const float vigDist = length(Vec2{uvX - 0.5f, uvY - 0.5f}) * 1.414f;
+            col = col * (1.0f - smoothstep(0.52f, 1.18f, vigDist) * 0.16f);
+
+            // Optional Manga Halftone Shadow Screentones
+            if (settings.advancedAnime.halftoneScreentones && centerG.w < 120.0f) {
+                const float curLum = luma(col);
+                if (curLum < 0.42f) {
+                    const float sc = settings.advancedAnime.screentoneScale;
+                    const float d = (std::sin(uvX * sc * aspect) * 0.5f + 0.5f) * (std::sin(uvY * sc) * 0.5f + 0.5f);
+                    if (d > curLum * 1.65f) {
+                        col = col * 0.76f;
+                    }
+                }
+            }
+
+            // Optional Radial Manga Speed Lines around screen periphery
+            if (settings.advancedAnime.radialSpeedLines) {
+                const float dx = (uvX - 0.5f) * aspect;
+                const float dy = (uvY - 0.46f);
+                const float r = std::sqrt(dx * dx + dy * dy);
+                const float theta = std::atan2(dy, dx);
+                const float spike = std::sin(theta * 92.0f + std::sin(theta * 17.0f) * 3.0f);
+                const float edgeMask = smoothstep(0.46f, 0.88f, r) * smoothstep(0.86f, 0.99f, spike);
+                col = mix(col, Vec3{1.0f, 0.96f, 0.99f}, edgeMask * settings.advancedAnime.speedLineIntensity);
+            }
+
+            // Optional Impact-Frame Black & White Flash
+            if (settings.advancedAnime.impactFrameFlash) {
+                const float bwLum = luma(col);
+                const float stark = (bwLum > 0.46f) ? 1.0f : 0.04f;
+                col = Vec3{stark, stark * 0.97f, stark};
+            }
+
+            // Linear -> sRGB gamma
+            col = powVec3(clampVec3(col, 0.0f, 1.0f), 1.0f / 2.2f);
+
+            out.pixels[idx * 4 + 0] = static_cast<std::uint8_t>(saturate(col.x) * 255.0f);
+            out.pixels[idx * 4 + 1] = static_cast<std::uint8_t>(saturate(col.y) * 255.0f);
+            out.pixels[idx * 4 + 2] = static_cast<std::uint8_t>(saturate(col.z) * 255.0f);
+        }
+    });
+
+    // 9. Optional Wicked Engine DummyVisualizer / Editor Debug Gizmo Overlay!
+    if (rig.config.drawDebugGizmos || settings.debugView == RenderDebugView::WickedGizmoOverlay) {
+        const float fw = static_cast<float>(outW);
+        const float fh = static_cast<float>(outH);
+
+        // Draw Sphere & Capsule Colliders in emerald green
+        for (const anime::SpringCollider& col : rig.springs.colliders) {
+            if (col.shape == anime::ColliderShape::Plane) continue;
+            constexpr int kSegs = 28;
+            for (int plane = 0; plane < 2; ++plane) {
+                for (int s = 0; s < kSegs; ++s) {
+                    const float a0 = static_cast<float>(s) * (2.0f * kPi / static_cast<float>(kSegs));
+                    const float a1 = static_cast<float>(s + 1) * (2.0f * kPi / static_cast<float>(kSegs));
+                    const Vec3 off0 = (plane == 0)
+                        ? Vec3{std::cos(a0) * col.worldRadius, std::sin(a0) * col.worldRadius, 0.0f}
+                        : Vec3{0.0f, std::sin(a0) * col.worldRadius, std::cos(a0) * col.worldRadius};
+                    const Vec3 off1 = (plane == 0)
+                        ? Vec3{std::cos(a1) * col.worldRadius, std::sin(a1) * col.worldRadius, 0.0f}
+                        : Vec3{0.0f, std::sin(a1) * col.worldRadius, std::cos(a1) * col.worldRadius};
+                    Vec2 p0{}, p1{};
+                    if (projectToScreen(viewProj, col.worldCenter + off0, fw, fh, p0) &&
+                        projectToScreen(viewProj, col.worldCenter + off1, fw, fh, p1)) {
+                        drawLine2D(out, p0, p1, {0.20f, 0.98f, 0.58f, 0.78f}, 1.4f);
+                    }
+                }
+            }
+            if (col.shape == anime::ColliderShape::Capsule) {
+                Vec2 b0{}, b1{};
+                if (projectToScreen(viewProj, col.worldCenter, fw, fh, b0) &&
+                    projectToScreen(viewProj, col.worldTail, fw, fh, b1)) {
+                    drawLine2D(out, b0, b1, {0.20f, 0.98f, 0.58f, 0.90f}, 2.0f);
+                }
+            }
+        }
+
+        // Draw SpringBone Verlet chains in electric cyan + golden tail joints
+        for (const anime::SpringNode& sn : rig.springs.nodes) {
+            Vec2 r2d{}, t2d{};
+            if (projectToScreen(viewProj, sn.worldRoot, fw, fh, r2d) &&
+                projectToScreen(viewProj, sn.currentTail, fw, fh, t2d)) {
+                drawLine2D(out, r2d, t2d, {0.22f, 0.90f, 1.0f, 0.95f}, 2.2f);
+                drawLine2D(out, t2d - Vec2{3.0f, 0.0f}, t2d + Vec2{3.0f, 0.0f}, {1.0f, 0.85f, 0.22f, 1.0f}, 3.0f);
+            }
+        }
+
+        // Draw Humanoid Head & Eye LookAt gaze rays in warm gold/magenta
+        if (rig.humanoid.lookAtEnabled) {
+            Vec2 head2d{}, target2d{};
+            if (projectToScreen(viewProj, rig.headWorldPosition + Vec3{0.0f, 0.0f, 0.22f}, fw, fh, head2d) &&
+                projectToScreen(viewProj, rig.humanoid.lookAtTarget, fw, fh, target2d)) {
+                drawLine2D(out, head2d, target2d, {1.0f, 0.74f, 0.20f, 0.90f}, 2.0f);
+                drawLine2D(out, target2d - Vec2{7.0f, 0.0f}, target2d + Vec2{7.0f, 0.0f}, {1.0f, 0.35f, 0.75f, 0.95f}, 2.0f);
+                drawLine2D(out, target2d - Vec2{0.0f, 7.0f}, target2d + Vec2{0.0f, 7.0f}, {1.0f, 0.35f, 0.75f, 0.95f}, 2.0f);
+            }
+        }
+
+        // Draw Two-Bone Foot IK chains in violet
+        for (const anime::TwoBoneIKChain* ik : {&rig.leftFootIK, &rig.rightFootIK}) {
+            Vec2 pRoot{}, pMid{}, pEnd{};
+            if (projectToScreen(viewProj, transformPoint(rig.lastRootMatrix, ik->rootPos), fw, fh, pRoot) &&
+                projectToScreen(viewProj, transformPoint(rig.lastRootMatrix, ik->midPos), fw, fh, pMid) &&
+                projectToScreen(viewProj, transformPoint(rig.lastRootMatrix, ik->endPos), fw, fh, pEnd)) {
+                drawLine2D(out, pRoot, pMid, {0.82f, 0.48f, 1.0f, 0.92f}, 2.2f);
+                drawLine2D(out, pMid, pEnd, {0.82f, 0.48f, 1.0f, 0.92f}, 2.2f);
+            }
+        }
+    }
+
+    return out;
+}
+
+ImageRGBA8 SoftwareRenderer::composeQuadBreakdown(const ImageRGBA8& topLeft, const ImageRGBA8& topRight,
+                                                  const ImageRGBA8& bottomLeft, const ImageRGBA8& bottomRight) {
+    const std::uint32_t qw = topLeft.width;
+    const std::uint32_t qh = topLeft.height;
+    ImageRGBA8 quad;
+    quad.width = qw * 2u;
+    quad.height = qh * 2u;
+    quad.pixels.resize(static_cast<std::size_t>(quad.width) * quad.height * 4u, 255u);
+
+    auto blit = [&](const ImageRGBA8& src, std::uint32_t dstX, std::uint32_t dstY) {
+        for (std::uint32_t y = 0; y < std::min(qh, src.height); ++y) {
+            std::memcpy(&quad.pixels[(static_cast<std::size_t>(dstY + y) * quad.width + dstX) * 4u],
+                        &src.pixels[(static_cast<std::size_t>(y) * src.width) * 4u],
+                        static_cast<std::size_t>(std::min(qw, src.width)) * 4u);
+        }
+    };
+
+    ImageRGBA8 tl = topLeft, tr = topRight, bl = bottomLeft, br = bottomRight;
+    drawBadgeText(tl, 18, 18, "1: FINAL LIT + AGX + RIBBON TRAIL", 2);
+    drawBadgeText(tr, 18, 18, "2: WICKED CARTOON SSS + CAPSULE SHADOW", 2);
+    drawBadgeText(bl, 18, 18, "3: G-BUFFER NORMALS + SOBEL OUTLINE", 2);
+    drawBadgeText(br, 18, 18, "4: SPRINGBONES + COLLIDERS + LOOKAT + IK", 2);
+
+    blit(tl, 0u, 0u);
+    blit(tr, qw, 0u);
+    blit(bl, 0u, qh);
+    blit(br, qw, qh);
+
+    // Clean 2px divider crosshair
+    for (std::uint32_t y = 0; y < quad.height; ++y) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int x = static_cast<int>(qw) + dx;
+            if (x >= 0 && x < static_cast<int>(quad.width)) {
+                const std::size_t i = (static_cast<std::size_t>(y) * quad.width + static_cast<std::size_t>(x)) * 4u;
+                quad.pixels[i + 0] = 36; quad.pixels[i + 1] = 42; quad.pixels[i + 2] = 68;
+            }
+        }
+    }
+    for (std::uint32_t x = 0; x < quad.width; ++x) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            const int y = static_cast<int>(qh) + dy;
+            if (y >= 0 && y < static_cast<int>(quad.height)) {
+                const std::size_t i = (static_cast<std::size_t>(y) * quad.width + x) * 4u;
+                quad.pixels[i + 0] = 36; quad.pixels[i + 1] = 42; quad.pixels[i + 2] = 68;
+            }
+        }
+    }
+    return quad;
+}
+
+// Dependency-free standard PNG encoder (stored DEFLATE blocks + Adler32 + CRC32).
+bool SoftwareRenderer::savePng(const std::string& path, const ImageRGBA8& image) {
+    if (image.width == 0 || image.height == 0 || image.pixels.size() < static_cast<std::size_t>(image.width) * image.height * 4u) {
+        return false;
+    }
+
+    auto crc32 = [](const std::uint8_t* data, std::size_t len) noexcept -> std::uint32_t {
+        std::uint32_t crc = 0xFFFFFFFFu;
+        for (std::size_t i = 0; i < len; ++i) {
+            crc ^= data[i];
+            for (int k = 0; k < 8; ++k) {
+                crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+            }
+        }
+        return ~crc;
+    };
+
+    std::vector<std::uint8_t> rawScanlines;
+    const std::size_t rowBytes = static_cast<std::size_t>(image.width) * 4u;
+    rawScanlines.reserve((rowBytes + 1u) * image.height);
+    for (std::uint32_t y = 0; y < image.height; ++y) {
+        rawScanlines.push_back(0u); // filter type 0 (None)
+        const auto* rowPtr = &image.pixels[static_cast<std::size_t>(y) * rowBytes];
+        rawScanlines.insert(rawScanlines.end(), rowPtr, rowPtr + rowBytes);
+    }
+
+    // Wrap rawScanlines in valid zlib stream (CMF=0x78, FLG=0x01 + uncompressed DEFLATE blocks + Adler32)
+    std::vector<std::uint8_t> zlibData;
+    zlibData.reserve(rawScanlines.size() + (rawScanlines.size() / 65535u + 2u) * 5u + 6u);
+    zlibData.push_back(0x78u);
+    zlibData.push_back(0x01u);
+
+    std::uint32_t s1 = 1u;
+    std::uint32_t s2 = 0u;
+    for (std::uint8_t b : rawScanlines) {
+        s1 = (s1 + b) % 65521u;
+        s2 = (s2 + s1) % 65521u;
+    }
+    const std::uint32_t adler = (s2 << 16) | s1;
+
+    std::size_t offset = 0;
+    while (offset < rawScanlines.size()) {
+        const std::size_t remain = rawScanlines.size() - offset;
+        const std::uint16_t blockLen = static_cast<std::uint16_t>(std::min<std::size_t>(remain, 65535u));
+        const bool isFinal = (offset + blockLen == rawScanlines.size());
+        zlibData.push_back(isFinal ? 0x01u : 0x00u);
+        zlibData.push_back(static_cast<std::uint8_t>(blockLen & 0xFFu));
+        zlibData.push_back(static_cast<std::uint8_t>((blockLen >> 8) & 0xFFu));
+        const std::uint16_t nlen = static_cast<std::uint16_t>(~blockLen);
+        zlibData.push_back(static_cast<std::uint8_t>(nlen & 0xFFu));
+        zlibData.push_back(static_cast<std::uint8_t>((nlen >> 8) & 0xFFu));
+        zlibData.insert(zlibData.end(),
+                        rawScanlines.begin() + static_cast<std::ptrdiff_t>(offset),
+                        rawScanlines.begin() + static_cast<std::ptrdiff_t>(offset + blockLen));
+        offset += blockLen;
+    }
+    zlibData.push_back(static_cast<std::uint8_t>((adler >> 24) & 0xFFu));
+    zlibData.push_back(static_cast<std::uint8_t>((adler >> 16) & 0xFFu));
+    zlibData.push_back(static_cast<std::uint8_t>((adler >> 8) & 0xFFu));
+    zlibData.push_back(static_cast<std::uint8_t>(adler & 0xFFu));
+
+    std::vector<std::uint8_t> png;
+    png.reserve(zlibData.size() + 128u);
+    const std::array<std::uint8_t, 8> sig{{137u, 80u, 78u, 71u, 13u, 10u, 26u, 10u}};
+    for (std::uint8_t b : sig) png.push_back(b);
+
+    auto writeU32BE = [&](std::vector<std::uint8_t>& buf, std::uint32_t v) {
+        buf.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+    };
+
+    auto writeChunk = [&](const char type[4], const std::uint8_t* payload, std::size_t len) {
+        writeU32BE(png, static_cast<std::uint32_t>(len));
+        const std::size_t typeStart = png.size();
+        png.push_back(static_cast<std::uint8_t>(type[0]));
+        png.push_back(static_cast<std::uint8_t>(type[1]));
+        png.push_back(static_cast<std::uint8_t>(type[2]));
+        png.push_back(static_cast<std::uint8_t>(type[3]));
+        for (std::size_t k = 0; k < len; ++k) {
+            png.push_back(payload[k]);
+        }
+        const std::uint32_t c = crc32(&png[typeStart], 4u + len);
+        writeU32BE(png, c);
+    };
+
+    std::vector<std::uint8_t> ihdr;
+    writeU32BE(ihdr, image.width);
+    writeU32BE(ihdr, image.height);
+    ihdr.push_back(8u); // bit depth 8
+    ihdr.push_back(6u); // RGBA
+    ihdr.push_back(0u);
+    ihdr.push_back(0u);
+    ihdr.push_back(0u);
+    writeChunk("IHDR", ihdr.data(), ihdr.size());
+    writeChunk("IDAT", zlibData.data(), zlibData.size());
+    writeChunk("IEND", nullptr, 0u);
+
+    std::ofstream file(path, std::ios::binary);
+    if (!file) return false;
+    file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    return static_cast<bool>(file);
+}
+
+} // namespace sakura::renderer

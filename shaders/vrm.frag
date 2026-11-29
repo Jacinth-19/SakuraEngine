@@ -292,7 +292,18 @@ void main() {
         float toony = clamp(mat.shadeColorFactor.w, 0.0, 0.99);
         float shift = mat.emissiveFactor.w;
         float feather = max(0.002, (1.0 - toony) * 0.5);
-        float shading = smoothstep(-feather, feather, ndotl + shift) * mix(0.28, 1.0, shadow);
+
+        // Wicked Engine SHADERTYPE_CARTOON (brdf.hlsli): 2-stage monochrome wraparound -> smoothstep -> warm SSS tint
+        float shading = 0.0;
+        if (mat.flags.x == 2u) {
+            float sssWrap = 0.24 * scene.renderParams0.z;
+            float ndlMono = ((ndotl + shift) + sssWrap) / (1.0 + sssWrap);
+            shading = smoothstep(0.005, max(0.05, feather * 1.35), ndlMono) * mix(0.32, 1.0, shadow);
+            vec3 sssTint = vec3(1.0, 0.58, 0.556);
+            shadeColor = mix(shadeColor, shadeColor * sssTint * 1.16, clamp(scene.renderParams0.z * 0.45, 0.0, 0.45));
+        } else {
+            shading = smoothstep(-feather, feather, ndotl + shift) * mix(0.28, 1.0, shadow);
+        }
 
         float terminator = exp(-pow((ndotl + shift) * 4.5, 2.0)) * scene.renderParams0.z;
         shadeColor += vec3(0.24, 0.07, 0.03) * terminator * litColor;
@@ -306,12 +317,32 @@ void main() {
         finalRgb = baseShaded * totalLight;
 
         vec3 H = normalize(L + V);
-        float corneaSpec = pow(max(dot(N, H), 0.0), 48.0) * 0.14 * shadow;
+        float NoH = clamp(dot(N, H), 0.0, 1.0);
+        float corneaSpec = (mat.flags.x == 2u)
+            ? smoothstep(0.978, 0.992, NoH) * 0.22 * shadow
+            : pow(NoH, 48.0) * 0.14 * shadow;
         finalRgb += scene.lightColor.rgb * corneaSpec;
 
+        // Wicked Engine SHADERTYPE_PBR_CLOTH Charlie microfacet sheen (Estevez & Kulla 2017)
+        if ((mat.flags.z & 2u) != 0u) {
+            float sheenRough = clamp(mat.params1.y, 0.18, 0.85);
+            float invAlpha = 1.0 / sheenRough;
+            float sin2h = max(1.0 - NoH * NoH, 0.0078125);
+            float dCharlie = clamp((2.0 + invAlpha) * pow(sin2h, invAlpha * 0.5) / 6.2831853, 0.0, 4.0);
+            float sheenVis = 1.0 / max(4.0 * (max(dot(N, L), 0.0) + max(dot(N, V), 0.0) - max(dot(N, L), 0.0) * max(dot(N, V), 0.0)), 0.35);
+            vec3 sheenCol = mix(litColor, mat.rimColorFactor.rgb, 0.55);
+            finalRgb += sheenCol * dCharlie * sheenVis * max(dot(N, L) * 0.5 + 0.5, 0.0) * 0.16;
+        }
+
+        // Anisotropic hair angel-ring highlight
         if (scene.renderParams0.w > 0.01) {
-            float aniso = pow(clamp(1.0 - abs(H.y), 0.0, 1.0), 14.0) * max(dot(N, L) * 0.5 + 0.5, 0.0);
-            finalRgb += baseSample.rgb * aniso * scene.renderParams0.w * 0.35;
+            vec3 Hshift = normalize(L + V + vec3(0.0, 0.24, 0.0));
+            float anisoPrimary = pow(clamp(1.0 - abs(Hshift.y), 0.0, 1.0), 22.0);
+            float anisoSecondary = pow(clamp(1.0 - abs(H.y), 0.0, 1.0), 12.0) * 0.45;
+            float hairMask = (mat.params1.y < 0.30) ? 1.65 : 0.45;
+            finalRgb += mix(baseSample.rgb, mat.rimColorFactor.rgb, 0.55) *
+                        (anisoPrimary + anisoSecondary) * max(dot(N, L) * 0.5 + 0.5, 0.0) *
+                        scene.renderParams0.w * 0.38 * hairMask;
         }
 
         if (mat.flags.w != 0u) {
@@ -476,6 +507,19 @@ void main() {
         float irid = 0.45 + 0.55 * fresnelVfx;
         float band = 0.35 + 0.65 * (0.5 + 0.5 * sin(wavePos * 2.0));
         finalRgb = mix(finalRgb, finalRgb * (0.5 + rainbow * 1.35) + rainbow * 0.35, clamp(irid * band * vfxInt, 0.0, 0.92));
+    }
+
+    // AAA Anime 2D SDF Face Shadow + Kajiya-Kay Dual-Shift Hair Sheen parity with SoftwareRenderer
+    if (pc.toonParams.w > 0.5 && inWorldPos.y > (pc.vfxTint.w - 0.16)) {
+        vec3 Lxz = normalize(vec3(scene.sunDirection.x, 0.0, scene.sunDirection.z) + vec3(1e-5, 0.0, 1e-5));
+        float fDotL = clamp(Lxz.z, -1.0, 1.0);
+        float rDotL = Lxz.x;
+        float lx = inWorldPos.x * (rDotL >= 0.0 ? 1.0 : -1.0);
+        float ly = inWorldPos.y - pc.vfxTint.w;
+        float sdf = clamp(0.50 + lx * 1.85 - abs(ly) * 0.72 + cos(clamp(lx * 6.0, -3.14, 3.14)) * 0.14, 0.0, 1.0);
+        float thresh = 0.50 - 0.48 * fDotL;
+        float sdfLit = smoothstep(thresh - 0.055, thresh + 0.055, sdf);
+        finalRgb *= mix(0.86, 1.04, sdfLit);
     }
 
     if (scene.fogColor.a > 1e-4) {
