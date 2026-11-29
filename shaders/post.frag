@@ -1,0 +1,511 @@
+#version 450
+
+layout(location = 0) in vec2 inUV;
+
+struct PointLightData {
+    vec4 posRadius;
+    vec4 colorInt;
+};
+
+struct AreaLightData {
+    vec4 centerWidth;
+    vec4 normalHeight;
+    vec4 rightAxis;
+    vec4 colorInt;
+};
+
+layout(set = 0, binding = 0) uniform sampler2D hdrSceneTex;
+layout(set = 0, binding = 1) uniform sampler2D hdrGBufTex;
+layout(set = 0, binding = 2) uniform SceneUBO {
+    mat4 view;
+    mat4 proj;
+    mat4 viewProj;
+    mat4 lightViewProj;
+    vec4 cameraPos;
+    vec4 lightDir;
+    vec4 lightColor;
+    vec4 fillLightDir;
+    vec4 fillLightColor;
+    vec4 backLightDir;
+    vec4 backLightColor;
+    vec4 ambientColor;
+    vec4 fogColor;
+    vec4 skyTopColor;
+    vec4 skyHorizonColor;
+    vec4 skyGroundColor;
+    vec4 renderParams0;
+    vec4 renderParams1;
+    vec4 outlineOverride;
+    vec4 rimTintOverride;
+    vec4 viewportSize;
+    uvec4 debugParams;
+    vec4 envParams;
+    vec4 selectionOutline;
+    uvec4 lightCounts;
+    PointLightData pointLights[6];
+    AreaLightData areaLights[4];
+} scene;
+
+layout(push_constant) uniform PostParams {
+    vec4 texelSize;     // 1/w, 1/h, w, h
+    vec4 grade0;        // exposure, contrast, saturation, gamma
+    vec4 grade1;        // bloom strength, threshold, vignette, chromatic aberration
+    uvec4 flags;        // tone map, AA, chroma mode, RTX tier override
+    vec4 dofParams;     // enabled, focus distance, focus range, max blur pixels
+    vec4 colorGrade2;   // temperature, tint, film grain, split-tone strength
+} pp;
+
+layout(location = 0) out vec4 outColor;
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+float interleavedNoise(vec2 px) {
+    return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+}
+
+// 8-tap subpixel and edge-directed hybrid anti-aliasing.
+vec3 sampleHybridAA8(vec2 uv) {
+    vec2 inv = pp.texelSize.xy;
+    vec3 rgbM = texture(hdrSceneTex, uv).rgb;
+    if (pp.flags.y == 0u) return rgbM;
+
+    vec3 rgbN = texture(hdrSceneTex, uv + vec2(0.0, -1.0) * inv).rgb;
+    vec3 rgbS = texture(hdrSceneTex, uv + vec2(0.0,  1.0) * inv).rgb;
+    vec3 rgbW = texture(hdrSceneTex, uv + vec2(-1.0, 0.0) * inv).rgb;
+    vec3 rgbE = texture(hdrSceneTex, uv + vec2( 1.0, 0.0) * inv).rgb;
+    vec3 rgbNW = texture(hdrSceneTex, uv + vec2(-1.0, -1.0) * inv).rgb;
+    vec3 rgbNE = texture(hdrSceneTex, uv + vec2( 1.0, -1.0) * inv).rgb;
+    vec3 rgbSW = texture(hdrSceneTex, uv + vec2(-1.0,  1.0) * inv).rgb;
+    vec3 rgbSE = texture(hdrSceneTex, uv + vec2( 1.0,  1.0) * inv).rgb;
+
+    float lM = luma(rgbM);
+    float lNW = luma(rgbNW);
+    float lNE = luma(rgbNE);
+    float lSW = luma(rgbSW);
+    float lSE = luma(rgbSE);
+    float lN = luma(rgbN);
+    float lS = luma(rgbS);
+    float lW = luma(rgbW);
+    float lE = luma(rgbE);
+
+    float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+    float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+    float lRange = lMax - lMin;
+    if (lRange < max(0.035, lMax * 0.08)) return rgbM;
+
+    vec2 dir;
+    dir.x = -((lNW + lNE) - (lSW + lSE));
+    dir.y = ((lNW + lSW) - (lNE + lSE));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * inv;
+
+    vec3 rgbA = 0.5 * (
+        texture(hdrSceneTex, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
+        texture(hdrSceneTex, uv + dir * (2.0 / 3.0 - 0.5)).rgb
+    );
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (
+        texture(hdrSceneTex, uv + dir * -0.5).rgb +
+        texture(hdrSceneTex, uv + dir * 0.5).rgb
+    );
+    vec3 avg8 = (rgbN + rgbS + rgbW + rgbE) * 0.15 + (rgbNW + rgbNE + rgbSW + rgbSE) * 0.10;
+    float lB = luma(rgbB);
+    vec3 aa = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+    return mix(aa, avg8, 0.12);
+}
+
+vec3 reconstructWorldPos(vec2 uv, float linearDist) {
+    vec2 ndc = uv * 2.0 - 1.0;
+    mat4 invVP = inverse(scene.viewProj);
+    vec4 pNear = invVP * vec4(ndc, 0.0, 1.0);
+    vec4 pFar = invVP * vec4(ndc, 1.0, 1.0);
+    vec3 rayDir = normalize(pFar.xyz / pFar.w - pNear.xyz / pNear.w);
+    return scene.cameraPos.xyz + rayDir * linearDist;
+}
+
+// Screen-space GI, horizon occlusion, reflections and contact shadows.
+void applyAnimeRtx(vec2 uv, inout vec3 col, uint tier) {
+    if (tier == 0u) return;
+
+    vec4 gbuf = texture(hdrGBufTex, uv);
+    float centerDepth = gbuf.w;
+    if (centerDepth > 400.0) return;
+
+    vec3 N = normalize(gbuf.xyz);
+    vec3 worldPos = reconstructWorldPos(uv, centerDepth);
+    vec3 V = normalize(scene.cameraPos.xyz - worldPos);
+
+    int giTaps = (tier == 1u) ? 4 : 12;
+    float giRadius = (tier == 1u) ? 0.045 : 0.090;
+    vec3 giAccum = vec3(0.0);
+    float giWeight = 0.0;
+    float aoAccum = 0.0;
+    float aoWeight = 0.0;
+    for (int i = 0; i < giTaps; ++i) {
+        float ang = (float(i) + 0.37) * (6.2831853 / float(giTaps));
+        float r = giRadius * (0.32 + 0.68 * fract(float(i) * 0.6180339 + 0.21));
+        vec2 suv = uv + vec2(cos(ang), sin(ang) * (pp.texelSize.z * pp.texelSize.y)) * r;
+        if (suv.x <= 0.01 || suv.x >= 0.99 || suv.y <= 0.01 || suv.y >= 0.99) continue;
+
+        vec4 sg = texture(hdrGBufTex, suv);
+        if (sg.w > 400.0) continue;
+        float depthDiff = abs(sg.w - centerDepth);
+        if (depthDiff > 2.2) continue;
+
+        vec3 sPos = reconstructWorldPos(suv, sg.w);
+        vec3 delta = sPos - worldPos;
+        float dist = length(delta);
+        if (dist < 0.025 || dist > 2.6) continue;
+        vec3 dir = delta / dist;
+        float nDotD = max(dot(N, dir), 0.0);
+        float sFacing = max(dot(normalize(sg.xyz), -dir), 0.25);
+        float w = nDotD * sFacing / (1.0 + dist * dist * 1.4);
+
+        vec3 sCol = texture(hdrSceneTex, suv).rgb;
+        giAccum += sCol * w;
+        giWeight += w;
+
+        float rangeCheck = 1.0 - smoothstep(0.15, 1.8, dist);
+        aoAccum += smoothstep(0.08, 0.65, nDotD) * rangeCheck;
+        aoWeight += 1.0;
+    }
+    if (aoWeight > 0.5) {
+        float aoFactor = 1.0 - clamp((aoAccum / aoWeight) * ((tier == 2u) ? 0.42 : 0.24), 0.0, 0.48);
+        col *= aoFactor;
+    }
+    if (giWeight > 1e-4) {
+        vec3 giBounce = (giAccum / max(giWeight, 1.0)) * ((tier == 2u) ? 0.44 : 0.26);
+        col += giBounce;
+    }
+
+    float floorMask = smoothstep(0.88, 0.98, N.y) * smoothstep(0.02, 0.25, scene.skyGroundColor.a);
+    float reflFactor = floorMask * scene.skyGroundColor.a * 0.68;
+    if (reflFactor > 0.03) {
+        vec3 R = normalize(reflect(-V, N));
+        int ssrSteps = (tier == 1u) ? 8 : 24;
+        float stepSize = (tier == 1u) ? 0.30 : 0.15;
+        vec3 hitColor = vec3(0.0);
+        float hitAlpha = 0.0;
+        float t = 0.0;
+        for (int s = 1; s <= ssrSteps; ++s) {
+            t += stepSize * (1.0 + float(s) * 0.045);
+            vec3 marchPos = worldPos + R * t;
+            vec4 clip = scene.viewProj * vec4(marchPos, 1.0);
+            if (clip.w <= 0.05) break;
+            vec2 ruv = (clip.xy / clip.w) * 0.5 + 0.5;
+            if (ruv.x < 0.01 || ruv.x > 0.99 || ruv.y < 0.01 || ruv.y > 0.99) break;
+
+            float marchDist = length(marchPos - scene.cameraPos.xyz);
+            float sceneDist = texture(hdrGBufTex, ruv).w;
+            if (sceneDist < 400.0 && marchDist > sceneDist + 0.03 && marchDist < sceneDist + 0.75) {
+                hitColor = texture(hdrSceneTex, ruv).rgb;
+                float edgeFade = smoothstep(0.0, 0.12, min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y)));
+                hitAlpha = edgeFade * (1.0 - float(s) / float(ssrSteps + 1));
+                break;
+            }
+        }
+        col = mix(col, max(col, hitColor), clamp(hitAlpha * reflFactor, 0.0, 0.72));
+    }
+
+    int csSteps = (tier == 1u) ? 4 : 8;
+    vec3 L = normalize(scene.lightDir.xyz);
+    float occ = 0.0;
+    for (int c = 1; c <= csSteps; ++c) {
+        vec3 p = worldPos + L * (0.045 * float(c));
+        vec4 clip = scene.viewProj * vec4(p, 1.0);
+        if (clip.w <= 0.05) break;
+        vec2 cuv = (clip.xy / clip.w) * 0.5 + 0.5;
+        if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) break;
+        float pDist = length(p - scene.cameraPos.xyz);
+        float sDist = texture(hdrGBufTex, cuv).w;
+        if (sDist < 400.0 && pDist > sDist + 0.015 && pDist < sDist + 0.28) {
+            occ = 1.0 - float(c - 1) / float(csSteps);
+            break;
+        }
+    }
+    col *= (1.0 - occ * ((tier == 2u) ? 0.36 : 0.22));
+}
+
+float hexShape(vec2 p, float r) {
+    p = abs(p);
+    float d = max(p.x * 0.866025 + p.y * 0.5, p.y);
+    return 1.0 - smoothstep(r * 0.65, r, d);
+}
+
+vec3 computeAnimeSunLensFlare(vec2 uv) {
+    if (scene.lightCounts.w == 0u || scene.envParams.z <= 0.05) return vec3(0.0);
+    vec3 sunDir = normalize(scene.lightDir.xyz);
+    if (sunDir.y < -0.08) return vec3(0.0);
+
+    vec3 sunWorld = scene.cameraPos.xyz + sunDir * 500.0;
+    vec4 clip = scene.viewProj * vec4(sunWorld, 1.0);
+    if (clip.w <= 0.05) return vec3(0.0);
+
+    vec2 sunUV = (clip.xy / clip.w) * 0.5 + 0.5;
+    if (sunUV.x < -0.35 || sunUV.x > 1.35 || sunUV.y < -0.35 || sunUV.y > 1.35) return vec3(0.0);
+
+    float vis = 0.0;
+    const vec2 offs[5] = vec2[](vec2(0, 0), vec2(0.012, 0), vec2(-0.012, 0), vec2(0, 0.012), vec2(0, -0.012));
+    for (int i = 0; i < 5; ++i) {
+        vec2 suv = clamp(sunUV + offs[i], vec2(0.002), vec2(0.998));
+        float d = texture(hdrGBufTex, suv).w;
+        vis += (d > 400.0) ? 0.2 : 0.0;
+    }
+    if (vis <= 0.02) return vec3(0.0);
+
+    float aspect = pp.texelSize.z * pp.texelSize.y;
+    vec2 dSun = (uv - sunUV) * vec2(aspect, 1.0);
+    float distSun = length(dSun);
+    vec3 sunCol = mix(scene.lightColor.rgb, vec3(1.0, 0.92, 0.78), 0.35);
+    float strength = clamp(scene.envParams.z, 0.0, 1.5) * vis;
+    vec3 flare = vec3(0.0);
+
+    float ang = atan(dSun.y, dSun.x);
+    float rays = pow(abs(cos(ang * 3.0)), 14.0) * exp(-distSun * 4.5);
+    float corona = exp(-distSun * 6.5) * 0.55 + exp(-distSun * 18.0) * 0.85;
+    flare += sunCol * (corona + rays * 0.95) * 0.75;
+
+    vec2 anam = (uv - sunUV) * vec2(aspect * 0.28, 22.0);
+    float streak = exp(-length(anam) * 2.8);
+    flare += mix(sunCol, vec3(0.45, 0.85, 1.0), 0.45) * streak * 0.42;
+
+    vec2 axis = vec2(0.5) - sunUV;
+    const float pos[5] = float[](-0.28, 0.32, 0.62, 0.98, 1.38);
+    const float rad[5] = float[](0.045, 0.068, 0.038, 0.085, 0.052);
+    const vec3 cols[5] = vec3[](
+        vec3(1.0, 0.65, 0.35),
+        vec3(0.45, 0.90, 1.0),
+        vec3(1.0, 0.55, 0.82),
+        vec3(0.55, 1.0, 0.72),
+        vec3(1.0, 0.82, 0.45)
+    );
+    for (int i = 0; i < 5; ++i) {
+        vec2 gPos = sunUV + axis * pos[i];
+        vec2 gp = (uv - gPos) * vec2(aspect, 1.0);
+        float h = hexShape(gp, rad[i]);
+        float ring = hexShape(gp, rad[i] * 1.05) - hexShape(gp, rad[i] * 0.78);
+        flare += cols[i] * (h * 0.14 + max(ring, 0.0) * 0.22);
+    }
+    return flare * strength;
+}
+
+vec3 bloomPrefilter(vec3 c, float thresh) {
+    float mx = max(max(c.r, c.g), c.b);
+    float knee = thresh * 0.35 + 1e-4;
+    float soft = clamp((mx - thresh + knee) / (2.0 * knee), 0.0, 1.0);
+    soft = soft * soft;
+    float contrib = max(mx - thresh, soft * knee * 0.5);
+    return c * (contrib / max(mx, 1e-4));
+}
+
+vec3 sampleBloom(vec2 uv) {
+    if (pp.grade1.x <= 1e-4) return vec3(0.0);
+    float thresh = pp.grade1.y;
+    vec2 invTight = pp.texelSize.xy * 2.5;
+    vec2 invWide = pp.texelSize.xy * 7.5;
+
+    vec3 sum = vec3(0.0);
+    float wSum = 0.0;
+    for (int x = -2; x <= 2; ++x) {
+        for (int y = -2; y <= 2; ++y) {
+            float w = exp(-float(x * x + y * y) * 0.32);
+            vec3 c1 = bloomPrefilter(texture(hdrSceneTex, uv + vec2(x, y) * invTight).rgb, thresh);
+            vec3 c2 = bloomPrefilter(texture(hdrSceneTex, uv + vec2(x, y) * invWide).rgb, thresh);
+            sum += (c1 * 0.58 + c2 * 0.42) * w;
+            wSum += w;
+        }
+    }
+    return (sum / max(wSum, 1e-4)) * pp.grade1.x;
+}
+
+vec3 acesToneMap(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+vec3 agxDefaultContrastApprox(vec3 x) {
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    return 15.5 * x4 * x2
+         - 40.14 * x4 * x
+         + 31.96 * x4
+         - 6.868 * x2 * x
+         + 0.4298 * x2
+         + 0.1191 * x
+         - 0.00232;
+}
+
+vec3 agxToneMap(vec3 val) {
+    const mat3 agx_mat = mat3(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104
+    );
+    const mat3 agx_mat_inv = mat3(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+    );
+    val = agx_mat * max(val, vec3(1e-6));
+    val = clamp(log2(val), -12.47393, 4.026069);
+    val = (val - (-12.47393)) / (4.026069 - (-12.47393));
+    val = agxDefaultContrastApprox(val);
+    val = agx_mat_inv * val;
+    return clamp(val, 0.0, 1.0);
+}
+
+vec3 uchimuraToneMap(vec3 x) {
+    const float P = 1.0;
+    const float a = 1.0;
+    const float m = 0.22;
+    const float l = 0.4;
+    const float c = 1.33;
+    const float b = 0.0;
+    float l0 = ((P - m) * l) / a;
+    float S0 = m + l0;
+    float S1 = m + a * l0;
+    float C2 = (a * P) / (P - S1);
+    float CP = -C2 / P;
+    vec3 w0 = 1.0 - smoothstep(vec3(0.0), vec3(m), x);
+    vec3 w2 = step(vec3(m + l0), x);
+    vec3 w1 = 1.0 - w0 - w2;
+    vec3 T = m * pow(max(x / m, vec3(0.0)), vec3(c)) + b;
+    vec3 S = P - (P - S1) * exp(CP * (x - S0));
+    vec3 L = m + a * (x - m);
+    return clamp(T * w0 + L * w1 + S * w2, 0.0, 1.0);
+}
+
+vec3 uncharted2Partial(vec3 x) {
+    const float A = 0.15, B = 0.50, C = 0.10, D = 0.20, E = 0.02, F = 0.30;
+    return ((x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F)) - E / F;
+}
+
+vec3 uncharted2ToneMap(vec3 x) {
+    float exposureBias = 2.0;
+    vec3 curr = uncharted2Partial(x * exposureBias);
+    vec3 whiteScale = 1.0 / uncharted2Partial(vec3(11.2));
+    return clamp(curr * whiteScale, 0.0, 1.0);
+}
+
+vec3 applyDepthOfField(vec2 uv, vec3 sharpCol, float centerDepth) {
+    if (pp.dofParams.x < 0.5) return sharpCol;
+    float focusDist = max(0.3, pp.dofParams.y);
+    float focusRange = max(0.25, pp.dofParams.z);
+    float maxBlurPx = clamp(pp.dofParams.w, 0.5, 14.0);
+    float cocCenter = clamp((abs(centerDepth - focusDist) - focusRange * 0.35) / focusRange, 0.0, 1.0);
+    if (cocCenter <= 0.015) return sharpCol;
+
+    const vec2 poisson[16] = vec2[](
+        vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
+        vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
+        vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464),
+        vec2(-0.38277543, 0.27676845), vec2(0.97484398, 0.75648379),
+        vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420),
+        vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
+        vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590),
+        vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790)
+    );
+
+    vec3 accum = sharpCol;
+    float wSum = 1.0;
+    float radius = cocCenter * maxBlurPx;
+    for (int i = 0; i < 16; ++i) {
+        vec2 suv = clamp(uv + poisson[i] * pp.texelSize.xy * radius, vec2(0.002), vec2(0.998));
+        float sd = texture(hdrGBufTex, suv).w;
+        float scoc = clamp((abs(sd - focusDist) - focusRange * 0.35) / focusRange, 0.0, 1.0);
+        float w = (sd >= centerDepth - 0.15) ? 1.0 : scoc;
+        accum += texture(hdrSceneTex, suv).rgb * w;
+        wSum += w;
+    }
+    return mix(sharpCol, accum / max(wSum, 1e-4), cocCenter);
+}
+
+void main() {
+    vec3 col = sampleHybridAA8(inUV);
+    float centerDepth = texture(hdrGBufTex, inUV).w;
+
+    if (pp.flags.z == 0u && pp.dofParams.x > 0.5) {
+        col = applyDepthOfField(inUV, col, centerDepth);
+    }
+
+    if (pp.grade1.w > 1e-4) {
+        vec2 off = (inUV - 0.5) * pp.grade1.w * 0.012;
+        col.r = texture(hdrSceneTex, inUV + off).r;
+        col.b = texture(hdrSceneTex, inUV - off).b;
+    }
+
+    if (pp.flags.z == 0u) {
+        uint tier = scene.lightCounts.z;
+        if (pp.flags.w != 0u) tier = pp.flags.w;
+        applyAnimeRtx(inUV, col, tier);
+        if (centerDepth > 7.5 && centerDepth < 400.0) {
+            float aerial = clamp((centerDepth - 7.5) / 28.0, 0.0, 0.28);
+            vec3 aerialTint = mix(scene.skyHorizonColor.rgb, scene.fogColor.rgb, 0.5);
+            col = mix(col, aerialTint, aerial);
+        }
+        col += computeAnimeSunLensFlare(inUV);
+    }
+
+    vec3 bloomCol = sampleBloom(inUV);
+    vec3 halation = vec3(bloomCol.r * 1.18, bloomCol.g * 0.92, bloomCol.b * 0.88);
+    col += halation;
+
+    if (pp.flags.z != 0u) {
+        outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        return;
+    }
+
+    float temp = pp.colorGrade2.x;
+    float tint = pp.colorGrade2.y;
+    col *= vec3(1.0 + temp * 0.14 + tint * 0.05, 1.0 - tint * 0.08, 1.0 - temp * 0.14 + tint * 0.05);
+    col *= pp.grade0.x;
+
+    if (pp.flags.x == 0u) {
+        col = acesToneMap(col);
+    } else if (pp.flags.x == 1u) {
+        col = agxToneMap(col);
+    } else if (pp.flags.x == 2u) {
+        col = uchimuraToneMap(col);
+    } else if (pp.flags.x == 3u) {
+        col = uncharted2ToneMap(col);
+    } else if (pp.flags.x == 4u) {
+        col = col / (col + vec3(1.0));
+    } else {
+        col = clamp(col, 0.0, 1.0);
+    }
+
+    float lumaTone = luma(col);
+    vec3 shadowSplit = vec3(0.95, 0.97, 1.08);
+    vec3 highlightSplit = vec3(1.04, 1.01, 0.96);
+    vec3 splitTint = mix(shadowSplit, highlightSplit, smoothstep(0.15, 0.85, lumaTone));
+    col *= mix(vec3(1.0), splitTint, clamp(pp.colorGrade2.w, 0.0, 1.0));
+
+    float maxC = max(max(col.r, col.g), col.b);
+    float minC = min(min(col.r, col.g), col.b);
+    float satCur = maxC - minC;
+    float vibrance = 0.14 * (1.0 - satCur);
+    col = mix(vec3(lumaTone), col, 1.0 + vibrance);
+
+    col = (col - 0.5) * pp.grade0.y + 0.5;
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(lum), col, pp.grade0.z);
+    col = clamp(col, 0.0, 1.0);
+
+    if (abs(pp.grade0.w - 1.0) > 1e-3) {
+        col = pow(col, vec3(1.0 / max(0.1, pp.grade0.w)));
+    }
+
+    if (pp.grade1.z > 1e-4) {
+        float d = length(inUV - 0.5) * 1.4142;
+        float vig = 1.0 - smoothstep(0.45, 1.15, d) * pp.grade1.z;
+        col *= vig;
+    }
+
+    if (pp.colorGrade2.z > 1e-4) {
+        float gn = fract(sin(dot(inUV * pp.texelSize.zw + scene.envParams.x * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+        col = clamp(col + gn * pp.colorGrade2.z, 0.0, 1.0);
+    }
+
+    outColor = vec4(col, 1.0);
+}

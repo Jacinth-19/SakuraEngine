@@ -1,0 +1,24 @@
+# CMake / native build output
+/build/
+/build-*/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# Compiled shaders and binaries
+*.spv
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.exe
+
+# IDE / platform noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
