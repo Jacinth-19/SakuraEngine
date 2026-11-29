@@ -2,6 +2,7 @@
 
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Scene.hpp"
+#include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
 #define GLFW_INCLUDE_NONE
@@ -22,6 +23,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -102,6 +104,9 @@ struct FrameResource {
     VkSemaphore imageAvailable{VK_NULL_HANDLE};
     VkFence inFlight{VK_NULL_HANDLE};
     BufferResource sceneUniform;
+    BufferResource rmlUiVertices;
+    BufferResource rmlUiIndices;
+    std::uint32_t rmlUiBatchCount{0};
     VkDescriptorSet sceneSet{VK_NULL_HANDLE};
     VkDescriptorSet postSet{VK_NULL_HANDLE};
 };
@@ -165,14 +170,17 @@ private:
     VkDescriptorSetLayout materialSetLayout_{VK_NULL_HANDLE};
     VkDescriptorSetLayout postSetLayout_{VK_NULL_HANDLE};
     VkDescriptorSetLayout billboardSetLayout_{VK_NULL_HANDLE};
+    VkDescriptorSetLayout rmlUiSetLayout_{VK_NULL_HANDLE};
     VkDescriptorPool descriptorPool_{VK_NULL_HANDLE};
     VkDescriptorSet skinSet_{VK_NULL_HANDLE};
     VkDescriptorSet billboardSet_{VK_NULL_HANDLE};
+    VkDescriptorSet rmlUiWhiteSet_{VK_NULL_HANDLE};
 
     VkPipelineLayout modelPipelineLayout_{VK_NULL_HANDLE};
     VkPipelineLayout scenePipelineLayout_{VK_NULL_HANDLE};
     VkPipelineLayout billboardPipelineLayout_{VK_NULL_HANDLE};
     VkPipelineLayout postPipelineLayout_{VK_NULL_HANDLE};
+    VkPipelineLayout rmlUiPipelineLayout_{VK_NULL_HANDLE};
     VkPipeline shadowPipeline_{VK_NULL_HANDLE};
     VkPipeline skyPipeline_{VK_NULL_HANDLE};
     VkPipeline floorPipeline_{VK_NULL_HANDLE};
@@ -181,6 +189,15 @@ private:
     VkPipeline outlinePipeline_{VK_NULL_HANDLE};
     VkPipeline billboardPipeline_{VK_NULL_HANDLE};
     VkPipeline postPipeline_{VK_NULL_HANDLE};
+    VkPipeline rmlUiPipeline_{VK_NULL_HANDLE};
+    RmlUiSystem rmlHud_{};
+    bool showRmlHudOverlay_{true};
+    struct RmlAtlasGpuEntry {
+        TextureResource texture;
+        VkDescriptorSet descriptor{VK_NULL_HANDLE};
+    };
+    std::unordered_map<std::uint64_t, RmlAtlasGpuEntry> rmlUiAtlasCache_;
+    RmlGpuDrawStream latestRmlGpuStream_{};
 
     VkCommandPool commandPool_{VK_NULL_HANDLE};
     std::array<FrameResource, kFramesInFlight> frames_{};
@@ -1051,6 +1068,16 @@ private:
         billboardInfo.bindingCount = 1;
         billboardInfo.pBindings = &billboardBinding;
         checkVk(vkCreateDescriptorSetLayout(device_, &billboardInfo, nullptr, &billboardSetLayout_), "vkCreateDescriptorSetLayout(billboard)");
+
+        VkDescriptorSetLayoutBinding rmlBinding{};
+        rmlBinding.binding = 0;
+        rmlBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        rmlBinding.descriptorCount = 1;
+        rmlBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo rmlInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        rmlInfo.bindingCount = 1;
+        rmlInfo.pBindings = &rmlBinding;
+        checkVk(vkCreateDescriptorSetLayout(device_, &rmlInfo, nullptr, &rmlUiSetLayout_), "vkCreateDescriptorSetLayout(rmlUi)");
     }
 
     void createPipelineLayouts() {
@@ -1093,6 +1120,17 @@ private:
         postLayoutInfo.pushConstantRangeCount = 1;
         postLayoutInfo.pPushConstantRanges = &postPush;
         checkVk(vkCreatePipelineLayout(device_, &postLayoutInfo, nullptr, &postPipelineLayout_), "vkCreatePipelineLayout(post)");
+
+        VkPushConstantRange rmlPush{};
+        rmlPush.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        rmlPush.offset = 0;
+        rmlPush.size = sizeof(vk13::RmlUiVulkanPushConstants);
+        VkPipelineLayoutCreateInfo rmlLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        rmlLayoutInfo.setLayoutCount = 1;
+        rmlLayoutInfo.pSetLayouts = &rmlUiSetLayout_;
+        rmlLayoutInfo.pushConstantRangeCount = 1;
+        rmlLayoutInfo.pPushConstantRanges = &rmlPush;
+        checkVk(vkCreatePipelineLayout(device_, &rmlLayoutInfo, nullptr, &rmlUiPipelineLayout_), "vkCreatePipelineLayout(rmlUi)");
     }
 
     void createDescriptorPool() {
@@ -1261,7 +1299,12 @@ private:
             frames_[i].commandBuffer = commandBuffers[i];
             frames_[i].sceneUniform = createBuffer(sizeof(SceneUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            frames_[i].rmlUiVertices = createBuffer(sizeof(RmlGpuVertex) * 8192u, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            frames_[i].rmlUiIndices = createBuffer(sizeof(std::uint32_t) * 24576u, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         }
+        rmlHud_.initialize(static_cast<int>(swapchainExtent_.width), static_cast<int>(swapchainExtent_.height));
 
         const Mat4 identity = Mat4::identity();
         skinBuffer_ = createBuffer(sizeof(Mat4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -1382,6 +1425,16 @@ private:
         billboardWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         billboardWrite.pImageInfo = &spriteInfo;
         vkUpdateDescriptorSets(device_, 1, &billboardWrite, 0, nullptr);
+
+        rmlUiWhiteSet_ = allocateDescriptorSet(rmlUiSetLayout_);
+        const VkDescriptorImageInfo whiteUiInfo = textureDescriptor(whiteTexture_);
+        VkWriteDescriptorSet rmlWhiteWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        rmlWhiteWrite.dstSet = rmlUiWhiteSet_;
+        rmlWhiteWrite.dstBinding = 0;
+        rmlWhiteWrite.descriptorCount = 1;
+        rmlWhiteWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        rmlWhiteWrite.pImageInfo = &whiteUiInfo;
+        vkUpdateDescriptorSets(device_, 1, &rmlWhiteWrite, 0, nullptr);
 
         for (FrameResource& frame : frames_) {
             frame.sceneSet = allocateDescriptorSet(sceneSetLayout_);
@@ -1625,6 +1678,66 @@ private:
             false, 2, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, false, billboardBlend);
         postPipeline_ = createGraphicsPipeline("post.vert", "post.frag", postPipelineLayout_, postRenderPass_,
             false, 1, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, false, oneColor);
+
+        // Create RmlUi 2D Premultiplied-Alpha Vulkan Pipeline (RmlGpuVertex 20-byte layout)
+        {
+            vk13::RmlUiVulkan2DPassPlan uiPlan{};
+            uiPlan.configure(sizeof(RmlGpuVertex));
+            VkShaderModule uiVert = createShaderModule("rmlui_2d.vert");
+            VkShaderModule uiFrag = VK_NULL_HANDLE;
+            try {
+                uiFrag = createShaderModule("rmlui_2d.frag");
+                const std::array<VkPipelineShaderStageCreateInfo, 2> stages{{
+                    {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, uiVert, "main", nullptr},
+                    {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, uiFrag, "main", nullptr}}};
+                VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+                vi.vertexBindingDescriptionCount = 1;
+                vi.pVertexBindingDescriptions = &uiPlan.bindingDesc;
+                vi.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(uiPlan.attributeDescs.size());
+                vi.pVertexAttributeDescriptions = uiPlan.attributeDescs.data();
+                VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+                ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+                VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+                vp.viewportCount = 1;
+                vp.scissorCount = 1;
+                VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+                rs.polygonMode = VK_POLYGON_MODE_FILL;
+                rs.cullMode = VK_CULL_MODE_NONE;
+                rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                rs.lineWidth = 1.0f;
+                VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+                ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+                VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+                VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+                cb.attachmentCount = 1;
+                cb.pAttachments = &uiPlan.premultipliedBlend;
+                const std::array<VkDynamicState, 2> dynStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+                VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+                dyn.dynamicStateCount = static_cast<std::uint32_t>(dynStates.size());
+                dyn.pDynamicStates = dynStates.data();
+                VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+                gp.stageCount = 2;
+                gp.pStages = stages.data();
+                gp.pVertexInputState = &vi;
+                gp.pInputAssemblyState = &ia;
+                gp.pViewportState = &vp;
+                gp.pRasterizationState = &rs;
+                gp.pMultisampleState = &ms;
+                gp.pDepthStencilState = &ds;
+                gp.pColorBlendState = &cb;
+                gp.pDynamicState = &dyn;
+                gp.layout = rmlUiPipelineLayout_;
+                gp.renderPass = postRenderPass_;
+                gp.subpass = 0;
+                checkVk(vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &gp, nullptr, &rmlUiPipeline_), "vkCreateGraphicsPipelines(rmlUi)");
+                vkDestroyShaderModule(device_, uiFrag, nullptr);
+                vkDestroyShaderModule(device_, uiVert, nullptr);
+            } catch (...) {
+                if (uiFrag != VK_NULL_HANDLE) vkDestroyShaderModule(device_, uiFrag, nullptr);
+                if (uiVert != VK_NULL_HANDLE) vkDestroyShaderModule(device_, uiVert, nullptr);
+                throw;
+            }
+        }
     }
 
     void createPresentReadySemaphores() {
@@ -1972,8 +2085,88 @@ private:
         vkCmdPushConstants(frame.commandBuffer, postPipelineLayout_, VK_SHADER_STAGE_FRAGMENT_BIT,
             0, sizeof(post), &post);
         vkCmdDraw(frame.commandBuffer, 3, 1, 0, 0);
+
+        // Dual-Backend RmlUi 2D Vulkan Post-Tonemap Subpass (Premultiplied Alpha + Scissor Clip)
+        if (showRmlHudOverlay_ && rmlUiPipeline_ != VK_NULL_HANDLE) {
+            const RmlGpuDrawStream& uiStream = latestRmlGpuStream_;
+            if (!uiStream.vertices.empty() && !uiStream.indices.empty() &&
+                uiStream.vertices.size() <= 8192u && uiStream.indices.size() <= 24576u) {
+                vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, rmlUiPipeline_);
+                const VkDeviceSize zeroOffset = 0;
+                vkCmdBindVertexBuffers(frame.commandBuffer, 0, 1, &frame.rmlUiVertices.buffer, &zeroOffset);
+                vkCmdBindIndexBuffer(frame.commandBuffer, frame.rmlUiIndices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                const float invW = 1.0f / static_cast<float>(std::max(1u, swapchainExtent_.width));
+                const float invH = 1.0f / static_cast<float>(std::max(1u, swapchainExtent_.height));
+                for (const RmlGpuDrawCommand& cmd : uiStream.commands) {
+                    if (cmd.indexCount == 0u) continue;
+                    const VkRect2D sc = vk13::RmlUiVulkan2DPassPlan::clampScissorToFramebuffer(
+                        cmd.scissorX, cmd.scissorY, cmd.scissorW, cmd.scissorH,
+                        swapchainExtent_.width, swapchainExtent_.height);
+                    vkCmdSetScissor(frame.commandBuffer, 0, 1, &sc);
+                    VkDescriptorSet texSet = rmlUiWhiteSet_;
+                    if (cmd.textureHandle != 0u) {
+                        const auto it = rmlUiAtlasCache_.find(cmd.textureHandle);
+                        if (it != rmlUiAtlasCache_.end() && it->second.descriptor != VK_NULL_HANDLE) {
+                            texSet = it->second.descriptor;
+                        }
+                    }
+                    vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, rmlUiPipelineLayout_,
+                                            0, 1, &texSet, 0, nullptr);
+                    vk13::RmlUiVulkanPushConstants uiPush{};
+                    uiPush.invViewportSize[0] = invW;
+                    uiPush.invViewportSize[1] = invH;
+                    uiPush.translatePx[0] = 0.0f;
+                    uiPush.translatePx[1] = 0.0f;
+                    uiPush.hasTexture = (cmd.textureHandle != 0u) ? 1u : 0u;
+                    uiPush.dpScale = uiStream.dpRatio;
+                    vkCmdPushConstants(frame.commandBuffer, rmlUiPipelineLayout_,
+                                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                       0, sizeof(uiPush), &uiPush);
+                    vkCmdDrawIndexed(frame.commandBuffer, cmd.indexCount, 1u, cmd.indexOffset, 0, 0u);
+                }
+            }
+        }
+
         vkCmdEndRenderPass(frame.commandBuffer);
         checkVk(vkEndCommandBuffer(frame.commandBuffer), "vkEndCommandBuffer(frame)");
+    }
+
+    void prepareRmlUiGpuStream(FrameResource& frame, float elapsedSeconds) {
+        if (!showRmlHudOverlay_) return;
+        rmlHud_.resizeViewport(static_cast<int>(swapchainExtent_.width), static_cast<int>(swapchainExtent_.height));
+        AnimeHudDataModel hud{};
+        hud.animState = animeRig_.swordSlashActionMode ? "HeavyFinisher_Smear" : "VRM_Interactive_Live";
+        hud.netRollbackStatus = "Vulkan 1.3 RHI + Dual-Backend RmlUi 6.2";
+        rmlHud_.updateDataModel(hud, elapsedSeconds);
+        rmlHud_.captureGpuDrawStream(latestRmlGpuStream_, swapchainExtent_.width, swapchainExtent_.height);
+        const RmlGpuDrawStream& uiStream = latestRmlGpuStream_;
+        for (const RmlGpuTextureDesc& td : uiStream.boundTextures) {
+            if (td.textureHandle == 0u || td.rgbaPremulPixels == nullptr || td.width == 0u || td.height == 0u) continue;
+            if (rmlUiAtlasCache_.find(td.textureHandle) == rmlUiAtlasCache_.end()) {
+                std::vector<std::uint8_t> pixels(td.rgbaPremulPixels,
+                    td.rgbaPremulPixels + static_cast<std::size_t>(td.width) * static_cast<std::size_t>(td.height) * 4u);
+                RmlAtlasGpuEntry entry{};
+                entry.texture = createTexture(td.width, td.height,
+                                              pixels, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+                entry.descriptor = allocateDescriptorSet(rmlUiSetLayout_);
+                const VkDescriptorImageInfo info = textureDescriptor(entry.texture);
+                VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                write.dstSet = entry.descriptor;
+                write.dstBinding = 0;
+                write.descriptorCount = 1;
+                write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                write.pImageInfo = &info;
+                vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+                rmlUiAtlasCache_.emplace(td.textureHandle, std::move(entry));
+            }
+        }
+        if (!uiStream.vertices.empty() && uiStream.vertices.size() <= 8192u) {
+            writeBuffer(frame.rmlUiVertices, uiStream.vertices.data(), sizeof(RmlGpuVertex) * uiStream.vertices.size());
+        }
+        if (!uiStream.indices.empty() && uiStream.indices.size() <= 24576u) {
+            writeBuffer(frame.rmlUiIndices, uiStream.indices.data(), sizeof(std::uint32_t) * uiStream.indices.size());
+        }
+        frame.rmlUiBatchCount = static_cast<std::uint32_t>(uiStream.commands.size());
     }
 
     void drawFrame(float elapsedSeconds) {
@@ -1996,6 +2189,7 @@ private:
 
         const SceneUniform scene = makeSceneUniform(elapsedSeconds);
         writeBuffer(frame.sceneUniform, &scene, sizeof(scene));
+        prepareRmlUiGpuStream(frame, elapsedSeconds);
         checkVk(vkResetFences(device_, 1, &frame.inFlight), "vkResetFences");
         checkVk(vkResetCommandBuffer(frame.commandBuffer, 0), "vkResetCommandBuffer");
         recordCommandBuffer(frame, imageIndex, elapsedSeconds);
@@ -2078,9 +2272,9 @@ private:
 
     void destroyPipelines() noexcept {
         if (device_ == VK_NULL_HANDLE) return;
-        const std::array<VkPipeline*, 8> pipelines{
+        const std::array<VkPipeline*, 9> pipelines{
             &shadowPipeline_, &skyPipeline_, &floorPipeline_, &vrmPipeline_, &vrmVfxPipeline_,
-            &outlinePipeline_, &billboardPipeline_, &postPipeline_};
+            &outlinePipeline_, &billboardPipeline_, &postPipeline_, &rmlUiPipeline_};
         for (VkPipeline* pipeline : pipelines) {
             if (*pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device_, *pipeline, nullptr);
             *pipeline = VK_NULL_HANDLE;
@@ -2195,12 +2389,13 @@ private:
         if (device_ != VK_NULL_HANDLE && scenePipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, scenePipelineLayout_, nullptr);
         if (device_ != VK_NULL_HANDLE && billboardPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, billboardPipelineLayout_, nullptr);
         if (device_ != VK_NULL_HANDLE && postPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, postPipelineLayout_, nullptr);
-        modelPipelineLayout_ = scenePipelineLayout_ = billboardPipelineLayout_ = postPipelineLayout_ = VK_NULL_HANDLE;
+        if (device_ != VK_NULL_HANDLE && rmlUiPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, rmlUiPipelineLayout_, nullptr);
+        modelPipelineLayout_ = scenePipelineLayout_ = billboardPipelineLayout_ = postPipelineLayout_ = rmlUiPipelineLayout_ = VK_NULL_HANDLE;
 
         if (device_ != VK_NULL_HANDLE && descriptorPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
         descriptorPool_ = VK_NULL_HANDLE;
-        const std::array<VkDescriptorSetLayout*, 5> layouts{
-            &sceneSetLayout_, &skinSetLayout_, &materialSetLayout_, &postSetLayout_, &billboardSetLayout_};
+        const std::array<VkDescriptorSetLayout*, 6> layouts{
+            &sceneSetLayout_, &skinSetLayout_, &materialSetLayout_, &postSetLayout_, &billboardSetLayout_, &rmlUiSetLayout_};
         if (device_ != VK_NULL_HANDLE) {
             for (VkDescriptorSetLayout* layout : layouts) {
                 if (*layout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, *layout, nullptr);
@@ -2209,12 +2404,18 @@ private:
         }
 
         if (device_ != VK_NULL_HANDLE) {
+            for (auto& kv : rmlUiAtlasCache_) {
+                destroyTexture(kv.second.texture);
+            }
+            rmlUiAtlasCache_.clear();
             for (FrameResource& frame : frames_) {
                 if (frame.imageAvailable != VK_NULL_HANDLE) vkDestroySemaphore(device_, frame.imageAvailable, nullptr);
-                if (frame.inFlight != VK_NULL_HANDLE) vkDestroyFence(device_, frame.inFlight, nullptr);
+                if (frame.inFlight != VK_NULL_HANDLE) vkDestroyFence(device_, frame.imageAvailable != VK_NULL_HANDLE ? frame.inFlight : frame.inFlight, nullptr);
                 frame.imageAvailable = VK_NULL_HANDLE;
                 frame.inFlight = VK_NULL_HANDLE;
                 destroyBuffer(frame.sceneUniform);
+                destroyBuffer(frame.rmlUiVertices);
+                destroyBuffer(frame.rmlUiIndices);
             }
             for (MeshResource& mesh : meshes_) {
                 destroyBuffer(mesh.vertices);

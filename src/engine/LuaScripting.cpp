@@ -1,5 +1,7 @@
 #include "sakura/engine/LuaScripting.hpp"
 #include "sakura/engine/DialogueSystem.hpp"
+#include "sakura/engine/GameFlowAndPrefabs.hpp"
+#include "sakura/engine/GameplayInput.hpp"
 #include "sakura/engine/RmlGameUiSuite.hpp"
 
 #include <fstream>
@@ -413,7 +415,146 @@ void LuaScriptEngine::installGlobalsAndBindings() {
         return 1;
     });
 
+    reg("GetLocalized", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* key = luaL_checkstring(L, 1);
+        const char* fb = luaL_optstring(L, 2, "");
+        if (self != nullptr && self->localization_ != nullptr) {
+            const std::string res = self->localization_->get(key, fb);
+            lua_pushlstring(L, res.data(), res.size());
+        } else {
+            lua_pushstring(L, fb[0] != '\0' ? fb : key);
+        }
+        return 1;
+    });
+
+    reg("SetLanguage", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* code = luaL_checkstring(L, 1);
+        bool ok = false;
+        if (self != nullptr && self->localization_ != nullptr) {
+            ok = self->localization_->setActiveLanguage(code);
+            if (ok && self->eventBus_ != nullptr) {
+                self->eventBus_->publish(GameEvent{"OnLanguageChanged", code, 0, 0.0f, {}});
+            }
+        }
+        lua_pushboolean(L, ok ? 1 : 0);
+        return 1;
+    });
+
+    // Install wiInput_BindLua-style `input.*` table, `scene.*` table, and `event.*` table
+    lua_newtable(L_);
+    auto regTableFn = [&](const char* field, lua_CFunction fn) {
+        lua_pushcfunction(L_, fn);
+        lua_setfield(L_, -2, field);
+    };
+    regTableFn("Press", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* act = luaL_checkstring(L, 1);
+        lua_pushboolean(L, (self && self->gameplayInput_ && self->gameplayInput_->actionPress(act)) ? 1 : 0);
+        return 1;
+    });
+    regTableFn("Down", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* act = luaL_checkstring(L, 1);
+        lua_pushboolean(L, (self && self->gameplayInput_ && self->gameplayInput_->actionDown(act)) ? 1 : 0);
+        return 1;
+    });
+    regTableFn("Hold", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* act = luaL_checkstring(L, 1);
+        const auto frames = static_cast<std::uint32_t>(luaL_optinteger(L, 2, 18));
+        const bool cont = lua_toboolean(L, 3) != 0;
+        lua_pushboolean(L, (self && self->gameplayInput_ && self->gameplayInput_->actionHold(act, frames, cont)) ? 1 : 0);
+        return 1;
+    });
+    regTableFn("Release", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* act = luaL_checkstring(L, 1);
+        lua_pushboolean(L, (self && self->gameplayInput_ && self->gameplayInput_->actionRelease(act)) ? 1 : 0);
+        return 1;
+    });
+    regTableFn("BufferedPress", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* act = luaL_checkstring(L, 1);
+        const auto win = static_cast<std::uint32_t>(luaL_optinteger(L, 2, 8));
+        lua_pushboolean(L, (self && self->gameplayInput_ && self->gameplayInput_->consumeBufferedAction(act, win)) ? 1 : 0);
+        return 1;
+    });
+    regTableFn("GetMoveAxis", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const Vec2 mv = (self && self->gameplayInput_) ? self->gameplayInput_->moveAxis() : Vec2{0.0f, 0.0f};
+        lua_pushnumber(L, mv.x);
+        lua_pushnumber(L, mv.y);
+        return 2;
+    });
+    regTableFn("GetLookDelta", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const Vec2 lk = (self && self->gameplayInput_) ? self->gameplayInput_->lookDelta() : Vec2{0.0f, 0.0f};
+        lua_pushnumber(L, lk.x);
+        lua_pushnumber(L, lk.y);
+        return 2;
+    });
+    lua_setglobal(L_, "input");
+
+    lua_newtable(L_);
+    regTableFn("Instantiate", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* pref = luaL_checkstring(L, 1);
+        const float x = static_cast<float>(luaL_optnumber(L, 2, 0.0));
+        const float y = static_cast<float>(luaL_optnumber(L, 3, 0.0));
+        const float z = static_cast<float>(luaL_optnumber(L, 4, 0.0));
+        std::uint32_t ent = 0u;
+        if (self != nullptr && self->instantiateCb_) {
+            ent = self->instantiateCb_(pref, x, y, z);
+        }
+        lua_pushinteger(L, static_cast<lua_Integer>(ent));
+        return 1;
+    });
+    lua_setglobal(L_, "scene");
+
+    lua_newtable(L_);
+    regTableFn("Fire", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* name = luaL_checkstring(L, 1);
+        const char* payload = luaL_optstring(L, 2, "");
+        const int iv = static_cast<int>(luaL_optinteger(L, 3, 0));
+        if (self != nullptr && self->eventBus_ != nullptr) {
+            self->eventBus_->publish(GameEvent{name, payload, iv, 0.0f, {}});
+        }
+        return 0;
+    });
+    lua_setglobal(L_, "event");
+
     runText(kWickedLuaCoroutinesBootstrap, "=wiLua_Globals");
+}
+
+void LuaScriptEngine::installGameplayExtensions(
+    GameplayInputSystem* input,
+    EventBus* eventBus,
+    LocalizationSystem* localization,
+    std::function<std::uint32_t(const std::string&, float, float, float)> instantiateCallback) {
+    gameplayInput_ = input;
+    eventBus_ = eventBus;
+    localization_ = localization;
+    instantiateCb_ = std::move(instantiateCallback);
+
+    if (eventBus_ != nullptr) {
+        eventBus_->setGlobalLuaBridge([this](const GameEvent& ev) {
+            if (L_ == nullptr) return;
+            lua_getglobal(L_, "OnGameEvent");
+            if (lua_isfunction(L_, -1)) {
+                lua_pushlstring(L_, ev.name.data(), ev.name.size());
+                lua_pushlstring(L_, ev.payload.data(), ev.payload.size());
+                lua_pushinteger(L_, ev.intParam);
+                if (lua_pcall(L_, 3, 0, 0) != LUA_OK) {
+                    lua_pop(L_, 1);
+                }
+            } else {
+                lua_pop(L_, 1);
+            }
+        });
+    }
 }
 
 bool LuaScriptEngine::runText(const std::string& script, const std::string& chunkName) {

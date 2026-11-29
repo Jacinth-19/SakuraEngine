@@ -39,6 +39,10 @@ Walnut::Application* Walnut::CreateApplication(int argc, char** argv) {
             const std::string m = argv[++i];
             if (m == "shadergraph") {
                 g_Args.layout = sakura::editor::EditorWorkspaceLayout::ShaderGraphAndSequencer;
+            } else if (m == "dialogue") {
+                g_Args.layout = sakura::editor::EditorWorkspaceLayout::DialogueAndUiSuite;
+            } else if (m == "game1") {
+                g_Args.layout = sakura::editor::EditorWorkspaceLayout::PlayableGame1Arena;
             }
         } else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             g_Args.frames = static_cast<std::uint32_t>(std::stoi(argv[++i]));
@@ -467,6 +471,158 @@ int main(int argc, char** argv) {
                 sakura::renderer::SoftwareRenderer::savePng(shot17, portraitImg);
                 std::cout << "[SakuraStudio v0.6.0] Captured " << shot17
                           << " (1920x1080 2x2-SSAA + 512x256 Topology 2D-EDT Face SDF Diagnostic)\n";
+            }
+            return 0;
+        } else if (std::strcmp(argv[i], "--capture-game1") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // 1. Capture 18_game1_shrine_arena_combat_vertical_slice.png (1920x1080 2x2-SSAA Playable Game #1 Arena)
+            {
+                sakura::ShrineArenaVerticalSlice arena;
+                arena.initialize(1920, 1080);
+                arena.startNewArenaCampaign(true);
+                arena.drawHitboxHurtboxGizmos = true;
+                arena.drawEnemyNavPaths = true;
+                arena.spawnPrefabByName("AstralKomainuGuardian", {0.25f, 0.0f, -1.35f}, 0.0f);
+                for (int i = 0; i < 76; ++i) {
+                    arena.input().setButtonRaw(sakura::InputButton::KeyW, i < 38);
+                    arena.input().setButtonRaw(sakura::InputButton::MouseLeft, (i == 28 || i == 48));
+                    arena.input().setButtonRaw(sakura::InputButton::MouseRight, (i == 68));
+                    arena.stepFrame(1.0f / 60.0f);
+                }
+                arena.input().setButtonRaw(sakura::InputButton::KeyW, false);
+                arena.input().setButtonRaw(sakura::InputButton::MouseLeft, false);
+                arena.input().setButtonRaw(sakura::InputButton::MouseRight, false);
+                const auto combatImg = arena.renderFrame(1920u, 1080u, true);
+                const std::string shot18 = outDir + "/18_game1_shrine_arena_combat_vertical_slice.png";
+                sakura::renderer::SoftwareRenderer::savePng(shot18, combatImg);
+                std::cout << "[SakuraEngine v0.7.0] Captured " << shot18 << " (1920x1080 2x2-SSAA Game #1 Arena)\n";
+            }
+
+            // 2. Capture 19_game1_renderpath_multilingual_flow.png (1920x1080 4-Phase Game #1 Flow: Title[EN] -> Loading -> Menu/Pause[ES] -> Victory+Iris[JA])
+            {
+                auto downsample960 = [](const sakura::renderer::ImageRGBA8& src) {
+                    sakura::renderer::ImageRGBA8 dst{};
+                    dst.width = 960u;
+                    dst.height = 540u;
+                    dst.pixels.resize(960u * 540u * 4u, 255u);
+                    for (std::uint32_t y = 0u; y < 540u; ++y) {
+                        for (std::uint32_t x = 0u; x < 960u; ++x) {
+                            const std::uint32_t sx = std::min(src.width - 1u, x * 2u);
+                            const std::uint32_t sy = std::min(src.height - 1u, y * 2u);
+                            std::uint32_t r = 0u, g = 0u, b = 0u;
+                            for (std::uint32_t oy = 0u; oy < 2u; ++oy) {
+                                for (std::uint32_t ox = 0u; ox < 2u; ++ox) {
+                                    const std::size_t si = (static_cast<std::size_t>(std::min(src.height - 1u, sy + oy)) * src.width +
+                                                            std::min(src.width - 1u, sx + ox)) * 4u;
+                                    r += src.pixels[si + 0u];
+                                    g += src.pixels[si + 1u];
+                                    b += src.pixels[si + 2u];
+                                }
+                            }
+                            const std::size_t di = (static_cast<std::size_t>(y) * 960u + x) * 4u;
+                            dst.pixels[di + 0u] = static_cast<std::uint8_t>(r >> 2u);
+                            dst.pixels[di + 1u] = static_cast<std::uint8_t>(g >> 2u);
+                            dst.pixels[di + 2u] = static_cast<std::uint8_t>(b >> 2u);
+                            dst.pixels[di + 3u] = 255u;
+                        }
+                    }
+                    return dst;
+                };
+
+                sakura::ShrineArenaVerticalSlice flowSlice;
+                flowSlice.initialize(1920, 1080);
+                // Export default localization & input & scene YAML files to assets/
+                flowSlice.localization().exportAllDefaultYamlFiles("assets/localization");
+                flowSlice.input().saveBindingsFile("assets/config/input_bindings.yaml");
+
+                const auto pTitle = downsample960(flowSlice.renderFrame(1920u, 1080u, false));
+
+                flowSlice.activatePath(sakura::RenderPathPhase::LoadingScreenPath, false);
+                flowSlice.stepFrame(1.0f / 60.0f);
+                const auto pLoad = downsample960(flowSlice.renderFrame(1920u, 1080u, false));
+
+                // Show Spanish [ES] live localized Title / Combat UI on bottom-left!
+                flowSlice.localization().setActiveLanguage("es");
+                flowSlice.uiSuite().applyLocalizedStrings(
+                    [&](const std::string& k, const std::string& fb) { return flowSlice.localization().get(k, fb); });
+                flowSlice.activatePath(sakura::RenderPathPhase::TitleMenuPath, false);
+                flowSlice.uiSuite().setToastNotification(std::string(ICON_PH_SWORD " ") + flowSlice.localization().get("arena.wave_start"));
+                flowSlice.uiSuite().tickAndSync(0.016f, 1.0f);
+                const auto pEsCombat = downsample960(flowSlice.renderFrame(1920u, 1080u, false));
+
+                // Show Japanese [JP-ROMAJI] + Sakura Circle Iris Wipe on Victory Result screen on bottom-right!
+                flowSlice.localization().setActiveLanguage("ja");
+                flowSlice.uiSuite().applyLocalizedStrings(
+                    [&](const std::string& k, const std::string& fb) { return flowSlice.localization().get(k, fb); });
+                flowSlice.activatePath(sakura::RenderPathPhase::VictoryResultPath, false);
+                flowSlice.uiSuite().tickAndSync(0.016f, 1.5f);
+                flowSlice.fadeManager().startTransition(0.80f, sakura::FadeStyle::SakuraCircleIrisWipe);
+                flowSlice.fadeManager().update(0.60f); // Settle iris ring right around frame border!
+                const auto pVictory = downsample960(flowSlice.renderFrame(1920u, 1080u, false));
+
+                flowSlice.startNewArenaCampaign(true);
+                sakura::PrefabRegistry::saveSceneInstancesYaml(
+                    "assets/scenes/shrine_arena_wave1.yaml", "SakuraShrineArena_Wave1", flowSlice.spawnedInstances());
+
+                sakura::renderer::ImageRGBA8 quad{};
+                quad.width = 1920u;
+                quad.height = 1080u;
+                quad.pixels.resize(1920u * 1080u * 4u, 255u);
+                auto blitPanel = [&](const sakura::renderer::ImageRGBA8& sub, std::uint32_t ox, std::uint32_t oy) {
+                    for (std::uint32_t y = 0u; y < sub.height; ++y) {
+                        for (std::uint32_t x = 0u; x < sub.width; ++x) {
+                            const std::size_t si = (static_cast<std::size_t>(y) * sub.width + x) * 4u;
+                            const std::size_t di = (static_cast<std::size_t>(oy + y) * quad.width + (ox + x)) * 4u;
+                            quad.pixels[di + 0u] = sub.pixels[si + 0u];
+                            quad.pixels[di + 1u] = sub.pixels[si + 1u];
+                            quad.pixels[di + 2u] = sub.pixels[si + 2u];
+                            quad.pixels[di + 3u] = 255u;
+                        }
+                    }
+                };
+                blitPanel(pTitle, 0u, 0u);
+                blitPanel(pLoad, 960u, 0u);
+                blitPanel(pEsCombat, 0u, 540u);
+                blitPanel(pVictory, 960u, 540u);
+                // Crisp sakura divider cross
+                for (std::uint32_t x = 0u; x < 1920u; ++x) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const std::size_t di = (static_cast<std::size_t>(540 + dy) * 1920u + x) * 4u;
+                        quad.pixels[di + 0u] = 244u; quad.pixels[di + 1u] = 114u; quad.pixels[di + 2u] = 168u;
+                    }
+                }
+                for (std::uint32_t y = 0u; y < 1080u; ++y) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const std::size_t di = (static_cast<std::size_t>(y) * 1920u + static_cast<std::uint32_t>(960 + dx)) * 4u;
+                        quad.pixels[di + 0u] = 244u; quad.pixels[di + 1u] = 114u; quad.pixels[di + 2u] = 168u;
+                    }
+                }
+                const std::string shot19 = outDir + "/19_game1_renderpath_multilingual_flow.png";
+                sakura::renderer::SoftwareRenderer::savePng(shot19, quad);
+                std::cout << "[SakuraEngine v0.7.0] Captured " << shot19 << " (1920x1080 4-Phase RenderPath & Localization Quad)\n";
+            }
+
+            // 3. Capture 20_walnut_game1_arena_studio_inspector.png (1920x1080 Walnut IDE PlayableGame1Arena Workspace)
+            {
+                Walnut::ApplicationSpecification spec;
+                spec.Name = "SakuraEngine v0.7.0 - Playable Game #1 Studio";
+                spec.Width = 1920u;
+                spec.Height = 1080u;
+                Walnut::Application app(spec);
+                auto layer = std::make_shared<sakura::editor::SakuraEditorLayer>(
+                    sakura::editor::EditorWorkspaceLayout::PlayableGame1Arena);
+                app.PushLayer(layer);
+                app.SetMenubarCallback([layer]() { layer->RenderMainMenuBar(); });
+                for (int f = 0; f < 16; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+                layer->RefreshGame1ViewportRender();
+                app.StepOneFrame(1.0f / 60.0f);
+                const std::string shot20 = outDir + "/20_walnut_game1_arena_studio_inspector.png";
+                app.SaveFramebufferPNG(shot20);
+                std::cout << "[SakuraEngine v0.7.0] Captured " << shot20 << " (1920x1080 Walnut Game #1 Studio)\n";
             }
             return 0;
         }

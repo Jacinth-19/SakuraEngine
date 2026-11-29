@@ -6,6 +6,7 @@
 #include "sakura/engine/RmlUiSystem.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -71,6 +72,14 @@ public:
 
     // Render active screen onto RGBA8 framebuffer
     void renderOnto(renderer::ImageRGBA8& targetImage);
+
+    // Export hardware-ready 2D vertex/index/scissor batches for VulkanRenderer (rmlui_2d.{vert,frag})
+    void captureGpuDrawStream(RmlGpuDrawStream& outStream, std::uint32_t fbWidth, std::uint32_t fbHeight);
+    void setDensityIndependentPixelRatio(float dpRatio);
+
+    // Apply live multi-language string lookup (wiLocalization -> RmlUi DataModel)
+    void applyLocalizedStrings(
+        const std::function<std::string(const std::string& key, const std::string& fallback)>& lookupFn);
 
     const GameSuiteDatabase& database() const noexcept;
     GameSuiteDatabase& databaseMut() noexcept;

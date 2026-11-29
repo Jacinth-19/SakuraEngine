@@ -1,0 +1,24 @@
+language: ja
+strings:
+  arena.victory: KANZEN SHOURI! S++ RYUUMYAKU NO MIKO!
+  arena.wave_start: AYAKASHI SHUURAI // TORII KEKKAI WO MAMORE!
+  ui.btn_chapters: SHOU SENTAKU // SENJOU JOUHOU
+  ui.btn_credits: KAIHATSU ENGINE KOUSEI
+  ui.btn_dialogue: BUNKI MONOGATARI // KIZUNA KAIWA
+  ui.btn_exit: GEEMU SHUURYOU
+  ui.btn_inventory: JINBUTSU // SHINKI SOUCHAKU
+  ui.btn_settings: BYOUGA VULKAN 1.3 // ONKYOU SETTEI
+  ui.btn_start: SHUTSUJIN // JINJA ARENA KAISHI
+  ui.game_title: "SAKURA JINJA SENKI: HIIRO NO YAIBA"
+  ui.hdr_chapters: SHOU SENTAKU // SHUGOSHIN TOUATSU
+  ui.hdr_inventory: "SHINKI SOUCHAKU & VRM HYOUJOU"
+  ui.hdr_settings: "BYOUGA VULKAN 1.3 & ONKYOU MIKISAA"
+  ui.nav_brand: SAKURA SHINWA // v0.7.0 [JP-ROMAJI]
+  ui.nav_chapters: Senki
+  ui.nav_character: Soubi
+  ui.nav_credits: Seisaku
+  ui.nav_dialogue: Kaiwa
+  ui.nav_exit: Shuuryou
+  ui.nav_hud: Sentou
+  ui.nav_settings: Settei
+  ui.nav_title: Taitoru

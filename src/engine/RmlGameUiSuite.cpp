@@ -78,7 +78,7 @@ struct RmlGameUiSuite::Impl {
     int totalSpirit{168};
 
     Rml::String gameTitle{"SAKURA SHRINE CHRONICLES"};
-    Rml::String versionBadge{"SakuraEngine v0.6.0 // Vulkan 1.3 + RmlUi 6.2 + Lua 5.4"};
+    Rml::String versionBadge{"SakuraEngine v0.7.0 // Vulkan 1.3 + RmlUi 6.2 + Lua 5.4"};
     Rml::String btnStartGame{ICON_PH_PLAY "  START NEW SHRINE CHRONICLE"};
     Rml::String btnOpenChapters{ICON_PH_BOOK_OPEN "  CHAPTERS & MISSION BRIEFS"};
     Rml::String btnOpenInventory{ICON_PH_BACKPACK "  CHARACTER, RELICS & EXPRESSIONS"};
@@ -126,7 +126,7 @@ struct RmlGameUiSuite::Impl {
     Rml::String vnText{};
     Rml::String dialogueGraphName{"Shrine_Chronicles_Act1_Branching"};
 
-    Rml::String hdrCredits{ICON_PH_CROWN " SAKURA ENGINE v0.6.0 — ARCHITECTURE CREDITS"};
+    Rml::String hdrCredits{ICON_PH_CROWN " SAKURA ENGINE v0.7.0 // ARCHITECTURE CREDITS"};
     Rml::String hdrExit{ICON_PH_WARNING_DIAMOND " CONFIRM SHRINE CHRONICLE EXIT"};
 
     RmlUiRenderStats lastStats{};
@@ -591,6 +591,51 @@ void RmlGameUiSuite::processMouseButtonUp(int buttonIndex) {
 void RmlGameUiSuite::renderOnto(renderer::ImageRGBA8& targetImage) {
     if (impl_->context == nullptr) return;
     RmlUiSystem::renderExternalContextOnto(impl_->context, targetImage, impl_->lastStats);
+}
+
+void RmlGameUiSuite::captureGpuDrawStream(RmlGpuDrawStream& outStream, std::uint32_t fbWidth, std::uint32_t fbHeight) {
+    if (impl_->context == nullptr) {
+        outStream.clear();
+        return;
+    }
+    RmlUiSystem::captureExternalContextGpuStream(impl_->context, outStream, fbWidth, fbHeight, impl_->lastStats);
+}
+
+void RmlGameUiSuite::setDensityIndependentPixelRatio(float dpRatio) {
+    if (impl_->context != nullptr) {
+        impl_->context->SetDensityIndependentPixelRatio(std::clamp(dpRatio, 0.5f, 4.0f));
+        impl_->context->Update();
+    }
+}
+
+void RmlGameUiSuite::applyLocalizedStrings(
+    const std::function<std::string(const std::string& key, const std::string& fallback)>& tr) {
+    if (!tr) return;
+    impl_->navBrand         = Rml::String(ICON_PH_FLOWER_LOTUS " ") + tr("ui.nav_brand", "SAKURA CHRONICLES // v0.7.0");
+    impl_->lblNavTitle      = Rml::String(ICON_PH_CROWN " ") + tr("ui.nav_title", "Title");
+    impl_->lblNavChapters   = Rml::String(ICON_PH_BOOK_OPEN " ") + tr("ui.nav_chapters", "Chapters");
+    impl_->lblNavInventory  = Rml::String(ICON_PH_BACKPACK " ") + tr("ui.nav_character", "Character");
+    impl_->lblNavDialogue   = Rml::String(ICON_PH_CHAT_CIRCLE_DOTS " ") + tr("ui.nav_dialogue", "Dialogue");
+    impl_->lblNavSettings   = Rml::String(ICON_PH_SLIDERS_HORIZONTAL " ") + tr("ui.nav_settings", "Settings");
+    impl_->lblNavCredits    = Rml::String(ICON_PH_STAR_FOUR " ") + tr("ui.nav_credits", "Credits");
+    impl_->lblNavHud        = Rml::String(ICON_PH_SWORD " ") + tr("ui.nav_hud", "HUD");
+    impl_->lblNavExit       = Rml::String(ICON_PH_POWER " ") + tr("ui.nav_exit", "Exit");
+
+    impl_->gameTitle        = tr("ui.game_title", "SAKURA SHRINE CHRONICLES");
+    impl_->btnStartGame     = Rml::String(ICON_PH_PLAY "  ") + tr("ui.btn_start", "START NEW SHRINE CHRONICLE");
+    impl_->btnOpenChapters  = Rml::String(ICON_PH_BOOK_OPEN "  ") + tr("ui.btn_chapters", "CHAPTERS & MISSION BRIEFS");
+    impl_->btnOpenInventory = Rml::String(ICON_PH_BACKPACK "  ") + tr("ui.btn_inventory", "CHARACTER, RELICS & EXPRESSIONS");
+    impl_->btnOpenDialogue  = Rml::String(ICON_PH_CHAT_CIRCLE_DOTS "  ") + tr("ui.btn_dialogue", "VISUAL-NOVEL BRANCHING DIALOGUE");
+    impl_->btnOpenSettings  = Rml::String(ICON_PH_SLIDERS_HORIZONTAL "  ") + tr("ui.btn_settings", "GRAPHICS & AUDIO SETTINGS");
+    impl_->btnOpenCredits   = Rml::String(ICON_PH_CROWN "  ") + tr("ui.btn_credits", "STUDIO & ARCHITECTURE CREDITS");
+    impl_->btnOpenExit      = Rml::String(ICON_PH_SIGN_OUT "  ") + tr("ui.btn_exit", "EXIT TO DESKTOP");
+
+    impl_->hdrChapters      = Rml::String(ICON_PH_BOOK_OPEN " ") + tr("ui.hdr_chapters", "CHAPTER SELECT & TACTICAL MISSION BRIEFS");
+    impl_->hdrInventory     = Rml::String(ICON_PH_BACKPACK " ") + tr("ui.hdr_inventory", "CHARACTER, RELIC LOADOUT & VRM EXPRESSIONS");
+    impl_->hdrSettings      = Rml::String(ICON_PH_SLIDERS_HORIZONTAL " ") + tr("ui.hdr_settings", "PAUSE & GRAPHICS / AUDIO SETTINGS");
+
+    if (impl_->modelHandle) impl_->modelHandle.DirtyAllVariables();
+    if (impl_->context != nullptr) impl_->context->Update();
 }
 
 const GameSuiteDatabase& RmlGameUiSuite::database() const noexcept { return impl_->db; }

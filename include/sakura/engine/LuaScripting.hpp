@@ -16,6 +16,9 @@ namespace sakura {
 
 class RmlGameUiSuite;
 class DialogueGraphSystem;
+class GameplayInputSystem;
+class EventBus;
+class LocalizationSystem;
 
 enum class BackLogLevel : std::uint32_t {
     Info = 0,
@@ -101,6 +104,13 @@ public:
     // Two-way RmlUi -> Lua event callback bridge (invokes Lua global OnRmlUiEvent(eventName, payload))
     bool invokeRmlEventCallback(const std::string& eventName, const std::string& payload);
 
+    // v0.7.0 Game #1 Extensions: wiInput_BindLua (input.*), scene.Instantiate, event.Fire & Localization
+    void installGameplayExtensions(
+        GameplayInputSystem* input,
+        EventBus* eventBus,
+        LocalizationSystem* localization,
+        std::function<std::uint32_t(const std::string&, float, float, float)> instantiateCallback);
+
     std::uint32_t generatePID() noexcept { return nextPid_++; }
     void updateScriptComponents(std::vector<ScriptComponent>& scripts, float dt);
 
@@ -114,6 +124,10 @@ private:
     lua_State* L_ = nullptr;
     BackLog backlog_;
     LuaEngineBindings bindings_{};
+    GameplayInputSystem* gameplayInput_ = nullptr;
+    EventBus* eventBus_ = nullptr;
+    LocalizationSystem* localization_ = nullptr;
+    std::function<std::uint32_t(const std::string&, float, float, float)> instantiateCb_;
     double deltaTime_ = 1.0 / 60.0;
     float elapsed_ = 0.0f;
     std::uint32_t nextPid_ = 1u;

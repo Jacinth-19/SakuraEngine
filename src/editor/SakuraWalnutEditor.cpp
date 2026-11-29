@@ -396,9 +396,28 @@ void SakuraEditorLayer::OnAttach() {
     // 9. Create Walnut Images & Render Initial Previews
     viewportImage_ = std::make_shared<Walnut::Image>(viewportSettings_.width, viewportSettings_.height, Walnut::ImageFormat::RGBA);
     shaderPreviewImage_ = std::make_shared<Walnut::Image>(128u, 128u, Walnut::ImageFormat::RGBA);
+    game1ViewportImage_ = std::make_shared<Walnut::Image>(960u, 540u, Walnut::ImageFormat::RGBA);
     PopulateAssetThumbnails();
     RefreshShaderPreview();
     RefreshViewportRender();
+
+    if (layoutMode_ == EditorWorkspaceLayout::PlayableGame1Arena) {
+        game1Slice_.initialize(960, 540);
+        game1Slice_.startNewArenaCampaign(true);
+        game1Slice_.drawHitboxHurtboxGizmos = true;
+        game1Slice_.drawEnemyNavPaths = true;
+        for (int i = 0; i < 84; ++i) {
+            game1Slice_.input().setButtonRaw(InputButton::KeyW, i < 42);
+            game1Slice_.input().setButtonRaw(InputButton::KeyJ, (i == 36 || i == 54));
+            game1Slice_.input().setButtonRaw(InputButton::KeyK, (i == 72));
+            game1Slice_.stepFrame(1.0f / 60.0f);
+        }
+        game1Slice_.input().setButtonRaw(InputButton::KeyW, false);
+        game1Slice_.input().setButtonRaw(InputButton::KeyJ, false);
+        game1Slice_.input().setButtonRaw(InputButton::KeyK, false);
+        game1Initialized_ = true;
+        RefreshGame1ViewportRender();
+    }
 }
 
 void SakuraEditorLayer::OnDetach() {
@@ -420,6 +439,48 @@ void SakuraEditorLayer::SetWorkspaceLayout(EditorWorkspaceLayout layout) {
     if (layout == EditorWorkspaceLayout::DialogueAndUiSuite) {
         useRmlGameSuiteOverlay_ = true;
         rmlSuite_.setScreen(GameUiScreen::DialogueVN);
+    } else if (layout == EditorWorkspaceLayout::PlayableGame1Arena) {
+        if (!game1Initialized_) {
+            game1Slice_.initialize(960, 540);
+            game1Slice_.startNewArenaCampaign(true);
+            game1Slice_.drawHitboxHurtboxGizmos = true;
+            game1Slice_.drawEnemyNavPaths = true;
+            for (int i = 0; i < 84; ++i) {
+                game1Slice_.input().setButtonRaw(InputButton::KeyW, i < 42);
+                game1Slice_.input().setButtonRaw(InputButton::KeyJ, (i == 36 || i == 54));
+                game1Slice_.input().setButtonRaw(InputButton::KeyK, (i == 72));
+                game1Slice_.stepFrame(1.0f / 60.0f);
+            }
+            game1Slice_.input().setButtonRaw(InputButton::KeyW, false);
+            game1Slice_.input().setButtonRaw(InputButton::KeyJ, false);
+            game1Slice_.input().setButtonRaw(InputButton::KeyK, false);
+            game1Initialized_ = true;
+        }
+        RefreshGame1ViewportRender();
+    }
+}
+
+void SakuraEditorLayer::RefreshGame1ViewportRender() {
+    if (!game1Initialized_) {
+        game1Slice_.initialize(960, 540);
+        game1Slice_.startNewArenaCampaign(true);
+        game1Slice_.drawHitboxHurtboxGizmos = true;
+        game1Slice_.drawEnemyNavPaths = true;
+        for (int i = 0; i < 84; ++i) {
+            game1Slice_.input().setButtonRaw(InputButton::KeyW, i < 42);
+            game1Slice_.input().setButtonRaw(InputButton::KeyJ, (i == 36 || i == 54));
+            game1Slice_.input().setButtonRaw(InputButton::KeyK, (i == 72));
+            game1Slice_.stepFrame(1.0f / 60.0f);
+        }
+        game1Slice_.input().setButtonRaw(InputButton::KeyW, false);
+        game1Slice_.input().setButtonRaw(InputButton::KeyJ, false);
+        game1Slice_.input().setButtonRaw(InputButton::KeyK, false);
+        game1Initialized_ = true;
+    }
+    const renderer::ImageRGBA8 frame = game1Slice_.renderFrame(960u, 540u, false);
+    if (game1ViewportImage_ != nullptr && frame.width > 0u && frame.height > 0u) {
+        game1ViewportImage_->Resize(frame.width, frame.height);
+        game1ViewportImage_->SetData(frame.pixels.data());
     }
 }
 
@@ -724,6 +785,9 @@ void SakuraEditorLayer::RenderMainMenuBar() {
         if (ImGui::MenuItem(ICON_PH_GIT_BRANCH " ImNodes Dialogue Graph & RmlUi Suite", "F7", layoutMode_ == EditorWorkspaceLayout::DialogueAndUiSuite)) {
             SetWorkspaceLayout(EditorWorkspaceLayout::DialogueAndUiSuite);
         }
+        if (ImGui::MenuItem(ICON_PH_GAME_CONTROLLER " Playable Game #1: Shrine Arena Vertical Slice", "F8", layoutMode_ == EditorWorkspaceLayout::PlayableGame1Arena)) {
+            SetWorkspaceLayout(EditorWorkspaceLayout::PlayableGame1Arena);
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(ICON_PH_SPARKLE " Anime & Party")) {
@@ -751,7 +815,7 @@ void SakuraEditorLayer::RenderMainMenuBar() {
     if (rightOffset > 380.0f) {
         ImGui::SameLine(rightOffset);
         ImGui::TextColored(ImVec4(0.98f, 0.60f, 0.80f, 1.0f),
-                           ICON_PH_FLOWER_LOTUS " SakuraEngine v0.6.0 | ImNodes | RmlUi 6.2 <-> Lua 5.4 | Tracy | YAML | :%u",
+                           ICON_PH_FLOWER_LOTUS " SakuraEngine v0.7.0 | Game #1 Arena | RmlUi Vulkan+SW | Jolt | Lua 5.4 | :%u",
                            network_.telemetry().port);
     }
 }
@@ -806,7 +870,7 @@ void SakuraEditorLayer::BuildDockLayout() {
         ImGui::DockBuilderDockWindow("Tracy Profiler & Telemetry", dockBottom);
         ImGui::DockBuilderDockWindow("Animation & Audio Lip-Sync", dockBottomRight);
         ImGui::DockBuilderDockWindow("Console & Lua 5.4 REPL", dockBottomRight);
-    } else {
+    } else if (layoutMode_ == EditorWorkspaceLayout::DialogueAndUiSuite) {
         // EditorWorkspaceLayout::DialogueAndUiSuite
         ImGuiID dockMain = dockspaceId;
         ImGuiID dockBottom = 0;
@@ -820,6 +884,22 @@ void SakuraEditorLayer::BuildDockLayout() {
 
         ImGui::DockBuilderDockWindow("Dialogue Graph Editor", dockMain);
         ImGui::DockBuilderDockWindow("3D Anime Viewport", dockViewportRight);
+        ImGui::DockBuilderDockWindow("Tracy Profiler & Telemetry", dockBottom);
+        ImGui::DockBuilderDockWindow("Console & Lua 5.4 REPL", dockBottomRight);
+    } else {
+        // EditorWorkspaceLayout::PlayableGame1Arena
+        ImGuiID dockMain = dockspaceId;
+        ImGuiID dockBottom = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.28f, &dockBottom, &dockMain);
+
+        ImGuiID dockInspectorRight = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.35f, &dockInspectorRight, &dockMain);
+
+        ImGuiID dockBottomRight = 0;
+        ImGui::DockBuilderSplitNode(dockBottom, ImGuiDir_Right, 0.48f, &dockBottomRight, &dockBottom);
+
+        ImGui::DockBuilderDockWindow("Playable Game #1: Shrine Arena", dockMain);
+        ImGui::DockBuilderDockWindow("Game #1 Vertical Slice Inspector", dockInspectorRight);
         ImGui::DockBuilderDockWindow("Tracy Profiler & Telemetry", dockBottom);
         ImGui::DockBuilderDockWindow("Console & Lua 5.4 REPL", dockBottomRight);
     }
@@ -851,13 +931,21 @@ void SakuraEditorLayer::OnUIRender() {
             ImGui::SetWindowFocus("Animation & Audio Lip-Sync");
             ImGui::SetWindowFocus("ShaderGraph Node Editor");
         }
-    } else {
+    } else if (layoutMode_ == EditorWorkspaceLayout::DialogueAndUiSuite) {
         DrawDialogueGraphPanel();
         DrawViewportPanel();
         DrawTracyProfilerPanel();
         DrawConsoleAndLuaPanel();
         if (justBuiltDock) {
             ImGui::SetWindowFocus("Dialogue Graph Editor");
+        }
+    } else {
+        DrawGame1ArenaViewportPanel();
+        DrawGame1SystemsInspectorPanel();
+        DrawTracyProfilerPanel();
+        DrawConsoleAndLuaPanel();
+        if (justBuiltDock) {
+            ImGui::SetWindowFocus("Playable Game #1: Shrine Arena");
         }
     }
 }
@@ -1656,6 +1744,195 @@ void SakuraEditorLayer::DrawProjectAndNetworkPanel() {
                 joltPhysics_.telemetry().totalBodies,
                 sceneBvh_.triangleCount(),
                 rmlHud_.stats().drawCalls);
+    ImGui::End();
+}
+
+void SakuraEditorLayer::DrawGame1ArenaViewportPanel() {
+    ImGui::Begin("Playable Game #1: Shrine Arena");
+    if (!game1Initialized_) {
+        RefreshGame1ViewportRender();
+    }
+
+    // Top Playable Game #1 Toolbar: Action Triggers, Language Switcher & Debug Overlays
+    if (ImGui::SmallButton(ICON_PH_PLAY " Step 12f")) {
+        for (int i = 0; i < 12; ++i) {
+            game1Slice_.input().setButtonRaw(InputButton::KeyW, true);
+            game1Slice_.input().setButtonRaw(InputButton::MouseLeft, (i == 0 || i == 6));
+            game1Slice_.stepFrame(1.0f / 60.0f);
+        }
+        game1Slice_.input().setButtonRaw(InputButton::KeyW, false);
+        game1Slice_.input().setButtonRaw(InputButton::MouseLeft, false);
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_PH_SWORD " Heavy Finisher")) {
+        game1Slice_.input().setButtonRaw(InputButton::MouseRight, true);
+        game1Slice_.stepFrame(1.0f / 60.0f);
+        game1Slice_.input().setButtonRaw(InputButton::MouseRight, false);
+        for (int i = 0; i < 12; ++i) game1Slice_.stepFrame(1.0f / 60.0f);
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_PH_LIGHTNING " Dash-Cancel")) {
+        game1Slice_.input().setButtonRaw(InputButton::KeyLeftShift, true);
+        game1Slice_.input().setButtonRaw(InputButton::KeyD, true);
+        game1Slice_.stepFrame(1.0f / 60.0f);
+        game1Slice_.input().setButtonRaw(InputButton::KeyLeftShift, false);
+        game1Slice_.input().setButtonRaw(InputButton::KeyD, false);
+        for (int i = 0; i < 6; ++i) game1Slice_.stepFrame(1.0f / 60.0f);
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_PH_PLUS_CIRCLE " Spawn Komainu")) {
+        game1Slice_.spawnPrefabByName("AstralKomainuGuardian", {1.25f, 0.0f, -1.65f}, 3.14f);
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    auto switchLang = [this](const char* lang) {
+        game1Slice_.localization().setActiveLanguage(lang);
+        game1Slice_.uiSuite().applyLocalizedStrings(
+            [this](const std::string& k, const std::string& fb) { return game1Slice_.localization().get(k, fb); });
+        RefreshGame1ViewportRender();
+    };
+    if (ImGui::SmallButton("EN")) switchLang("en");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("JA")) switchLang("ja");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("ES")) switchLang("es");
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Hitboxes", &game1Slice_.drawHitboxHurtboxGizmos)) {
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Voxel A*", &game1Slice_.drawEnemyNavPaths)) {
+        RefreshGame1ViewportRender();
+    }
+
+    // Live keyboard forwarding when viewport hovered!
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        (ImGui::IsKeyDown(ImGuiKey_W) || ImGui::IsKeyDown(ImGuiKey_A) ||
+         ImGui::IsKeyDown(ImGuiKey_S) || ImGui::IsKeyDown(ImGuiKey_D) ||
+         ImGui::IsKeyPressed(ImGuiKey_J) || ImGui::IsKeyPressed(ImGuiKey_K) ||
+         ImGui::IsKeyPressed(ImGuiKey_Space))) {
+        game1Slice_.input().setButtonRaw(InputButton::KeyW, ImGui::IsKeyDown(ImGuiKey_W));
+        game1Slice_.input().setButtonRaw(InputButton::KeyA, ImGui::IsKeyDown(ImGuiKey_A));
+        game1Slice_.input().setButtonRaw(InputButton::KeyS, ImGui::IsKeyDown(ImGuiKey_S));
+        game1Slice_.input().setButtonRaw(InputButton::KeyD, ImGui::IsKeyDown(ImGuiKey_D));
+        game1Slice_.input().setButtonRaw(InputButton::KeySpace, ImGui::IsKeyDown(ImGuiKey_Space));
+        game1Slice_.input().setButtonRaw(InputButton::KeyJ, ImGui::IsKeyDown(ImGuiKey_J));
+        game1Slice_.input().setButtonRaw(InputButton::KeyK, ImGui::IsKeyDown(ImGuiKey_K));
+        game1Slice_.stepFrame(1.0f / 60.0f);
+        RefreshGame1ViewportRender();
+    }
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    if (game1ViewportImage_ != nullptr && avail.x > 32.0f && avail.y > 32.0f) {
+        const float aspect = static_cast<float>(game1ViewportImage_->GetWidth()) /
+                             static_cast<float>(std::max(1u, game1ViewportImage_->GetHeight()));
+        ImVec2 drawSz = avail;
+        if (drawSz.x / drawSz.y > aspect) {
+            drawSz.x = drawSz.y * aspect;
+        } else {
+            drawSz.y = drawSz.x / aspect;
+        }
+        ImGui::Image(game1ViewportImage_->GetDescriptorSet(), drawSz);
+    }
+    ImGui::End();
+}
+
+void SakuraEditorLayer::DrawGame1SystemsInspectorPanel() {
+    ImGui::Begin("Game #1 Vertical Slice Inspector");
+    ImGui::TextColored(ImVec4(0.98f, 0.62f, 0.82f, 1.0f),
+                       ICON_PH_SPARKLE " Wicked-Parity Game #1 Modules (v0.7.0)");
+    ImGui::Separator();
+
+    // 1. RenderPath State Machine + CanvasScaler + Dual-Backend RmlUi GPU Stream
+    ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.88f, 1.0f), "1. RenderPath, CanvasScaler & RmlUi Dual-Backend");
+    ImGui::Text("Active Phase: %s | Lang: [%s]",
+                renderPathPhaseName(game1Slice_.currentPhase()),
+                game1Slice_.localization().activeLanguage().c_str());
+    RmlGpuDrawStream rmlStream{};
+    game1Slice_.uiSuite().captureGpuDrawStream(
+        rmlStream, game1Slice_.canvas().physicalWidth(), game1Slice_.canvas().physicalHeight());
+    vk13::RmlUiVulkan2DPassPlan vk2dPlan{};
+    vk2dPlan.configure(sizeof(RmlGpuVertex));
+    ImGui::Text("RmlUi GPU Stream: %zu verts (%u B) | %zu idx | %zu draws",
+                rmlStream.vertices.size(), vk2dPlan.bindingDesc.stride,
+                rmlStream.indices.size(), rmlStream.commands.size());
+    ImGui::Text("CanvasScaler: %ux%u -> Virtual %ux%u (dpRatio %.2fx)",
+                game1Slice_.canvas().physicalWidth(), game1Slice_.canvas().physicalHeight(),
+                game1Slice_.canvas().virtualWidth, game1Slice_.canvas().virtualHeight,
+                game1Slice_.canvas().effectiveDpRatio());
+    if (ImGui::SmallButton("Title Menu")) {
+        game1Slice_.activatePath(RenderPathPhase::TitleMenuPath, false);
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Async Load")) {
+        game1Slice_.activatePath(RenderPathPhase::LoadingScreenPath, false);
+        game1Slice_.stepFrame(1.0f / 60.0f);
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Active Arena")) {
+        game1Slice_.startNewArenaCampaign(true);
+        RefreshGame1ViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Victory Screen")) {
+        game1Slice_.activatePath(RenderPathPhase::VictoryResultPath, false);
+        RefreshGame1ViewportRender();
+    }
+
+    ImGui::Separator();
+    // 2. Combat Hitboxes/Hurtboxes, Hit-Stop & Spring-Arm Camera
+    ImGui::TextColored(ImVec4(0.98f, 0.78f, 0.42f, 1.0f), "2. Capsule Hitboxes, Hit-Stop & Spring-Arm");
+    const auto& sc = game1Slice_.score();
+    ImGui::Text("Wave: %d/%d | Combo: %dx (Max %dx) | Defeats: %d | Score: %d",
+                sc.currentWave, sc.totalWaves, sc.currentComboHits, sc.maxComboHits,
+                sc.enemiesDefeated, sc.totalScore);
+    ImGui::Text("Active Swings: %u | Hit-Stop: %.3fs | 2f Flash: %s",
+                game1Slice_.combat().activeSwingCount(),
+                game1Slice_.combat().hitStopRemaining(),
+                game1Slice_.combat().isTwoFrameImpactFlashActive() ? "ON" : "Idle");
+    ImGui::Text("Spring-Arm Dist: %.2fm / %.2fm (%s) | Lock-On: %s",
+                game1Slice_.springCamera().currentArmLength(),
+                game1Slice_.springCamera().targetArmLength,
+                game1Slice_.springCamera().wasClippedLastFrame() ? "CLIPPED" : "Clear",
+                game1Slice_.springCamera().isLockOnActive() ? "LOCKED" : "Free");
+
+    ImGui::Separator();
+    // 3. Prefab Registry + VoxelNavGrid 48x48 A* Enemy AI
+    ImGui::TextColored(ImVec4(0.62f, 0.96f, 0.74f, 1.0f), "3. PrefabRegistry & VoxelNavGrid (%dx%d) A*",
+                       game1Slice_.voxelNav().resX(), game1Slice_.voxelNav().resZ());
+    ImGui::Text("Blocked Voxels: %zu | Spawned Prefab Instances: %zu",
+                game1Slice_.voxelNav().blockedCellCount(),
+                game1Slice_.spawnedInstances().size());
+    for (const auto& inst : game1Slice_.spawnedInstances()) {
+        if (!inst.active) continue;
+        const HurtboxCombatant* hc = game1Slice_.combat().findCombatant(inst.rootEntity);
+        const int curHp = hc ? hc->hp : 0;
+        const int maxHp = hc ? hc->maxHp : 0;
+        ImGui::BulletText("%s [%s]: HP %d/%d @ (%.1f, %.1f)",
+                          inst.prefabName.c_str(), enemyAIStateName(inst.aiState),
+                          curHp, maxHp, inst.position.x, inst.position.z);
+    }
+    if (ImGui::SmallButton("Save Arena YAML")) {
+        PrefabRegistry::saveSceneInstancesYaml("assets/scenes/shrine_arena_wave1.yaml",
+                                               "SakuraShrineArena_Wave1",
+                                               game1Slice_.spawnedInstances());
+    }
+
+    ImGui::Separator();
+    // 4. Engine Pub/Sub EventBus Log
+    ImGui::TextColored(ImVec4(0.76f, 0.68f, 1.0f, 1.0f), "4. EventBus Pub/Sub Stream (%llu events)",
+                       static_cast<unsigned long long>(game1Slice_.eventBus().totalPublishedCount()));
+    const auto& hist = game1Slice_.eventBus().recentHistory();
+    const std::size_t startIdx = hist.size() > 5u ? (hist.size() - 5u) : 0u;
+    for (std::size_t i = startIdx; i < hist.size(); ++i) {
+        ImGui::TextDisabled("[%s] %s (%d)",
+                            hist[i].name.c_str(), hist[i].payload.c_str(), hist[i].intParam);
+    }
     ImGui::End();
 }
 

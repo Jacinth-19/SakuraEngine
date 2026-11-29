@@ -19,6 +19,8 @@
 #include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/DialogueSystem.hpp"
 #include "sakura/engine/ECSAnimation.hpp"
+#include "sakura/engine/GameFlowAndPrefabs.hpp"
+#include "sakura/engine/GameplayInput.hpp"
 #include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
@@ -40,7 +42,8 @@ namespace sakura::editor {
 enum class EditorWorkspaceLayout : std::uint32_t {
     MainSceneStudio = 0,        // Hierarchy + 3D Viewport + Inspector + Asset Browser + Console/Lua REPL
     ShaderGraphAndSequencer = 1,// ImNodes ShaderGraph + Tracy Profiler + YAML Timeline + 3D Preview
-    DialogueAndUiSuite = 2      // ImNodes Branching Dialogue Graph + Live RmlUi 6.2 VN/Menu Suite + Lua Inspector
+    DialogueAndUiSuite = 2,     // ImNodes Branching Dialogue Graph + Live RmlUi 6.2 VN/Menu Suite + Lua Inspector
+    PlayableGame1Arena = 3      // Playable Game #1 Shrine Arena + Input/Combo Buffer + Prefab/VoxelNav + EventBus/Loc
 };
 
 class SakuraEditorLayer : public Walnut::Layer {
@@ -58,8 +61,10 @@ public:
     bool BuildStandalonePackage(const std::string& outputPakPath);
     void RefreshViewportRender();
     void RefreshShaderPreview();
+    void RefreshGame1ViewportRender();
 
     // Direct subsystem access for CLI / automated tests
+    ShrineArenaVerticalSlice& game1Arena() noexcept { return game1Slice_; }
     ECSWorld& ecs() noexcept { return ecs_; }
     anime::WickedAnimeRig& rig() noexcept { return rig_; }
     AudioEngine& audio() noexcept { return audio_; }
@@ -96,6 +101,8 @@ private:
     void DrawTracyProfilerPanel();
     void DrawTimelineAndAudioPanel();
     void DrawProjectAndNetworkPanel();
+    void DrawGame1ArenaViewportPanel();
+    void DrawGame1SystemsInspectorPanel();
 
 private:
     EditorWorkspaceLayout layoutMode_ = EditorWorkspaceLayout::MainSceneStudio;
@@ -204,7 +211,10 @@ private:
     // Walnut GPU/Software Images for Viewport, ShaderGraph Preview & Asset Browser Cards
     std::shared_ptr<Walnut::Image> viewportImage_;
     std::shared_ptr<Walnut::Image> shaderPreviewImage_;
+    std::shared_ptr<Walnut::Image> game1ViewportImage_;
     std::vector<std::shared_ptr<Walnut::Image>> assetThumbnails_;
+    ShrineArenaVerticalSlice game1Slice_;
+    bool game1Initialized_ = false;
     int selectedAssetIdx_ = 0;
     int consoleFilterLevel_ = -1; // -1 = All
 };

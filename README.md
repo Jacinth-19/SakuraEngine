@@ -1,17 +1,40 @@
-# SakuraEngine v0.6.0 — Vulkan 1.3 Anime 3D Action RPG Engine & Studio IDE (ImNodes ShaderGraph & Dialogue + RmlUi 6.2 8-Screen Suite <-> Lua 5.4 + 3-Heroine VRM 1.0 Party + Topology Face SDF Baker + Tracy Profiler)
+# SakuraEngine v0.7.0 — Playable Anime 3D Action RPG Engine & Studio IDE (Game #1 "Sakura Shrine Arena" Vertical Slice + Dual-Backend Vulkan/SW RmlUi 6.2 + Capsule Hitboxes & Spring-Arm + VoxelNavGrid A* + ImNodes Studio)
 
 ![SakuraEngine Live Production Showcase](docs/renders/00_sakura_live_showcase.gif)
 
-**SakuraEngine v0.6.0** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
+**SakuraEngine v0.7.0** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
 
-- **Studio Tooling & Node-Graph Authoring (`v0.6.0`)**: Interactive **`imnodes`** node-graph editors with cubic Bezier links and minimaps for **Anime Material ShaderGraphs** (live MToon 1.0 preview sphere + GLSL 450 codegen) and **Branching Visual-Novel / JRPG Dialogue Graphs** (`Start`, `Speech`, `Choice`, `Condition`, `Action`, `End`), **Tracy Profiler v0.11.1** (`TRACY_ON_DEMAND` socket telemetry + live docked multi-zone Frame Flamegraph), **Phosphor Vector Iconography** (`Phosphor.ttf`, 1,530 `ICON_PH_*` glyphs merged into both ImGui and RmlUi), and **`yaml-cpp` v0.8.0** asset persistence (`assets/{dialogue,config,shaders,timelines}/*.yaml`).
-- **Complete 8-Screen RmlUi 6.2 Game UI Suite <-> Lua 5.4 Bridge (`v0.6.0`)**: Production 8-screen HTML/CSS + Reactive DataModel suite (`CombatHud` with trailing damage bar & 3-heroine party stack, `TitleStart`, `ChaptersBriefs`, `PauseSettings`, `CharacterInventory`, `DialogueVN`, `Credits`, `ExitConfirm`) wired bidirectionally to **Lua 5.4.7** (`OnRmlUiEvent`, `RmlSetScreen`, `RmlDispatch`, `RmlSetToast`, `DialogueSelectChoice`, `SetEmotion`).
-- **Deep AAA Anime Character & Multi-Heroine VRM 1.0 Pipeline (`v0.6.0`)**: **3-Heroine VRM 1.0 Squad Instancing** (`VrmPartyDirector` driving **Victoria Rubin**, **Kaguya Azure**, and **Homura Crimson** with MToon 1.0 dual-rim shading), **3D-Mesh-Topology 2D EDT Face SDF Baker** (`TopologyFaceSdfBaker` rasterizing real VRM `FaceSkin` triangles across 32 azimuth light angles via exact $O(W \cdot H)$ Felzenszwalb-Huttenlocher Euclidean Distance Transform), **Jolt Physics v5 <-> VRM Verlet SpringBone World Collider Bridge**, and YAML-keyframed **ArcSys Foreshortening & Smear-Frame Timelines**.
-- **Modern Vulkan 1.3 GPU-Driven RHI & Global Illumination (`v0.5.0`)**: Bindless Descriptor Indexing, Multi-Draw Indirect (`vkCmdDrawIndexedIndirectCount`), `VK_EXT_mesh_shader` **64v/124t Meshlets + Normal-Cone Culling**, **4-Cascade Texel-Snapped CSM**, `VK_KHR_ray_query` Hardware RT + **3-Bounce Monte Carlo Path Tracer with 3-Pass A-Trous SVGF Denoising**, **DDGI Octahedral Irradiance Probes**, **4,096-Light Clustered Forward+**, **`16x16` Adaptive VRS**, **Sparse Virtual Textures**, **Timeline-Semaphore Async Compute**, **Binary PSO Cache**, and **HDR10 `ST.2084 PQ`**.
+- **Playable Game #1 Vertical Slice & Wicked-Parity Gameplay Core (`v0.7.0`)**:
+  - **Dual-Backend RmlUi 6.2 (`VulkanRenderer` + `SoftwareRenderer`)**: Shared `RmlGpuDrawStream` (`20-byte` premultiplied `RmlGpuVertex`, `uint32_t` indices, clamped `VkRect2D` scissors, and `stb_truetype` shelf-packed RGBA8 glyph atlases) feeding both `shaders/rmlui_2d.{vert,frag}` inside `VulkanRenderer`'s post-tonemap UI subpass and `SoftwareRenderer` identically, paired with **`CanvasScaler`** (`wi::Canvas` virtual `1920x1080` DPI scaling) and **`LocalizationSystem`** (`wi::localization` multi-language YAML dictionaries in `en`, `ja`, and `es`).
+  - **Unified Gameplay Input & 8-Frame Combo Buffer (`GameplayInput`)**: `down`, `press`, `release`, `hold`, 8-frame fighting/action-RPG `consumeBufferedAction`, radial stick deadzones, locked-cursor mouse orbit deltas, YAML action rebinding (`assets/config/input_bindings.yaml`), and Lua 5.4 `input.*` bindings.
+  - **Capsule Hitboxes/Hurtboxes, Hit-Stop & Spring-Arm Camera (`CombatAndCamera`)**: Analytical `CapsulePrimitive` segment-segment intersections (`Startup -> Active -> Recovery`), single-hit-per-swing deduplication, hit-stop freeze frames, trauma camera shake, 2-frame B&W impact flash, world-projected enemy HP bars & outlined `FINISHER!` damage popups, and **`ThirdPersonSpringArmCamera`** with soft lock-on and Jolt + SAH BVH anti-clip wall/floor raycasts.
+  - **Prefabs, VoxelNavGrid `48x48` A\*, EventBus & `RenderPath` Flow (`GameFlowAndPrefabs`)**: `PrefabRegistry` (`AstralKomainuGuardian`, `CrimsonOniWisp`, `SakuraHealCrystal`, `SpiritSlashProjectile` hierarchical ECS cloning + Lua `scene.Instantiate` + YAML level save/load), **`VoxelNavGrid`** Jolt obstacle voxelization + octile 8-way A\* + Bresenham string-pulling, pub/sub **`EventBus`** (`OnWaveSpawned`, `OnDamageDealt`, `OnEnemyDefeated`, `OnWaveCleared`), **`FadeManager`** (`SakuraCircleIrisWipe`, `DiamondSlashWipe`), and async `JobSystem` **`RenderPathPhase`** state machine (`TitleMenuPath -> LoadingScreenPath -> StageIntroPath -> ActiveArena3DPath -> PauseOverlayPath -> VictoryResultPath`).
+- **Studio Tooling & Node-Graph Authoring (`v0.6.0`)**: Interactive **`imnodes`** node-graph editors for **Anime Material ShaderGraphs** and **Branching Visual-Novel / JRPG Dialogue Graphs**, **Tracy Profiler v0.11.1** (`TRACY_ON_DEMAND` + docked Frame Flamegraph), **Phosphor Vector Iconography** (`1,530` `ICON_PH_*` glyphs), and **`yaml-cpp` v0.8.0** asset persistence.
+- **Deep AAA Anime Character & Multi-Heroine VRM 1.0 Pipeline (`v0.6.0`)**: **3-Heroine VRM 1.0 Squad Instancing** (`VrmPartyDirector`), **3D-Mesh-Topology 2D EDT Face SDF Baker** (`TopologyFaceSdfBaker`), **Jolt Physics v5 <-> VRM Verlet SpringBone World Collider Bridge**, and YAML-keyframed **ArcSys Foreshortening & Smear-Frame Timelines**.
+- **Modern Vulkan 1.3 GPU-Driven RHI & Global Illumination (`v0.5.0`)**: Bindless Descriptor Indexing, Multi-Draw Indirect, `VK_EXT_mesh_shader` **64v/124t Meshlets**, **4-Cascade CSM**, **3-Bounce Monte Carlo Path Tracer + 3-Pass A-Trous SVGF**, **DDGI Octahedral Probes**, **4,096-Light Clustered Forward+**, **`16x16` Adaptive VRS**, **Sparse Virtual Textures**, and **HDR10 `ST.2084 PQ`**.
 
 ---
 
-## Visual Showcase (`v0.6.0` Studio IDE, Node Graphs, 8-Screen RmlUi Suite & 3-Heroine VRM 1.0 Pipeline)
+## Playable Game #1 Vertical Slice Showcase (`v0.7.0` — *"Sakura Shrine Arena"*)
+
+### 1. Playable Game #1 Arena Combat: Capsule Hitboxes/Hurtboxes, VoxelNavGrid A\*, Damage Popups & RmlUi HUD (`1920x1080` 2x2-SSAA)
+Live combat inside **`ShrineArenaVerticalSlice`**: **Victoria Rubin** executing a buffered `HeavyCrimsonFinisher` against an **Astral Komainu Guardian** construct and **Crimson Oni Wisps**, displaying analytical `CapsulePrimitive` hurtboxes (cyan/gold) & active katana swing capsule (magenta), **`VoxelNavGrid` A\*** path ribbons, world-projected enemy HP bars & outlined `FINISHER! 340` damage numbers, radial speed lines, and the dual-backend **RmlUi 6.2** Combat HUD.
+
+![Playable Game 1 Shrine Arena Vertical Slice Combat](docs/renders/18_game1_shrine_arena_combat_vertical_slice.png)
+
+### 2. `RenderPath` State Machine, Multi-Language Localization (`EN` / `ES` / `JA`) & Sakura Iris Wipe (`1920x1080`)
+4-phase **`RenderPathPhase`** & **`LocalizationSystem`** flow: **(1)** `TitleMenuPath` (`[EN]`), **(2)** `LoadingScreenPath` (background `JobSystem` prefab & `VoxelNavGrid` warmup), **(3)** live Spanish `[ES]` localization (`CRONICAS DEL SANTUARIO SAKURA`), and **(4)** `VictoryResultPath` (`[JP-ROMAJI]`) framed by **`FadeManager::SakuraCircleIrisWipe`**.
+
+![Game 1 RenderPath State Machine, Multi-Language Localization and Sakura Iris Wipe](docs/renders/19_game1_renderpath_multilingual_flow.png)
+
+### 3. Walnut IDE `PlayableGame1Arena` Studio Workspace & Vertical Slice Inspector (`1920x1080`)
+`SakuraWalnutEditor` in the **`PlayableGame1Arena`** (`F8`) workspace: interactive combat/language/gizmo toolbar (`Step 12f`, `Heavy Finisher`, `Dash-Cancel`, `Spawn Komainu`, `EN/JA/ES`, `Hitboxes`, `Voxel A*`), live Arena Viewport, **`Game #1 Vertical Slice Inspector`** (reporting `RmlGpuDrawStream` `20 B` vertex/index/batch telemetry, `CanvasScaler` virtual `1920x1080` DPI ratio, combo/hit-stop/spring-arm stats, `VoxelNavGrid 48x48` A\* enemy AI states, and live `EventBus` pub/sub history), **Tracy Flamegraph**, and **Lua 5.4 REPL**.
+
+![Walnut Playable Game 1 Shrine Arena Studio and Inspector](docs/renders/20_walnut_game1_arena_studio_inspector.png)
+
+---
+
+## Studio IDE, Node Graphs, 8-Screen RmlUi Suite & 3-Heroine VRM 1.0 Showcase (`v0.6.0`)
 
 ### 1. Walnut x `imnodes` Visual Anime ShaderGraph IDE & Live Tracy Frame Flamegraph (`1920x1080`)
 `SakuraWalnutEditor` in the **`ShaderGraphAndSequencer`** workspace: interactive **`imnodes`** node canvas (`CelestialHair_KajiyaAngelRing`) with color-coded header pins, cubic Bezier links, minimap, live MToon 1.0 preview orb & compiled GLSL 450 source, docked **3-Heroine VRM 1.0** viewport, **Tracy v0.11.1 Frame Flamegraph** (`ECS & Lua 5.4`, `Miniaudio`, `Jolt v5`, `VRM Skinning + 2D Topology SDF`), and **Audio Formant Lip-Sync Sequencer**.
@@ -85,8 +108,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -V
 
-# Export canonical YAML assets & capture all five 1920x1080 v0.6.0 Studio / Party / RmlUi / Face-SDF showcases (13..17):
-./build/SakuraWalnutEditor --capture-v060 docs/renders
+# Export canonical YAML localization/input/scene configs & capture v0.7.0 Game #1 showcases (18..20):
+./build/SakuraWalnutEditor --capture-game1 docs/renders
+
+# Export canonical YAML assets & capture v0.6.0 Studio / Party / RmlUi / Face-SDF showcases (13..17):
+./build/SakuraWalnutEditor --capture-suite docs/renders
 
 # Render all Studio CLI Vulkan 1.3 / GI / Path-Tracer / Jolt / NavMesh showcases (01..04, 08..12):
 ./build/SakuraStudioCLI --render-suite docs/renders

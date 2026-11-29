@@ -93,8 +93,10 @@ float length(Vec2 v) noexcept;
 float length(Vec3 v) noexcept;
 Vec3 normalize(Vec3 v) noexcept;
 Vec3 mix(Vec3 a, Vec3 b, float t) noexcept;
+Vec4 mix(Vec4 a, Vec3 b, float t) noexcept = delete;
 Vec4 mix(Vec4 a, Vec4 b, float t) noexcept;
 float lerp(float a, float b, float t) noexcept;
+inline float mix(float a, float b, float t) noexcept { return lerp(a, b, t); }
 inline Vec3 lerp(Vec3 a, Vec3 b, float t) noexcept { return mix(a, b, t); }
 inline Vec4 lerp(Vec4 a, Vec4 b, float t) noexcept { return mix(a, b, t); }
 constexpr Vec3 reflect(Vec3 i, Vec3 n) noexcept { return i - n * (2.0f * dot(n, i)); }

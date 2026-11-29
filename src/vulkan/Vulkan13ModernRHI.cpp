@@ -575,4 +575,57 @@ VkTimelineSemaphoreSubmitInfo AsyncComputeScheduler::makeTimelineSubmitInfo(
     return info;
 }
 
+void RmlUiVulkan2DPassPlan::configure(std::uint32_t vertexStrideBytes) noexcept {
+    bindingDesc.binding = 0u;
+    bindingDesc.stride = vertexStrideBytes;
+    bindingDesc.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    // location 0: vec2 inPosPx (offset 0)
+    attributeDescs[0].location = 0u;
+    attributeDescs[0].binding = 0u;
+    attributeDescs[0].format = VK_FORMAT_R32G32_SFLOAT;
+    attributeDescs[0].offset = 0u;
+
+    // location 1: vec2 inUV (offset 8)
+    attributeDescs[1].location = 1u;
+    attributeDescs[1].binding = 0u;
+    attributeDescs[1].format = VK_FORMAT_R32G32_SFLOAT;
+    attributeDescs[1].offset = 8u;
+
+    // location 2: vec4 inColorPremul normalized RGBA8 (offset 16)
+    attributeDescs[2].location = 2u;
+    attributeDescs[2].binding = 0u;
+    attributeDescs[2].format = VK_FORMAT_R8G8B8A8_UNORM;
+    attributeDescs[2].offset = 16u;
+
+    // Premultiplied alpha blending matching SoftwareRenderer::renderOverlayOnto
+    premultipliedBlend.blendEnable = VK_TRUE;
+    premultipliedBlend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    premultipliedBlend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    premultipliedBlend.colorBlendOp = VK_BLEND_OP_ADD;
+    premultipliedBlend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    premultipliedBlend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    premultipliedBlend.alphaBlendOp = VK_BLEND_OP_ADD;
+    premultipliedBlend.colorWriteMask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+    pushConstantRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushConstantRange.offset = 0u;
+    pushConstantRange.size = sizeof(RmlUiVulkanPushConstants);
+}
+
+VkRect2D RmlUiVulkan2DPassPlan::clampScissorToFramebuffer(
+    std::int32_t sx, std::int32_t sy, std::uint32_t sw, std::uint32_t sh,
+    std::uint32_t fbWidth, std::uint32_t fbHeight) noexcept {
+    const std::int32_t x0 = std::clamp(sx, 0, static_cast<std::int32_t>(fbWidth));
+    const std::int32_t y0 = std::clamp(sy, 0, static_cast<std::int32_t>(fbHeight));
+    const std::int32_t x1 = std::clamp(sx + static_cast<std::int32_t>(sw), x0, static_cast<std::int32_t>(fbWidth));
+    const std::int32_t y1 = std::clamp(sy + static_cast<std::int32_t>(sh), y0, static_cast<std::int32_t>(fbHeight));
+    VkRect2D r{};
+    r.offset = {x0, y0};
+    r.extent = {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)};
+    return r;
+}
+
 } // namespace sakura::vk13

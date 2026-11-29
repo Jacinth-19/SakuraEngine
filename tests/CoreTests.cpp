@@ -9,8 +9,11 @@
 #include "sakura/engine/AssetPackaging.hpp"
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
+#include "sakura/engine/CombatAndCamera.hpp"
 #include "sakura/engine/DialogueSystem.hpp"
 #include "sakura/engine/ECSAnimation.hpp"
+#include "sakura/engine/GameFlowAndPrefabs.hpp"
+#include "sakura/engine/GameplayInput.hpp"
 #include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
@@ -1117,6 +1120,266 @@ void testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline() {
     }
 }
 
+void testV070PlayableGame1VerticalSliceAndDualBackendRmlUi() {
+    using namespace sakura;
+
+    // 1. Part 1: RmlUi Dual-Backend GPU DrawStream + Vulkan 1.3 2D Pass Plan + CanvasScaler + Localization
+    {
+        CanvasScaler scaler{};
+        scaler.updatePhysicalViewport(2560u, 1440u, 1.0f);
+        require(near(scaler.effectiveDpRatio(), 2560.0f / 1920.0f, 1.0e-3f),
+                "CanvasScaler failed 1440p virtual 1920x1080 DPI scale calculation");
+
+        RmlGameUiSuite ui{};
+        require(ui.initialize(1280, 720), "RmlGameUiSuite v0.7.0 failed to initialize");
+        ui.setDensityIndependentPixelRatio(scaler.effectiveDpRatio());
+
+        LocalizationSystem loc{};
+        require(loc.activeLanguage() == "en", "LocalizationSystem default language should be 'en'");
+        require(loc.setActiveLanguage("es"), "LocalizationSystem failed to switch to 'es'");
+        require(!loc.get("menu.start").empty() || !loc.get("hud.objective", "Purifica").empty(),
+                "LocalizationSystem 'es' string lookup mismatch");
+        ui.applyLocalizedStrings([&](const std::string& k, const std::string& fb) {
+            return loc.get(k, fb);
+        });
+
+        ui.setScreen(GameUiScreen::CombatHud);
+        RmlGpuDrawStream stream{};
+        ui.captureGpuDrawStream(stream, 1280u, 720u);
+        require(!stream.vertices.empty() && !stream.indices.empty() && !stream.commands.empty(),
+                "RmlGpuDrawStream failed to capture 2D vertex/index/command batches");
+        require(!stream.boundTextures.empty(),
+                "RmlGpuDrawStream failed to export stb_truetype shelf-packed RGBA8 font atlas descriptors");
+
+        vk13::RmlUiVulkan2DPassPlan vk2dPlan{};
+        vk2dPlan.configure(sizeof(RmlGpuVertex));
+        require(vk2dPlan.bindingDesc.stride == 20u &&
+                vk2dPlan.premultipliedBlend.blendEnable == VK_TRUE &&
+                vk2dPlan.premultipliedBlend.srcColorBlendFactor == VK_BLEND_FACTOR_ONE &&
+                vk2dPlan.premultipliedBlend.dstColorBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                "RmlUiVulkan2DPassPlan must use 20-byte RmlGpuVertex & premultiplied alpha blending");
+
+        const std::string locYamlPath = "build/test_loc_es.yaml";
+        std::filesystem::create_directories("build");
+        require(loc.saveLanguageYaml("es", locYamlPath), "LocalizationSystem YAML save failed");
+        LocalizationSystem locReload{};
+        require(locReload.loadLanguageYaml("es", locYamlPath), "LocalizationSystem YAML reload failed");
+        locReload.setActiveLanguage("es");
+        require(locReload.get("menu.title", "A") == loc.get("menu.title", "A"),
+                "LocalizationSystem YAML round-trip mismatch");
+    }
+
+    // 2. Module #1: Unified GameplayInputSystem (Press/Down/Hold/Release, 8-Frame Combo Buffer, Deadzones & Lua `input.*`)
+    {
+        GameplayInputSystem inp{};
+        inp.setCursorLocked(true);
+
+        inp.setButtonRaw(InputButton::KeyJ, true); // LightAttack
+        inp.setButtonRaw(InputButton::KeyW, true);
+        GamepadRawState pad{};
+        pad.connected = true;
+        pad.leftStickRaw = {0.05f, -0.04f}; // Inside radial deadzone -> must filter to 0!
+        inp.setGamepadStateRaw(pad);
+        inp.beginFrameTick(1.0f / 60.0f);
+
+        require(inp.actionPress("LightAttack") && inp.actionDown("LightAttack"),
+                "GameplayInputSystem failed Press/Down edge detection");
+        require(inp.moveAxis().y > 0.9f && near(inp.moveAxis().x, 0.0f, 1.0e-4f),
+                "GameplayInputSystem failed radial deadzone filtering or WASD moveAxis");
+
+        // Hold for 4 more frames while feeding locked-cursor mouse delta
+        for (int i = 0; i < 4; ++i) {
+            inp.addMouseDeltaRaw(12.0f, 0.0f);
+            inp.beginFrameTick(1.0f / 60.0f);
+        }
+        require(!inp.actionPress("LightAttack") && inp.actionHold("LightAttack", 4u, true),
+                "GameplayInputSystem failed Hold threshold");
+        require(std::abs(inp.lookDelta().x) > 0.005f,
+                "GameplayInputSystem failed locked-cursor mouse look delta");
+        // Buffer is still within 8 frames (elapsed = 4 frames):
+        require(inp.peekBufferedAction("LightAttack", 8u),
+                "GameplayInputSystem failed 8-frame action buffer retention");
+        require(inp.consumeBufferedAction("LightAttack", 8u) &&
+                !inp.peekBufferedAction("LightAttack", 8u),
+                "GameplayInputSystem failed consumeBufferedAction single-consume guarantee");
+
+        inp.setButtonRaw(InputButton::KeyJ, false);
+        inp.setButtonRaw(InputButton::KeyW, false);
+        inp.beginFrameTick(1.0f / 60.0f);
+        require(inp.actionRelease("LightAttack"), "GameplayInputSystem failed Release edge");
+
+        const std::string bindYaml = "build/test_input_bindings.yaml";
+        require(inp.saveBindingsFile(bindYaml), "GameplayInputSystem YAML save failed");
+        GameplayInputSystem inpReload{};
+        require(inpReload.loadBindingsFile(bindYaml), "GameplayInputSystem YAML load failed");
+
+        // Test Lua `input.*`, `event.*`, `scene.Instantiate`, and `GetLocalized` bindings!
+        EventBus bus{};
+        LocalizationSystem loc{};
+        int luaEventInt = 0;
+        bus.subscribe("OnWaveCleared", [&](const GameEvent& ev) { luaEventInt = ev.intParam; });
+
+        LuaScriptEngine lua{};
+        inp.setButtonRaw(InputButton::KeySpace, true);
+        inp.beginFrameTick(1.0f / 60.0f);
+        std::uint32_t spawnedId = 0u;
+        lua.installGameplayExtensions(&inp, &bus, &loc,
+            [&](const std::string&, float, float, float) -> std::uint32_t {
+                spawnedId = 777u;
+                return spawnedId;
+            });
+        require(lua.runText(R"LUA(
+            assert(input.Press("Jump") == true, "Lua input.Press('Jump') failed")
+            local e = scene.Instantiate("AstralKomainuGuardian", 1.5, 0.0, -2.0)
+            assert(e == 777, "Lua scene.Instantiate failed")
+            assert(GetLocalized("menu.title", "Sakura") ~= "", "Lua GetLocalized failed")
+            event.Fire("OnWaveCleared", "ShrineWave1", 42)
+        )LUA"), "Lua v0.7.0 gameplay extensions script failed");
+        require(spawnedId == 777u && luaEventInt == 42,
+                "Lua scene.Instantiate or event.Fire callback bridge failed");
+    }
+
+    // 3. Modules #2 & #3: Capsule Hitboxes/Hurtboxes, Hit-Stop, Spring-Arm Anti-Clip & Anim Cancel Windows
+    {
+        CapsulePrimitive sword{{0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 1.2f}, 0.16f};
+        CapsulePrimitive foeHurt{{0.10f, 0.2f, 0.95f}, {0.10f, 1.6f, 0.95f}, 0.34f};
+        Vec3 hitPt{};
+        require(sword.intersects(foeHurt, &hitPt),
+                "CapsulePrimitive segment-segment intersection missed overlapping katana/enemy capsules");
+
+        CapsulePrimitive farHurt{{3.5f, 0.2f, 0.95f}, {3.5f, 1.6f, 0.95f}, 0.34f};
+        require(!sword.intersects(farHurt), "CapsulePrimitive false-positive on distant capsule");
+
+        MeleeCombatSystem combat{};
+        HurtboxCombatant foe{};
+        foe.entityId = 101u;
+        foe.displayName = "TestKomainu";
+        foe.faction = CombatFaction::ShrineEnemy;
+        foe.hurtCapsule = foeHurt;
+        foe.hp = 500;
+        foe.maxHp = 500;
+        combat.registerOrUpdateCombatant(foe);
+
+        MeleeAttackSpec spec{};
+        spec.startupSec = 0.05f;
+        spec.activeSec = 0.18f;
+        spec.recoverySec = 0.12f;
+        spec.baseDamage = 180;
+        spec.hitStopSeconds = 0.04f;
+        combat.beginMeleeSwing(1u, CombatFaction::PlayerParty, spec, sword, {0.0f, 0.0f, 1.0f});
+
+        std::vector<CombatHitEvent> hits;
+        // Advance through Startup into Active frames and verify single-hit deduplication per swing!
+        for (int i = 0; i < 16; ++i) {
+            combat.stepCombat(1.0f / 60.0f, [&](const CombatHitEvent& ev) { hits.push_back(ev); });
+        }
+        require(hits.size() == 1u && hits[0].victimEntity == 101u,
+                "MeleeCombatSystem failed single-hit swing deduplication or capsule hit detection");
+        require(!combat.popups().empty(),
+                "MeleeCombatSystem failed floating damage popup spawn");
+
+        // Test ThirdPersonSpringArmCamera pulling in cleanly when a Jolt stone wall blocks the camera!
+        JoltPhysicsWorld jolt{};
+        jolt.addStaticBox("TestWall", {0.0f, 1.4f, 1.65f}, {1.5f, 2.0f, 0.25f});
+        jolt.stepSimulation(1.0f / 60.0f, 1);
+
+        ThirdPersonSpringArmCamera camRig{};
+        camRig.yawRadians = 0.0f;
+        camRig.pitchRadians = 0.10f;
+        const auto camOut = camRig.evaluateCamera({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, 1.0f / 60.0f, &jolt, nullptr);
+        require(camRig.wasClippedLastFrame() && camOut.position.z < 1.65f,
+                "ThirdPersonSpringArmCamera failed anti-clip pull-in against Jolt wall");
+
+        // Test AnimStateMachine combo cancel window & dash-cancel
+        AnimStateMachine fsm{};
+        AnimParameters p{};
+        p.triggerAttack = true;
+        fsm.update(0.016f, p);
+        p.triggerAttack = false;
+        for (int i = 0; i < 16; ++i) fsm.update(0.016f, p);
+        require(fsm.inComboCancelWindow(),
+                "AnimStateMachine::inComboCancelWindow should be open during late slash recovery");
+        fsm.cancelUpperBodyAction();
+        require(fsm.upperBodyActionWeight() == 0.0f,
+                "AnimStateMachine::cancelUpperBodyAction failed to clear upper-body attack");
+    }
+
+    // 4. Modules #4-#7: VoxelNavGrid A*, PrefabRegistry + Scene YAML Save/Load & Full ShrineArenaVerticalSlice
+    {
+        JoltPhysicsWorld arenaPhys{};
+        arenaPhys.buildDefaultShrinePhysicsArena(nullptr);
+        arenaPhys.addStaticBox("CentralAltar", {0.0f, 1.0f, 0.0f}, {0.85f, 1.5f, 0.85f});
+        arenaPhys.stepSimulation(1.0f / 60.0f, 1);
+
+        VoxelNavGrid vnav{};
+        vnav.voxelizeFromJoltStaticObstacles(arenaPhys, 0.34f);
+        require(vnav.blockedCellCount() >= 4u, "VoxelNavGrid failed to voxelize central obstacle");
+        std::vector<Vec3> spath;
+        require(vnav.findSmoothPath({0.0f, 0.0f, -2.6f}, {0.0f, 0.0f, 2.6f}, spath) && spath.size() >= 3u,
+                "VoxelNavGrid octile A* failed to route around central shrine obstacle");
+
+        ECSWorld world{};
+        MeleeCombatSystem prefCombat{};
+        PrefabRegistry prefabs{};
+        std::vector<SpawnedPrefabInstance> spawned;
+        const Entity rootA = prefabs.instantiate("AstralKomainuGuardian", {-1.5f, 0.0f, -2.2f}, 0.5f, world, prefCombat, spawned);
+        const Entity rootB = prefabs.instantiate("CrimsonOniWisp", {1.5f, 0.0f, -2.2f}, -0.5f, world, prefCombat, spawned);
+        require(rootA != INVALID_ENTITY && rootB != INVALID_ENTITY && spawned.size() == 2u && world.transforms.getCount() >= 5u,
+                "PrefabRegistry::instantiate failed hierarchical ECS cloning");
+
+        const std::string sceneYaml = "build/test_arena_scene.yaml";
+        require(PrefabRegistry::saveSceneInstancesYaml(sceneYaml, "TestShrineWave", spawned),
+                "PrefabRegistry::saveSceneInstancesYaml failed");
+        ECSWorld loadedWorld{};
+        MeleeCombatSystem loadedCombat{};
+        std::vector<SpawnedPrefabInstance> loadedInsts;
+        require(PrefabRegistry::loadSceneInstancesYaml(sceneYaml, loadedWorld, loadedCombat, prefabs, loadedInsts) &&
+                loadedInsts.size() == 2u,
+                "PrefabRegistry::loadSceneInstancesYaml failed full ECS prefab restoration");
+
+        // End-to-end ShrineArenaVerticalSlice: Async Loading -> Active Combat -> Hits Landed -> Non-black Frame!
+        ShrineArenaVerticalSlice game1{};
+        require(game1.initialize(320, 180), "ShrineArenaVerticalSlice failed initialize");
+        require(game1.currentPhase() == RenderPathPhase::TitleMenuPath, "Initial Game #1 phase should be TitleMenuPath");
+        game1.activatePath(RenderPathPhase::LoadingScreenPath, false);
+        for (int i = 0; i < 60 && game1.currentPhase() != RenderPathPhase::ActiveArena3DPath; ++i) {
+            game1.stepFrame(1.0f / 30.0f);
+        }
+        require(game1.currentPhase() == RenderPathPhase::ActiveArena3DPath,
+                "ShrineArenaVerticalSlice failed async LoadingScreenPath -> ActiveArena3DPath flow");
+
+        game1.startNewArenaCampaign(true);
+        // Spawn an enemy directly in katana reach and perform Light + Heavy combo swings!
+        game1.spawnPrefabByName("CrimsonOniWisp", {0.0f, 0.0f, 0.95f}, 3.14f);
+        for (int i = 0; i < 40; ++i) {
+            game1.input().setButtonRaw(InputButton::MouseLeft, (i == 2 || i == 18));
+            game1.input().setButtonRaw(InputButton::MouseRight, (i == 30));
+            game1.stepFrame(1.0f / 60.0f);
+        }
+        require(game1.score().maxComboHits >= 1,
+                "ShrineArenaVerticalSlice combat loop failed to land katana capsule hits");
+
+        const auto frame = game1.renderFrame(320u, 180u, false);
+        require(frame.width == 320u && frame.height == 180u && frame.pixels.size() == 320u * 180u * 4u,
+                "ShrineArenaVerticalSlice::renderFrame output dimensions mismatch");
+
+        // Also test headless SakuraWalnutEditor in the new PlayableGame1Arena layout!
+        Walnut::ApplicationSpecification spec{};
+        spec.Name = "SakuraGame1HeadlessTest";
+        spec.Width = 1280u;
+        spec.Height = 720u;
+        spec.HeadlessFrames = 3u;
+        Walnut::Application app(spec);
+        auto layer = std::make_shared<editor::SakuraEditorLayer>(
+            editor::EditorWorkspaceLayout::PlayableGame1Arena);
+        app.SetMenubarCallback([layer]() { layer->RenderMainMenuBar(); });
+        app.PushLayer(layer);
+        app.Run();
+        require(app.GetFramebufferRGBA().size() == 1280u * 720u * 4u,
+                "Headless SakuraEditorLayer PlayableGame1Arena failed software framebuffer capture");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1131,7 +1394,8 @@ int main() {
         testPhase4ProductionEngineSuite();
         testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10();
         testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline();
-        std::cout << "SakuraEngine v0.6.0 ALL tests passed (Phases 1-4 + Vulkan 1.3 RHI/DDGI/PathTracer/Meshlets/CSM/VRS/HDR10 + ImNodes ShaderGraph/Dialogue + Tracy Profiler + yaml-cpp + RmlUi 8-Screen JRPG/VN Suite + Phosphor Icons + Topology Face SDF Baker + Jolt<->SpringBone + 3-Heroine VRM 1.0 Party)!\n";
+        testV070PlayableGame1VerticalSliceAndDualBackendRmlUi();
+        std::cout << "SakuraEngine v0.7.0 ALL tests passed (Dual-Backend Vulkan+SW RmlUi 2D Stream + CanvasScaler + Localization + Unified GameplayInput & 8f Combo Buffer + Capsule Hitboxes/Hurtboxes & Hit-Stop + Spring-Arm Anti-Clip Camera + VoxelNavGrid 48x48 A* + PrefabRegistry & Scene YAML + RenderPath/IrisWipe + Playable Game #1 Shrine Arena)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

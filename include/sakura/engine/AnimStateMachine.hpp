@@ -85,6 +85,20 @@ public:
     float crossFadeAlpha() const noexcept { return fadeAlpha_; }
     float upperBodyActionWeight() const noexcept { return upperLayerWeight_; }
     AnimStateId upperBodyActionState() const noexcept { return upperState_; }
+    float upperBodyNormalizedTime() const noexcept { return upperNormTime_; }
+    bool inComboCancelWindow() const noexcept {
+        return upperLayerWeight_ <= 0.25f || (upperNormTime_ >= 0.28f && upperNormTime_ <= 0.92f);
+    }
+    void forceHeavyFinisher() noexcept {
+        comboIndex_ = 2;
+        upperState_ = AnimStateId::HeavyFinisher;
+        upperNormTime_ = 0.0f;
+        upperLayerWeight_ = 1.0f;
+    }
+    void cancelUpperBodyAction() noexcept {
+        upperLayerWeight_ = 0.0f;
+        upperNormTime_ = 0.0f;
+    }
 
     // Applies the evaluated blended pose + parallel JobSystem compute skinning onto a VrmCharacterAsset!
     void applyPoseAndComputeSkinVrm(anime::VrmCharacterAsset& vrm,

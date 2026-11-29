@@ -1,0 +1,30 @@
+sakura_input_bindings: 0.7.0
+mouse_sensitivity: 0.00319999992
+stick_deadzone: 0.159999996
+actions:
+  - action: MoveForward
+    buttons: [KeyW, KeyUp, PadDPadUp]
+  - action: MoveBackward
+    buttons: [KeyS, KeyDown, PadDPadDown]
+  - action: MoveLeft
+    buttons: [KeyA, KeyLeft, PadDPadLeft]
+  - action: MoveRight
+    buttons: [KeyD, KeyRight, PadDPadRight]
+  - action: Jump
+    buttons: [KeySpace, PadSouth_A]
+  - action: LightAttack
+    buttons: [KeyJ, MouseLeft, PadWest_X]
+  - action: HeavySlash
+    buttons: [KeyK, MouseRight, PadNorth_Y]
+  - action: Dash
+    buttons: [KeyLeftShift, KeyL, PadEast_B, PadRB]
+  - action: LockOn
+    buttons: [KeyQ, MouseMiddle, PadR3]
+  - action: Interact
+    buttons: [KeyE, KeyF]
+  - action: Confirm
+    buttons: [KeyEnter, KeySpace, PadSouth_A]
+  - action: Cancel
+    buttons: [KeyEscape, PadEast_B]
+  - action: Pause
+    buttons: [KeyEscape, KeyTab, PadStart]

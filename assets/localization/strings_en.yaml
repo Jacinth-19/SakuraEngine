@@ -1,0 +1,24 @@
+language: en
+strings:
+  arena.victory: STAGE CLEAR! S++ DRAGON-VEIN SOVEREIGN!
+  arena.wave_start: ASTRAL WAVE INCOMING // PURIFY THE SHRINE!
+  ui.btn_chapters: "CHAPTERS & BOSS INTEL"
+  ui.btn_credits: "STUDIO & ARCHITECTURE CREDITS"
+  ui.btn_dialogue: VISUAL-NOVEL BRANCHING DIALOGUE
+  ui.btn_exit: EXIT TO DESKTOP
+  ui.btn_inventory: "CHARACTER, RELICS & EXPRESSIONS"
+  ui.btn_settings: "GRAPHICS & AUDIO SETTINGS"
+  ui.btn_start: ENTER SHRINE ARENA (PLAYABLE WAVE 1)
+  ui.game_title: SAKURA SHRINE CHRONICLES
+  ui.hdr_chapters: "CHAPTER SELECT & TACTICAL MISSION BRIEFS"
+  ui.hdr_inventory: "CHARACTER, RELIC LOADOUT & VRM EXPRESSIONS"
+  ui.hdr_settings: "PAUSE & GRAPHICS / AUDIO SETTINGS"
+  ui.nav_brand: SAKURA CHRONICLES // v0.7.0 [EN]
+  ui.nav_chapters: Chapters
+  ui.nav_character: Character
+  ui.nav_credits: Credits
+  ui.nav_dialogue: Dialogue
+  ui.nav_exit: Exit
+  ui.nav_hud: Arena HUD
+  ui.nav_settings: Settings
+  ui.nav_title: Title

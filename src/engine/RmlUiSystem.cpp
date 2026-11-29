@@ -373,6 +373,7 @@ public:
     std::unordered_map<Rml::TextureHandle, StoredTex> textures;
 
     renderer::ImageRGBA8* activeTarget{nullptr};
+    RmlGpuDrawStream* activeGpuStream{nullptr};
     bool scissorEnabled{false};
     Rml::Rectanglei scissorRect{};
     bool hasTransform{false};
@@ -435,7 +436,6 @@ public:
     }
 
     void RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f translation, Rml::TextureHandle texture) override {
-        if (activeTarget == nullptr || activeTarget->width == 0u || activeTarget->height == 0u) return;
         auto git = geometries.find(geometry);
         if (git == geometries.end()) return;
         const CompiledGeo& geo = git->second;
@@ -444,6 +444,74 @@ public:
             auto tit = textures.find(texture);
             if (tit != textures.end()) tex = &tit->second;
         }
+
+        // Hardware GPU 2D vertex/index/scissor stream recording (VulkanRenderer rmlui_2d.{vert,frag} parity)
+        if (activeGpuStream != nullptr && !geo.indices.empty()) {
+            const int sW = static_cast<int>(activeGpuStream->viewportWidth);
+            const int sH = static_cast<int>(activeGpuStream->viewportHeight);
+            int sx0 = 0, sy0 = 0, sx1 = sW, sy1 = sH;
+            if (scissorEnabled && scissorRect.Valid()) {
+                sx0 = std::clamp(scissorRect.Left(), 0, sW);
+                sy0 = std::clamp(scissorRect.Top(), 0, sH);
+                sx1 = std::clamp(scissorRect.Right(), 0, sW);
+                sy1 = std::clamp(scissorRect.Bottom(), 0, sH);
+            }
+            if (sx1 > sx0 && sy1 > sy0) {
+                const auto vtxBase = static_cast<std::uint32_t>(activeGpuStream->vertices.size());
+                const auto idxBase = static_cast<std::uint32_t>(activeGpuStream->indices.size());
+                activeGpuStream->vertices.reserve(activeGpuStream->vertices.size() + geo.verts.size());
+                for (const Rml::Vertex& rv : geo.verts) {
+                    const Rml::Vector2f p = transformScreenPos(rv.position + translation);
+                    RmlGpuVertex gv{};
+                    gv.posPx[0] = p.x;
+                    gv.posPx[1] = p.y;
+                    gv.uv[0] = rv.tex_coord.x;
+                    gv.uv[1] = rv.tex_coord.y;
+                    gv.colorPremul[0] = rv.colour.red;
+                    gv.colorPremul[1] = rv.colour.green;
+                    gv.colorPremul[2] = rv.colour.blue;
+                    gv.colorPremul[3] = rv.colour.alpha;
+                    activeGpuStream->vertices.push_back(gv);
+                }
+                activeGpuStream->indices.reserve(activeGpuStream->indices.size() + geo.indices.size());
+                for (int idx : geo.indices) {
+                    activeGpuStream->indices.push_back(vtxBase + static_cast<std::uint32_t>(idx));
+                }
+                RmlGpuDrawCommand cmd{};
+                cmd.indexOffset = idxBase;
+                cmd.indexCount = static_cast<std::uint32_t>(geo.indices.size());
+                cmd.textureHandle = static_cast<std::uint64_t>(texture);
+                cmd.scissorX = sx0;
+                cmd.scissorY = sy0;
+                cmd.scissorW = static_cast<std::uint32_t>(sx1 - sx0);
+                cmd.scissorH = static_cast<std::uint32_t>(sy1 - sy0);
+                activeGpuStream->commands.push_back(cmd);
+
+                if (tex != nullptr && texture != 0) {
+                    bool alreadyListed = false;
+                    for (const auto& bt : activeGpuStream->boundTextures) {
+                        if (bt.textureHandle == static_cast<std::uint64_t>(texture)) {
+                            alreadyListed = true;
+                            break;
+                        }
+                    }
+                    if (!alreadyListed) {
+                        RmlGpuTextureDesc td{};
+                        td.textureHandle = static_cast<std::uint64_t>(texture);
+                        td.width = static_cast<std::uint32_t>(tex->w);
+                        td.height = static_cast<std::uint32_t>(tex->h);
+                        td.rgbaPremulPixels = tex->rgbaPremul.data();
+                        activeGpuStream->boundTextures.push_back(td);
+                    }
+                }
+                if (activeTarget == nullptr) {
+                    ++frameDrawCalls;
+                    frameTriangles += static_cast<std::uint32_t>(geo.indices.size() / 3u);
+                }
+            }
+        }
+
+        if (activeTarget == nullptr || activeTarget->width == 0u || activeTarget->height == 0u) return;
 
         const int fbW = static_cast<int>(activeTarget->width);
         const int fbH = static_cast<int>(activeTarget->height);
@@ -764,6 +832,17 @@ void RmlUiSystem::renderOverlayOnto(renderer::ImageRGBA8& targetImage) {
     impl_->lastStats.documentLoaded = (impl_->document != nullptr);
 }
 
+void RmlUiSystem::setDensityIndependentPixelRatio(float dpRatio) {
+    if (impl_->context != nullptr) {
+        impl_->context->SetDensityIndependentPixelRatio(std::clamp(dpRatio, 0.5f, 4.0f));
+        impl_->context->Update();
+    }
+}
+
+void RmlUiSystem::captureGpuDrawStream(RmlGpuDrawStream& outStream, std::uint32_t fbWidth, std::uint32_t fbHeight) {
+    captureExternalContextGpuStream(impl_->context, outStream, fbWidth, fbHeight, impl_->lastStats);
+}
+
 RmlUiRenderStats RmlUiSystem::stats() const noexcept {
     return impl_->lastStats;
 }
@@ -797,6 +876,36 @@ void RmlUiSystem::renderExternalContextOnto(void* rmlContextPtr, renderer::Image
     ctx->Render();
 
     rt.renderInterface.activeTarget = nullptr;
+    outStats.drawCalls = rt.renderInterface.frameDrawCalls;
+    outStats.trianglesSubmitted = rt.renderInterface.frameTriangles;
+    outStats.fontGlyphAtlases = static_cast<std::uint32_t>(rt.fontEngine.sizedFaces.size());
+    outStats.documentLoaded = (ctx->GetNumDocuments() > 0);
+}
+
+void RmlUiSystem::captureExternalContextGpuStream(void* rmlContextPtr, RmlGpuDrawStream& outStream,
+                                                  std::uint32_t fbWidth, std::uint32_t fbHeight,
+                                                  RmlUiRenderStats& outStats) {
+    outStream.clear();
+    outStream.viewportWidth = std::max(1u, fbWidth);
+    outStream.viewportHeight = std::max(1u, fbHeight);
+    auto* ctx = static_cast<Rml::Context*>(rmlContextPtr);
+    if (ctx == nullptr) return;
+    outStream.dpRatio = ctx->GetDensityIndependentPixelRatio();
+    if (static_cast<int>(fbWidth) != ctx->GetDimensions().x ||
+        static_cast<int>(fbHeight) != ctx->GetDimensions().y) {
+        ctx->SetDimensions(Rml::Vector2i(static_cast<int>(fbWidth), static_cast<int>(fbHeight)));
+        ctx->Update();
+    }
+
+    auto& rt = GlobalRmlRuntime::instance();
+    rt.renderInterface.activeTarget = nullptr;
+    rt.renderInterface.activeGpuStream = &outStream;
+    rt.renderInterface.frameDrawCalls = 0u;
+    rt.renderInterface.frameTriangles = 0u;
+
+    ctx->Render();
+
+    rt.renderInterface.activeGpuStream = nullptr;
     outStats.drawCalls = rt.renderInterface.frameDrawCalls;
     outStats.trianglesSubmitted = rt.renderInterface.frameTriangles;
     outStats.fontGlyphAtlases = static_cast<std::uint32_t>(rt.fontEngine.sizedFaces.size());

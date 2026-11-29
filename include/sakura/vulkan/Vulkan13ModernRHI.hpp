@@ -205,4 +205,26 @@ private:
     std::vector<AsyncComputePassStats> stats_;
 };
 
+// ============================================================================
+// 4. Hardware Vulkan 2D RmlUi Subpass Pipeline Plan (shaders/rmlui_2d.{vert,frag})
+// ============================================================================
+struct RmlUiVulkanPushConstants {
+    float invViewportSize[2]{1.0f / 1920.0f, 1.0f / 1080.0f};
+    float translatePx[2]{0.0f, 0.0f};
+    std::uint32_t hasTexture{1u};
+    float dpScale{1.0f};
+};
+
+struct RmlUiVulkan2DPassPlan {
+    VkVertexInputBindingDescription bindingDesc{};
+    std::array<VkVertexInputAttributeDescription, 3> attributeDescs{};
+    VkPipelineColorBlendAttachmentState premultipliedBlend{};
+    VkPushConstantRange pushConstantRange{};
+
+    void configure(std::uint32_t vertexStrideBytes = 20u) noexcept;
+    static VkRect2D clampScissorToFramebuffer(
+        std::int32_t sx, std::int32_t sy, std::uint32_t sw, std::uint32_t sh,
+        std::uint32_t fbWidth, std::uint32_t fbHeight) noexcept;
+};
+
 } // namespace sakura::vk13

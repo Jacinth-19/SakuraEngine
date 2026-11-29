@@ -33,6 +33,49 @@ struct RmlUiRenderStats {
     bool documentLoaded{false};
 };
 
+// Hardware GPU 2D vertex/index/scissor stream exported directly from Rml::RenderInterface
+// so the exact same RmlUi layout & CSS transforms feed VulkanRenderer (rmlui_2d.{vert,frag})
+// and SoftwareRenderer identically!
+struct RmlGpuVertex {
+    float posPx[2]{0.0f, 0.0f};       // post-CSS-transform screen-space position in pixels
+    float uv[2]{0.0f, 0.0f};          // [0..1] glyph atlas or sprite UV
+    std::uint8_t colorPremul[4]{255, 255, 255, 255}; // RGBA8 premultiplied vertex color
+};
+
+struct RmlGpuDrawCommand {
+    std::uint32_t indexOffset{0};
+    std::uint32_t indexCount{0};
+    std::uint64_t textureHandle{0};   // 0 = solid untextured CSS quad
+    std::int32_t scissorX{0};
+    std::int32_t scissorY{0};
+    std::uint32_t scissorW{0};
+    std::uint32_t scissorH{0};
+};
+
+struct RmlGpuTextureDesc {
+    std::uint64_t textureHandle{0};
+    std::uint32_t width{0};
+    std::uint32_t height{0};
+    const std::uint8_t* rgbaPremulPixels{nullptr};
+};
+
+struct RmlGpuDrawStream {
+    std::uint32_t viewportWidth{1920};
+    std::uint32_t viewportHeight{1080};
+    float dpRatio{1.0f};
+    std::vector<RmlGpuVertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<RmlGpuDrawCommand> commands;
+    std::vector<RmlGpuTextureDesc> boundTextures;
+
+    void clear() noexcept {
+        vertices.clear();
+        indices.clear();
+        commands.clear();
+        boundTextures.clear();
+    }
+};
+
 class RmlUiSystem {
 public:
     RmlUiSystem();
@@ -55,6 +98,10 @@ public:
     // Composites the live RmlUi Context onto an RGBA8 framebuffer (premultiplied alpha over scene)
     void renderOverlayOnto(renderer::ImageRGBA8& targetImage);
 
+    // Captures indexed 2D draw batches + scissor rectangles + RGBA8 glyph atlases for VulkanRenderer
+    void captureGpuDrawStream(RmlGpuDrawStream& outStream, std::uint32_t fbWidth, std::uint32_t fbHeight);
+    void setDensityIndependentPixelRatio(float dpRatio);
+
     RmlUiRenderStats stats() const noexcept;
 
     // Shared runtime hooks used by RmlGameUiSuite so multiple Rml::Context instances share
@@ -63,6 +110,9 @@ public:
     static std::uint32_t nextContextId() noexcept;
     static void renderExternalContextOnto(void* rmlContextPtr, renderer::ImageRGBA8& targetImage,
                                           RmlUiRenderStats& outStats);
+    static void captureExternalContextGpuStream(void* rmlContextPtr, RmlGpuDrawStream& outStream,
+                                                std::uint32_t fbWidth, std::uint32_t fbHeight,
+                                                RmlUiRenderStats& outStats);
 
 private:
     struct Impl;
