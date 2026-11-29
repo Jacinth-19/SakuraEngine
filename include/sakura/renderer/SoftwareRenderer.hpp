@@ -53,7 +53,11 @@ class SoftwareRenderer {
 public:
     ImageRGBA8 renderFrame(const anime::WickedAnimeRig& rig, const RenderFrameSettings& settings) const;
     static ImageRGBA8 composeQuadBreakdown(const ImageRGBA8& topLeft, const ImageRGBA8& topRight,
-                                           const ImageRGBA8& bottomLeft, const ImageRGBA8& bottomRight);
+                                           const ImageRGBA8& bottomLeft, const ImageRGBA8& bottomRight,
+                                           const char* labelTL = "1: FINAL LIT + AGX + RIBBON TRAIL",
+                                           const char* labelTR = "2: WICKED CARTOON SSS + CAPSULE SHADOW",
+                                           const char* labelBL = "3: G-BUFFER NORMALS + SOBEL OUTLINE",
+                                           const char* labelBR = "4: SPRINGBONES + COLLIDERS + LOOKAT + IK");
     static bool savePng(const std::string& path, const ImageRGBA8& image);
 };
 

@@ -21,10 +21,11 @@ if(UNIX AND NOT APPLE)
     target_compile_definitions(sakura_lua PRIVATE LUA_USE_POSIX)
 endif()
 
-# Core Engine + Wicked Anime + Animation + VFX + ShaderGraph + Audio + Lua + Networking + Packager
+# Core Engine + Wicked Anime + VRM Character Loader + Animation + VFX + ShaderGraph + Audio + Lua + Networking + Packager
 add_library(sakura_core
     src/core/Math.cpp
     src/core/Scene.cpp
+    src/anime/VrmCharacterAsset.cpp
     src/anime/WickedAnimeSystems.cpp
     src/anime/WickedAnimeRig.cpp
     src/engine/ECSAnimation.cpp
@@ -36,7 +37,10 @@ add_library(sakura_core
     src/engine/AssetPackaging.cpp
     src/renderer/SoftwareRenderer.cpp
 )
-target_include_directories(sakura_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(sakura_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
+)
 target_link_libraries(sakura_core PUBLIC Threads::Threads sakura_lua)
 if(UNIX)
     target_link_libraries(sakura_core PUBLIC m dl)

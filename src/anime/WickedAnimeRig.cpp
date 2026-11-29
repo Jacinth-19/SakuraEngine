@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <numbers>
 
 namespace sakura::anime {
@@ -27,8 +28,6 @@ void recomputeSmoothNormals(MeshData& mesh, float faceProxyBlend = 0.0f) {
         if (length(n) < 1.0e-5f) n = {0.0f, 1.0f, 0.0f};
         if (faceProxyBlend > 0.0f) {
             const Vec3 p{mesh.vertices[v].position[0], mesh.vertices[v].position[1], mesh.vertices[v].position[2]};
-            // Guilty Gear / VRM anime face proxy normal: spherize front-facing facial normals
-            // around a slightly offset forward center so cel terminators sweep cleanly across cheeks.
             if (p.z > 0.05f) {
                 const Vec3 proxy = normalize(p - Vec3{0.0f, 0.08f, -0.22f});
                 const float mask = smoothstep(0.05f, 0.55f, p.z) * faceProxyBlend;
@@ -39,6 +38,7 @@ void recomputeSmoothNormals(MeshData& mesh, float faceProxyBlend = 0.0f) {
         mesh.vertices[v].normal[1] = n.y;
         mesh.vertices[v].normal[2] = n.z;
     }
+    bakeSmoothOutlineNormalsAndMasks(mesh.vertices, mesh.indices, mesh.smoothNormals, mesh.outlineMasks, nullptr);
 }
 
 MaterialDefinition makeAnimeMaterial(std::string name, Vec4 base, Vec4 shade, Vec4 rim,
@@ -56,12 +56,12 @@ MaterialDefinition makeAnimeMaterial(std::string name, Vec4 base, Vec4 shade, Ve
     result.uniform.params1 = {0.0f, roughness, 0.0f, 0.0f};
     unsigned int zFlags = doubleSided ? 1u : 0u;
     if (shaderType == WickedShaderType::ClothSheen) {
-        zFlags |= 2u; // Charlie cloth sheen bit
+        zFlags |= 2u;
     }
-    unsigned int xFlag = 1u; // MToon
+    unsigned int xFlag = 1u;
     if (shaderType == WickedShaderType::WickedCartoon || shaderType == WickedShaderType::ClothSheen ||
         shaderType == WickedShaderType::AnisotropicHair) {
-        xFlag = 2u; // Wicked 2-stage SSS Cartoon + MToon hybrid
+        xFlag = 2u;
     } else if (shaderType == WickedShaderType::PBR) {
         xFlag = 0u;
     }
@@ -70,59 +70,47 @@ MaterialDefinition makeAnimeMaterial(std::string name, Vec4 base, Vec4 shade, Ve
     return result;
 }
 
+const VrmCharacterAsset& getCachedPrototypeVrm() {
+    static std::once_flag s_once;
+    static VrmCharacterAsset s_proto;
+    std::call_once(s_once, []() {
+        s_proto.loadFromFile(VrmCharacterAsset::resolveDefaultVrmPath());
+    });
+    return s_proto;
+}
+
 } // namespace
 
 MeshData makeSculptedAnimeHeadMesh(std::uint32_t rings, std::uint32_t sectors) {
     rings = std::max(rings, 8u);
     sectors = std::max(sectors, 12u);
-
     MeshData mesh;
     mesh.name = "Sculpted Anime Head";
     constexpr float pi = std::numbers::pi_v<float>;
-
     for (std::uint32_t ring = 0; ring <= rings; ++ring) {
         const float v = static_cast<float>(ring) / static_cast<float>(rings);
         const float theta = v * pi;
         const float sinT = std::sin(theta);
         const float cosT = std::cos(theta);
-
         for (std::uint32_t sector = 0; sector <= sectors; ++sector) {
             const float u = static_cast<float>(sector) / static_cast<float>(sectors);
             const float phi = u * (2.0f * pi);
             float x = sinT * std::cos(phi);
             float y = cosT;
             float z = sinT * std::sin(phi);
-
-            // Sculpt classic anime V-jawline & soft cheek contour on lower hemisphere (y < 0.15)
             const float lower = saturate((0.18f - y) / 1.18f);
             const float front = saturate(z);
-            const float jawNarrowX = 1.0f - 0.34f * lower * lower;
-            const float jawTaperZ = 1.0f - 0.16f * lower * lower;
-            x *= jawNarrowX;
-            z *= jawTaperZ;
-
-            // Gentle forward chin point and cheek fullness
-            const float cheek = std::exp(-std::pow((y + 0.18f) * 3.8f, 2.0f)) * front;
-            x *= (1.0f + 0.06f * cheek);
+            x *= (1.0f - 0.34f * lower * lower);
+            z *= (1.0f - 0.16f * lower * lower);
             z += 0.065f * front * (1.0f - 0.45f * lower);
-
-            // Delicate anime nose tip around y = -0.14, x = 0, z > 0.85
-            const float noseMask = std::exp(-std::pow(x * 7.5f, 2.0f) - std::pow((y + 0.14f) * 6.5f, 2.0f)) *
-                                   smoothstep(0.65f, 0.98f, z);
-            z += 0.075f * noseMask;
-
             Vertex vert{};
-            vert.position[0] = x;
-            vert.position[1] = y;
-            vert.position[2] = z;
-            vert.uv[0] = u;
-            vert.uv[1] = v;
+            vert.position[0] = x; vert.position[1] = y; vert.position[2] = z;
+            vert.uv[0] = u; vert.uv[1] = v;
             vert.color[0] = vert.color[1] = vert.color[2] = vert.color[3] = 1.0f;
             vert.weights[0] = 1.0f;
             mesh.vertices.push_back(vert);
         }
     }
-
     const std::uint32_t stride = sectors + 1;
     for (std::uint32_t ring = 0; ring < rings; ++ring) {
         for (std::uint32_t sector = 0; sector < sectors; ++sector) {
@@ -140,41 +128,29 @@ MeshData makeSculptedAnimeHeadMesh(std::uint32_t rings, std::uint32_t sectors) {
 MeshData makeTaperedHairStrandMesh(std::uint32_t lengthSegments, std::uint32_t radialSegments, float curveBend) {
     lengthSegments = std::max(lengthSegments, 6u);
     radialSegments = std::max(radialSegments, 6u);
-
     MeshData mesh;
     mesh.name = "Anime Hair Lock";
     constexpr float pi = std::numbers::pi_v<float>;
-
-    // Parameterized along local Y from 0.0 (root) down to -1.0 (pointed tip) so it aligns with SpringBone axes!
     for (std::uint32_t ring = 0; ring <= lengthSegments; ++ring) {
         const float v = static_cast<float>(ring) / static_cast<float>(lengthSegments);
-        // Fullness bulge near upper-middle, tapering to a sharp anime strand tip at v = 1
-        const float profile = std::sin(std::min(v * 0.92f + 0.08f, 1.0f) * pi) * (1.0f - v * 0.68f) +
-                              (1.0f - v) * 0.24f;
+        const float profile = std::sin(std::min(v * 0.92f + 0.08f, 1.0f) * pi) * (1.0f - v * 0.68f) + (1.0f - v) * 0.24f;
         const float radius = std::max(0.015f, profile);
         const float y = -v;
         const float sweepZ = curveBend * (v * v * 0.85f - std::sin(v * pi) * 0.22f);
-
         for (std::uint32_t sector = 0; sector <= radialSegments; ++sector) {
             const float u = static_cast<float>(sector) / static_cast<float>(radialSegments);
             const float phi = u * (2.0f * pi);
-            // Flattened anime ribbon-lock cross section with subtle center ridge
             const float ridge = 1.0f + 0.14f * std::cos(phi * 3.0f);
-            const float x = std::cos(phi) * radius * ridge;
-            const float z = std::sin(phi) * radius * 0.62f * ridge + sweepZ;
-
             Vertex vert{};
-            vert.position[0] = x;
+            vert.position[0] = std::cos(phi) * radius * ridge;
             vert.position[1] = y;
-            vert.position[2] = z;
-            vert.uv[0] = u;
-            vert.uv[1] = v;
+            vert.position[2] = std::sin(phi) * radius * 0.62f * ridge + sweepZ;
+            vert.uv[0] = u; vert.uv[1] = v;
             vert.color[0] = vert.color[1] = vert.color[2] = vert.color[3] = 1.0f;
             vert.weights[0] = 1.0f;
             mesh.vertices.push_back(vert);
         }
     }
-
     const std::uint32_t stride = radialSegments + 1;
     for (std::uint32_t ring = 0; ring < lengthSegments; ++ring) {
         for (std::uint32_t sector = 0; sector < radialSegments; ++sector) {
@@ -192,43 +168,29 @@ MeshData makeTaperedHairStrandMesh(std::uint32_t lengthSegments, std::uint32_t r
 MeshData makePleatedSkirtMesh(std::uint32_t rings, std::uint32_t sectors, std::uint32_t pleats) {
     rings = std::max(rings, 6u);
     sectors = std::max(sectors, 24u);
-
     MeshData mesh;
     mesh.name = "Anime Pleated Skirt";
     constexpr float pi = std::numbers::pi_v<float>;
-
     for (std::uint32_t ring = 0; ring <= rings; ++ring) {
         const float v = static_cast<float>(ring) / static_cast<float>(rings);
-        // Top waist at y = +0.5, flared hem at y = -0.5
         const float y = 0.5f - v;
         const float baseRadius = lerp(0.54f, 1.04f, std::pow(v, 0.86f));
         const float pleatDepth = 0.055f * smoothstep(0.08f, 0.95f, v);
-
         for (std::uint32_t sector = 0; sector <= sectors; ++sector) {
             const float u = static_cast<float>(sector) / static_cast<float>(sectors);
             const float phi = u * (2.0f * pi);
-            // Crisp box-pleat harmonic (fundamental + 3rd harmonic)
             const float pAngle = phi * static_cast<float>(pleats);
-            const float pleatWave = 0.82f * std::cos(pAngle) + 0.18f * std::cos(pAngle * 3.0f);
-            const float r = baseRadius + pleatDepth * pleatWave;
-
+            const float r = baseRadius + pleatDepth * (0.82f * std::cos(pAngle) + 0.18f * std::cos(pAngle * 3.0f));
             Vertex vert{};
             vert.position[0] = r * std::cos(phi);
             vert.position[1] = y;
             vert.position[2] = r * std::sin(phi);
-            vert.uv[0] = u;
-            vert.uv[1] = v;
-            // Subtle white hem stripe near the bottom edge via vertex color brightness
-            const float hemBand = (v > 0.86f && v < 0.93f) ? 1.28f : 1.0f;
-            vert.color[0] = hemBand;
-            vert.color[1] = hemBand;
-            vert.color[2] = hemBand;
-            vert.color[3] = 1.0f;
+            vert.uv[0] = u; vert.uv[1] = v;
+            vert.color[0] = vert.color[1] = vert.color[2] = vert.color[3] = 1.0f;
             vert.weights[0] = 1.0f;
             mesh.vertices.push_back(vert);
         }
     }
-
     const std::uint32_t stride = sectors + 1;
     for (std::uint32_t ring = 0; ring < rings; ++ring) {
         for (std::uint32_t sector = 0; sector < sectors; ++sector) {
@@ -247,34 +209,27 @@ MeshData makeTaperedLimbMesh(std::uint32_t rings, std::uint32_t sectors,
                              float topRadius, float bottomRadius) {
     rings = std::max(rings, 6u);
     sectors = std::max(sectors, 12u);
-
     MeshData mesh;
     mesh.name = "Sculpted Tapered Limb";
     constexpr float pi = std::numbers::pi_v<float>;
-
     for (std::uint32_t ring = 0; ring <= rings; ++ring) {
         const float v = static_cast<float>(ring) / static_cast<float>(rings);
         const float y = 1.0f - 2.0f * v;
-        // Rounded endcaps + smooth anatomical taper
         const float cap = std::sqrt(std::max(0.0f, 1.0f - std::pow(clamp(y, -1.0f, 1.0f), 8.0f)));
         const float r = lerp(topRadius, bottomRadius, v) * cap;
-
         for (std::uint32_t sector = 0; sector <= sectors; ++sector) {
             const float u = static_cast<float>(sector) / static_cast<float>(sectors);
             const float phi = u * (2.0f * pi);
-
             Vertex vert{};
             vert.position[0] = r * std::cos(phi);
             vert.position[1] = y;
             vert.position[2] = r * std::sin(phi);
-            vert.uv[0] = u;
-            vert.uv[1] = v;
+            vert.uv[0] = u; vert.uv[1] = v;
             vert.color[0] = vert.color[1] = vert.color[2] = vert.color[3] = 1.0f;
             vert.weights[0] = 1.0f;
             mesh.vertices.push_back(vert);
         }
     }
-
     const std::uint32_t stride = sectors + 1;
     for (std::uint32_t ring = 0; ring < rings; ++ring) {
         for (std::uint32_t sector = 0; sector < sectors; ++sector) {
@@ -289,289 +244,270 @@ MeshData makeTaperedLimbMesh(std::uint32_t rings, std::uint32_t sectors,
     return mesh;
 }
 
+// Feature #5 Showcase Mesh: Hard-edged 4-bevel diamond cross-section Japanese Katana blade!
+// Split vertices have crisp hard bevel normals for specular flashes, while `smoothNormals` welds seams
+// so inverted-hull outlines never crack open along the sharp blade edge or kissaki point!
+MeshData makeHardEdgedKatanaBladeMesh(float bladeLen, float bladeWidth, float bladeThick) {
+    MeshData mesh;
+    mesh.name = "HardEdged_SakuraKatanaBlade";
+    constexpr int kSegs = 14;
+
+    auto emitQuadHard = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, float v0, float v1) {
+        const Vec3 fn = normalize(cross(b - a, c - a));
+        const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
+        const Vec3 pts[4]{a, b, c, d};
+        const Vec2 uvs[4]{{0.0f, v0}, {1.0f, v0}, {1.0f, v1}, {0.0f, v1}};
+        for (int k = 0; k < 4; ++k) {
+            Vertex vt{};
+            vt.position[0] = pts[k].x; vt.position[1] = pts[k].y; vt.position[2] = pts[k].z;
+            vt.normal[0] = fn.x; vt.normal[1] = fn.y; vt.normal[2] = fn.z;
+            vt.uv[0] = uvs[k].x; vt.uv[1] = uvs[k].y;
+            vt.color[0] = 1.0f; vt.color[1] = 0.0006f; vt.color[2] = 0.0f; vt.color[3] = 1.0f;
+            vt.weights[0] = 1.0f;
+            mesh.vertices.push_back(vt);
+        }
+        mesh.indices.insert(mesh.indices.end(), {base + 0u, base + 1u, base + 2u, base + 0u, base + 2u, base + 3u});
+    };
+
+    auto ringCrossSection = [&](float t) -> std::array<Vec3, 4> {
+        const float y = t * bladeLen;
+        const float curveZ = 0.042f * t * t; // Classic sori katana curvature
+        const float taper = (t > 0.84f) ? std::max(0.002f, 1.0f - (t - 0.84f) / 0.16f) : 1.0f;
+        const float w = bladeWidth * taper;
+        const float th = bladeThick * taper;
+        // 4 diamond ridge vertices: sharp cutting edge (+Z), back mune (-Z), left shinogi (-X), right shinogi (+X)
+        return {{
+            {0.0f, y, curveZ + w * 0.62f},
+            {th,   y, curveZ - w * 0.10f},
+            {0.0f, y, curveZ - w * 0.38f},
+            {-th,  y, curveZ - w * 0.10f},
+        }};
+    };
+
+    for (int s = 0; s < kSegs; ++s) {
+        const float t0 = static_cast<float>(s) / static_cast<float>(kSegs);
+        const float t1 = static_cast<float>(s + 1) / static_cast<float>(kSegs);
+        const auto r0 = ringCrossSection(t0);
+        const auto r1 = ringCrossSection(t1);
+        for (int side = 0; side < 4; ++side) {
+            const int next = (side + 1) % 4;
+            emitQuadHard(r0[side], r0[next], r1[next], r1[side], t0, t1);
+        }
+    }
+
+    // Bake seam-free smooth normals across the split hard-edge vertices!
+    bakeSmoothOutlineNormalsAndMasks(mesh.vertices, mesh.indices, mesh.smoothNormals, mesh.outlineMasks, nullptr);
+    return mesh;
+}
+
 WickedAnimeRig WickedAnimeRig::createShowcase() {
     WickedAnimeRig rig;
     rig.expressions = ExpressionComponent::makeDefaultVrmSet();
-    rig.expressions.setPresetWeight(ExpressionPreset::Happy, 0.65f);
+    rig.expressions.setPresetWeight(ExpressionPreset::Happy, 0.55f);
+    rig.humanoid.lookAtTarget = {0.0f, 1.48f, 3.2f};
 
-    // Meshes:
-    // 0: UV Sphere (smooth gems, iris, joints)
-    // 1: Sculpted Anime Head (V-chin + spherized face normals)
-    // 2: Tapered Hair Strand (root at y=0, pointed tip at y=-1)
-    // 3: Pleated Anime Skirt
-    // 4: Tapered Anatomical Limb / Pillar
-    // 5: Dynamic Wicked Ribbon Trail (rebuilt per frame)
-    rig.scene.meshes.push_back(makeUvSphere(28, 36));
-    rig.scene.meshes.push_back(makeSculptedAnimeHeadMesh(36, 44));
-    rig.scene.meshes.push_back(makeTaperedHairStrandMesh(20, 14, 0.14f));
-    rig.scene.meshes.push_back(makePleatedSkirtMesh(20, 72, 16));
-    rig.scene.meshes.push_back(makeTaperedLimbMesh(18, 28, 1.0f, 0.76f));
+    // Base procedural stage/prop meshes:
+    // 0: UV Sphere (tsuba guard / gems)
+    // 1: Tapered Pillar / Hilt (Torii shrine & katana hilt)
+    // 2: Hard-Edged Diamond Katana Blade (Feature #5 baked smooth-normal outline!)
+    // 3: Dynamic Wicked Ribbon Trail
+    rig.scene.meshes.push_back(makeUvSphere(24, 32));
+    rig.scene.meshes.push_back(makeTaperedLimbMesh(16, 24, 1.0f, 0.86f));
+    rig.scene.meshes.push_back(makeHardEdgedKatanaBladeMesh(0.84f, 0.030f, 0.009f));
     rig.trailMeshIndex = rig.scene.meshes.size();
-    rig.scene.meshes.push_back(MeshData{"Wicked Ribbon Trail", {}, {}});
+    rig.scene.meshes.push_back(MeshData{"Wicked Ribbon Trail", {}, {}, {}, {}});
 
-    // Materials customized through Wicked Engine's VRM_ToonMaterialCustomize rules:
-    // 0: Skin (Wicked 2-Stage SSS Cartoon)
+    // Stage & Weapon Materials (0..4):
+    // 0: Shrine Vermilion Torii Lacquer
     rig.scene.materials.push_back(makeAnimeMaterial(
-        "Porcelain Skin", {1.0f, 0.80f, 0.70f, 1.0f}, {0.86f, 0.54f, 0.49f, 1.0f},
-        {0.92f, 0.68f, 0.84f, 2.6f}, {0.0f, 0.0f, 0.0f, 0.06f},
-        {0.24f, 0.11f, 0.16f, 1.0f}, 0.0085f, 0.64f, WickedShaderType::WickedCartoon, 0.90f));
-    // 1: Midnight Indigo-Violet Hair (Anisotropic Angel-Ring + Toon)
+        "Shrine Vermilion Lacquer", {0.78f, 0.16f, 0.13f, 1.0f}, {0.36f, 0.06f, 0.07f, 1.0f},
+        {1.0f, 0.52f, 0.34f, 2.8f}, {0.0f, 0.0f, 0.0f, 0.02f},
+        {0.18f, 0.03f, 0.03f, 1.0f}, 0.006f, 0.32f, WickedShaderType::WickedCartoon, 0.86f));
+    // 1: Shrine Ebony Stone & Katana Hilt
     rig.scene.materials.push_back(makeAnimeMaterial(
-        "Twilight Indigo Hair", {0.11f, 0.14f, 0.34f, 1.0f}, {0.045f, 0.055f, 0.17f, 1.0f},
-        {0.48f, 0.72f, 1.0f, 2.7f}, {0.025f, 0.045f, 0.15f, 0.02f},
-        {0.03f, 0.035f, 0.11f, 1.0f}, 0.0095f, 0.22f, WickedShaderType::AnisotropicHair, 0.92f));
-    // 2: Sakura Haori Coat & Ribbons (Charlie Cloth Sheen)
+        "Obsidian Shrine Stone", {0.16f, 0.17f, 0.22f, 1.0f}, {0.07f, 0.08f, 0.12f, 1.0f},
+        {0.42f, 0.50f, 0.68f, 3.0f}, {0.0f, 0.0f, 0.0f, 0.02f},
+        {0.03f, 0.03f, 0.05f, 1.0f}, 0.005f, 0.55f, WickedShaderType::WickedCartoon, 0.85f));
+    // 2: Kanzashi / Tsuba Gold
     rig.scene.materials.push_back(makeAnimeMaterial(
-        "Sakura Crimson Coat", {0.86f, 0.22f, 0.43f, 1.0f}, {0.42f, 0.09f, 0.23f, 1.0f},
-        {1.0f, 0.56f, 0.80f, 2.4f}, {0.02f, 0.004f, 0.015f, 0.02f},
-        {0.20f, 0.04f, 0.10f, 1.0f}, 0.0095f, 0.42f, WickedShaderType::ClothSheen, 0.89f, true));
-    // 3: Ivory Sailor Blouse (Cloth Sheen)
+        "Katana Tsuba Gold", {0.96f, 0.74f, 0.26f, 1.0f}, {0.54f, 0.32f, 0.08f, 1.0f},
+        {1.0f, 0.88f, 0.46f, 2.0f}, {0.08f, 0.05f, 0.01f, 0.04f},
+        {0.22f, 0.11f, 0.03f, 1.0f}, 0.003f, 0.18f, WickedShaderType::MToon, 0.92f));
+    // 3: Luminous Sakura Spirit Blade
     rig.scene.materials.push_back(makeAnimeMaterial(
-        "Moonlit Ivory Cloth", {0.95f, 0.92f, 0.89f, 1.0f}, {0.64f, 0.68f, 0.82f, 1.0f},
-        {0.82f, 0.90f, 1.0f, 2.4f}, {0.0f, 0.0f, 0.0f, 0.03f},
-        {0.14f, 0.13f, 0.20f, 1.0f}, 0.0075f, 0.48f, WickedShaderType::ClothSheen, 0.88f));
-    // 4: Eye Sclera
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Anime Eye Sclera", {0.99f, 0.97f, 0.96f, 1.0f}, {0.78f, 0.80f, 0.90f, 1.0f},
-        {0.70f, 0.84f, 1.0f, 3.0f}, {0.04f, 0.04f, 0.05f, 0.10f},
-        {0.08f, 0.05f, 0.11f, 1.0f}, 0.003f, 0.18f, WickedShaderType::ClearcoatEye, 0.94f));
-    // 5: Luminous Teal-Cyan Anime Iris
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Celestial Cyan Eye Iris", {0.08f, 0.62f, 0.82f, 1.0f}, {0.04f, 0.20f, 0.44f, 1.0f},
-        {0.45f, 0.96f, 1.0f, 2.5f}, {0.06f, 0.30f, 0.44f, 0.12f},
-        {0.02f, 0.08f, 0.14f, 1.0f}, 0.002f, 0.12f, WickedShaderType::ClearcoatEye, 0.95f));
-    // 6: Gold Kanzashi & Katana Tsuba
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Kanzashi Gold", {0.96f, 0.72f, 0.24f, 1.0f}, {0.54f, 0.30f, 0.07f, 1.0f},
-        {1.0f, 0.86f, 0.44f, 2.0f}, {0.09f, 0.05f, 0.01f, 0.04f},
-        {0.22f, 0.12f, 0.03f, 1.0f}, 0.0055f, 0.18f, WickedShaderType::MToon, 0.92f));
-    // 7: Pleated Indigo Skirt & Thigh-Highs (Cloth Sheen)
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Indigo Pleated Skirt", {0.14f, 0.18f, 0.37f, 1.0f}, {0.06f, 0.075f, 0.19f, 1.0f},
-        {0.46f, 0.64f, 0.98f, 2.2f}, {0.0f, 0.0f, 0.0f, 0.02f},
-        {0.035f, 0.04f, 0.10f, 1.0f}, 0.0085f, 0.38f, WickedShaderType::ClothSheen, 0.90f, true));
-    // 8: Face Eyelash / Brow / Pupil Dark Ink (matte deep ink so lashes stay velvety crisp)
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "FaceEyeline Ink", {0.06f, 0.045f, 0.10f, 1.0f}, {0.03f, 0.025f, 0.06f, 1.0f},
-        {0.12f, 0.14f, 0.25f, 4.0f}, {0.0f, 0.0f, 0.0f, 0.0f},
-        {0.02f, 0.015f, 0.04f, 1.0f}, 0.0f, 0.96f, WickedShaderType::WickedCartoon, 0.96f));
-    // 9: Pure Starlight Eye Catchlight & Spirit Blade Core
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Eye Catchlight Star", {1.0f, 0.98f, 1.0f, 1.0f}, {0.95f, 0.92f, 1.0f, 1.0f},
-        {1.0f, 0.90f, 1.0f, 2.0f}, {0.85f, 0.78f, 0.95f, 0.25f},
-        {0.0f, 0.0f, 0.0f, 1.0f}, 0.0f, 0.10f, WickedShaderType::MToon, 0.98f));
-    // 10: Warm Coral Anime Mouth / Inner Lip
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Coral Lip", {0.92f, 0.36f, 0.45f, 1.0f}, {0.64f, 0.18f, 0.27f, 1.0f},
-        {1.0f, 0.62f, 0.70f, 2.5f}, {0.04f, 0.01f, 0.02f, 0.08f},
-        {0.26f, 0.07f, 0.11f, 1.0f}, 0.0f, 0.35f, WickedShaderType::WickedCartoon, 0.92f));
-    // 11: Shrine Vermilion Torii Lacquer
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Shrine Vermilion", {0.82f, 0.19f, 0.16f, 1.0f}, {0.40f, 0.07f, 0.09f, 1.0f},
-        {1.0f, 0.52f, 0.38f, 2.4f}, {0.02f, 0.004f, 0.002f, 0.0f},
-        {0.16f, 0.03f, 0.03f, 1.0f}, 0.012f, 0.34f, WickedShaderType::WickedCartoon, 0.88f));
-    // 12: Dark Stone / Ebony Wood Trim
-    rig.scene.materials.push_back(makeAnimeMaterial(
-        "Obsidian Shrine Stone", {0.15f, 0.16f, 0.22f, 1.0f}, {0.06f, 0.07f, 0.11f, 1.0f},
-        {0.42f, 0.54f, 0.78f, 2.5f}, {0.0f, 0.0f, 0.0f, 0.0f},
-        {0.04f, 0.04f, 0.07f, 1.0f}, 0.010f, 0.45f, WickedShaderType::WickedCartoon, 0.86f));
-    // 13: Luminous Sakura Spirit Blade & Wicked Ribbon Trail
+        "Sakura Spirit Blade", {1.0f, 0.78f, 0.92f, 1.0f}, {0.72f, 0.36f, 0.68f, 1.0f},
+        {1.0f, 0.90f, 1.0f, 1.8f}, {0.62f, 0.24f, 0.48f, 0.40f},
+        {0.34f, 0.08f, 0.22f, 1.0f}, 0.0022f, 0.10f, WickedShaderType::MToon, 0.95f, true));
+    // 4: Wicked RibbonTrail Spirit Arc
     rig.trailMaterialIndex = rig.scene.materials.size();
     rig.scene.materials.push_back(makeAnimeMaterial(
-        "Sakura Spirit Slash", {1.0f, 0.62f, 0.86f, 0.92f}, {0.82f, 0.32f, 0.74f, 1.0f},
-        {1.0f, 0.85f, 0.98f, 1.8f}, {0.95f, 0.42f, 0.72f, 0.20f},
-        {0.0f, 0.0f, 0.0f, 1.0f}, 0.0f, 0.14f, WickedShaderType::MToon, 0.95f, true));
+        "Wicked Spirit Slash Trail", {1.0f, 0.58f, 0.84f, 0.88f}, {0.65f, 0.25f, 0.78f, 0.88f},
+        {1.0f, 0.86f, 0.96f, 1.6f}, {0.95f, 0.42f, 0.74f, 0.55f},
+        {0.0f, 0.0f, 0.0f, 0.0f}, 0.0f, 0.08f, WickedShaderType::MToon, 0.96f, true));
 
-    auto addPart = [&](std::size_t meshIdx, std::size_t matIdx, Vec3 pos, Vec3 scale,
-                       Vec3 rot = {}, bool followsChar = true, bool outline = true, float anim = 0.0f) -> int {
+    // Load Real VRM Character ("Victoria Rubin", CC0 Public Domain) from cached prototype!
+    rig.vrmCharacter = std::make_shared<VrmCharacterAsset>(getCachedPrototypeVrm());
+    if (rig.vrmCharacter && rig.vrmCharacter->loaded) {
+        const std::size_t matBaseOffset = rig.scene.materials.size();
+        for (const VrmMaterialInfo& vm : rig.vrmCharacter->materials) {
+            WickedShaderType st = WickedShaderType::WickedCartoon;
+            if (vm.category == VrmSurfaceCategory::HairFrontBang || vm.category == VrmSurfaceCategory::HairBack) {
+                st = WickedShaderType::AnisotropicHair;
+            } else if (vm.category == VrmSurfaceCategory::Cloth) {
+                st = WickedShaderType::ClothSheen;
+            } else if (vm.category == VrmSurfaceCategory::EyeIris || vm.category == VrmSurfaceCategory::EyeWhite ||
+                       vm.category == VrmSurfaceCategory::EyeHighlight) {
+                st = WickedShaderType::ClearcoatEye;
+            }
+            MaterialDefinition mdef = makeAnimeMaterial(
+                vm.name, vm.baseColor, vm.shadeColor,
+                {0.92f, 0.76f, 0.88f, 2.6f}, {0.0f, 0.0f, 0.0f, 0.02f},
+                vm.outlineColor, vm.outlineWidthMeters, 0.42f, st, 0.90f, vm.doubleSided);
+
+            // Apply Wicked Engine's VRM_ToonMaterialCustomize rules while preserving embedded VRM texture tint!
+            const Vec4 savedBase = mdef.uniform.baseColorFactor;
+            bool dummyCastsShadow = true;
+            customizeVrmToonMaterial(vm.name, mdef, dummyCastsShadow);
+            mdef.uniform.baseColorFactor = savedBase;
+            rig.scene.materials.push_back(std::move(mdef));
+        }
+
+        // Register VRM submeshes in deterministic anime render order:
+        //   1. BodySkin & Cloth & HairBack
+        //   2. FaceSkin & FaceMouth
+        //   3. EyeWhite, EyeIris, EyeHighlight, FaceBrow, FaceLashLine (writes Stencil bit 0x01!)
+        //   4. HairFrontBang (reads Stencil bit 0x01 for Feature #2 See-Through Bangs!)
+        struct OrderedSub {
+            int priority = 0;
+            std::size_t srcMesh = 0;
+            std::size_t subIdx = 0;
+        };
+        std::vector<OrderedSub> ordered;
+        for (std::size_t m = 0; m < rig.vrmCharacter->meshes.size(); ++m) {
+            auto& sm = rig.vrmCharacter->meshes[m];
+            for (std::size_t s = 0; s < sm.submeshes.size(); ++s) {
+                auto& sub = sm.submeshes[s];
+                sub.sceneMeshSlot = rig.scene.meshes.size();
+                sub.sceneMaterialSlot = matBaseOffset + sub.vrmMaterialIndex;
+                MeshData slotMesh;
+                slotMesh.name = sm.name + "_sub" + std::to_string(s);
+                slotMesh.vertices = sm.restVertices;
+                slotMesh.indices = sub.indices;
+                slotMesh.smoothNormals = sm.bakedSmoothNormals;
+                slotMesh.outlineMasks = sm.vertexOutlineMasks;
+                rig.scene.meshes.push_back(std::move(slotMesh));
+
+                const VrmSurfaceCategory cat = rig.vrmCharacter->materials[sub.vrmMaterialIndex].category;
+                int prio = 10;
+                if (cat == VrmSurfaceCategory::HairBack) prio = 5;
+                else if (cat == VrmSurfaceCategory::BodySkin || cat == VrmSurfaceCategory::Cloth) prio = 10;
+                else if (cat == VrmSurfaceCategory::FaceSkin || cat == VrmSurfaceCategory::FaceMouth) prio = 20;
+                else if (cat == VrmSurfaceCategory::EyeWhite) prio = 30;
+                else if (cat == VrmSurfaceCategory::EyeIris) prio = 32;
+                else if (cat == VrmSurfaceCategory::FaceLashLine) prio = 34;
+                else if (cat == VrmSurfaceCategory::FaceBrow) prio = 36;
+                else if (cat == VrmSurfaceCategory::EyeHighlight) prio = 38;
+                else if (cat == VrmSurfaceCategory::HairFrontBang) prio = 50; // Drawn AFTER eyes/brows for Stencil See-Through!
+                ordered.push_back({prio, m, s});
+            }
+        }
+        std::sort(ordered.begin(), ordered.end(), [](const OrderedSub& a, const OrderedSub& b) {
+            return a.priority < b.priority;
+        });
+
+        for (const OrderedSub& o : ordered) {
+            const auto& sub = rig.vrmCharacter->meshes[o.srcMesh].submeshes[o.subIdx];
+            const VrmMaterialInfo& vm = rig.vrmCharacter->materials[sub.vrmMaterialIndex];
+            ComputedDrawCall dc{};
+            dc.meshIndex = sub.sceneMeshSlot;
+            dc.materialIndex = sub.sceneMaterialSlot;
+            dc.vrmMaterialIndex = static_cast<int>(sub.vrmMaterialIndex);
+            dc.isCharacter = true;
+            // Wicked VRM rule: Eye, Eyeline, Eyelash, Brow do NOT cast shadows or draw inverted-hull outlines!
+            const bool isEyeOrBrow = (vm.category == VrmSurfaceCategory::EyeWhite ||
+                                      vm.category == VrmSurfaceCategory::EyeIris ||
+                                      vm.category == VrmSurfaceCategory::EyeHighlight ||
+                                      vm.category == VrmSurfaceCategory::FaceBrow ||
+                                      vm.category == VrmSurfaceCategory::FaceLashLine ||
+                                      vm.category == VrmSurfaceCategory::FaceMouth);
+            dc.castsShadow = !isEyeOrBrow;
+            dc.drawOutline = !isEyeOrBrow;
+            rig.vrmSubmeshDraws.push_back(dc);
+        }
+    }
+
+    auto addStageProp = [&](std::size_t meshIdx, std::size_t matIdx, Vec3 pos, Vec3 scl, Vec3 rot = {},
+                            bool followsHand = false, bool castsShad = true, bool outline = true) -> int {
         DrawInstance inst{};
         inst.mesh = meshIdx;
         inst.material = matIdx;
         inst.transform.position = pos;
-        inst.transform.scale = scale;
+        inst.transform.scale = scl;
         inst.transform.rotation = rot;
-        inst.followsCharacter = followsChar;
+        inst.followsCharacter = followsHand;
+        inst.castsShadow = castsShad;
         inst.drawOutline = outline;
-        inst.castsShadow = true;
-        inst.animationAmount = anim;
-        customizeVrmToonMaterial(rig.scene.materials[matIdx].name, rig.scene.materials[matIdx], inst.castsShadow);
         const int idx = static_cast<int>(rig.scene.instances.size());
         rig.scene.instances.push_back(inst);
         return idx;
     };
 
-    // --- Body, Sailor Blouse, Pleated Skirt, Haori Jacket & Bow ---
-    addPart(4, 3, {0.0f, 1.35f, 0.0f}, {0.205f, 0.26f, 0.145f});                     // fitted blouse torso
-    addPart(4, 2, {-0.14f, 1.31f, -0.02f}, {0.135f, 0.27f, 0.155f}, {0.0f, 0.0f, 0.08f}); // haori left lapel
-    addPart(4, 2, { 0.14f, 1.31f, -0.02f}, {0.135f, 0.27f, 0.155f}, {0.0f, 0.0f, -0.08f}); // haori right lapel
-    addPart(0, 7, {0.0f, 1.54f, 0.01f}, {0.21f, 0.085f, 0.16f});                     // sailor collar
-    addPart(0, 2, {0.0f, 1.47f, 0.155f}, {0.055f, 0.048f, 0.038f});                  // chest bow knot
-    addPart(2, 2, {-0.03f, 1.48f, 0.155f}, {0.075f, 0.22f, 0.04f}, {0.0f, 0.0f, -0.52f}); // bow left wing
-    addPart(2, 2, { 0.03f, 1.48f, 0.155f}, {0.075f, 0.22f, 0.04f}, {0.0f, 0.0f,  0.52f}); // bow right wing
-    addPart(3, 7, {0.0f, 0.99f, 0.0f}, {0.355f, 0.34f, 0.285f});                     // 16-pleat sailor skirt!
-    addPart(0, 2, {0.0f, 1.15f, 0.0f}, {0.215f, 0.045f, 0.165f});                    // crimson obi waist sash
-    addPart(4, 0, {0.0f, 1.65f, 0.005f}, {0.068f, 0.10f, 0.068f});                   // slender neck
+    // Sakura Spirit Katana (seated directly inside Victoria Rubin's closed right-hand palm!)
+    rig.hiltInstance  = addStageProp(1, 1, {0.055f, -0.088f, -0.005f}, {0.013f, 0.095f, 0.013f}, {0.95f, 0.0f, 0.0f}, true, false, true);
+    rig.tsubaInstance = addStageProp(0, 2, {0.055f, -0.018f,  0.055f}, {0.038f, 0.009f, 0.038f}, {0.95f, 0.0f, 0.0f}, true, false, true);
+    rig.bladeInstance = addStageProp(2, 3, {0.055f, -0.008f,  0.065f}, {1.0f,   1.0f,   1.0f},   {0.95f, 0.0f, 0.0f}, true, true,  true);
 
-    // --- Head & Expressive Face (driven by Humanoid LookAt + ExpressionComponent) ---
-    rig.headInstance = addPart(1, 0, {0.0f, 1.93f, 0.02f}, {0.245f, 0.275f, 0.235f});
-    rig.humanoid.boneInstances[static_cast<std::size_t>(HumanoidBone::Head)] = rig.headInstance;
+    // Majestic Vermilion Shrine Torii Stage behind Victoria Rubin
+    addStageProp(1, 0, {-2.15f, 1.75f, -2.95f}, {0.11f, 1.75f, 0.11f}, {0.0f, 0.0f, -0.03f}, false, true, true);
+    addStageProp(1, 0, { 2.15f, 1.75f, -2.95f}, {0.11f, 1.75f, 0.11f}, {0.0f, 0.0f,  0.03f}, false, true, true);
+    addStageProp(1, 1, {-2.15f, 0.14f, -2.95f}, {0.16f, 0.14f, 0.16f}, {},                   false, true, true);
+    addStageProp(1, 1, { 2.15f, 0.14f, -2.95f}, {0.16f, 0.14f, 0.16f}, {},                   false, true, true);
+    addStageProp(1, 0, { 0.0f,  3.48f, -2.95f}, {0.10f, 2.75f, 0.12f}, {0.0f, 0.0f, 1.5708f}, false, true, true);
+    addStageProp(1, 1, { 0.0f,  3.58f, -2.95f}, {0.06f, 2.84f, 0.14f}, {0.0f, 0.0f, 1.5708f}, false, true, true);
+    addStageProp(1, 0, { 0.0f,  2.92f, -2.95f}, {0.072f, 2.38f, 0.085f}, {0.0f, 0.0f, 1.5708f}, false, true, true);
+    addStageProp(1, 1, { 0.0f,  3.20f, -2.89f}, {0.11f, 0.20f, 0.042f}, {},                   false, true, true);
 
-    // Ears
-    addPart(0, 0, {-0.235f, 1.91f, 0.005f}, {0.048f, 0.072f, 0.040f}, {0.0f, 0.0f, -0.18f});
-    addPart(0, 0, { 0.235f, 1.91f, 0.005f}, {0.048f, 0.072f, 0.040f}, {0.0f, 0.0f,  0.18f});
+    // Populate SpringCollider gizmo descriptors matching Victoria Rubin's proportions (height ~1.72m, head ~1.54m)
+    rig.springs.colliders.push_back({"Head Collider", ColliderShape::Sphere, {0.0f, 1.56f, 0.0f}, {}, 0.13f, 0});
+    rig.springs.colliders.push_back({"Torso Capsule", ColliderShape::Capsule, {0.0f, 1.36f, 0.0f}, {0.0f, 1.02f, 0.0f}, 0.14f, -1});
+    rig.springs.colliders.push_back({"Skirt Sphere", ColliderShape::Sphere, {0.0f, 0.88f, 0.0f}, {}, 0.22f, -1});
+    rig.springs.colliders.push_back({"Stage Floor Plane", ColliderShape::Plane, {0.0f, 0.01f, 0.0f}, {0.0f, 1.0f, 0.0f}, 2.0f, -1});
 
-    // Sculpted Hair Crown + Swept Fringe Bangs (parented to head in buildDrawCalls!)
-    addPart(0, 1, {0.0f, 2.005f, -0.020f}, {0.272f, 0.285f, 0.268f}); // lush cranium hair cap
-    // 7 layered anime fringe bangs sweeping cleanly in front of forehead & brows
-    const std::array<float, 7> bangX{-0.185f, -0.125f, -0.062f, 0.004f, 0.066f, 0.128f, 0.188f};
-    const std::array<float, 7> bangLen{0.28f, 0.235f, 0.215f, 0.235f, 0.210f, 0.235f, 0.28f};
-    const std::array<float, 7> bangTilt{-0.24f, -0.13f, -0.05f, 0.03f, 0.07f, 0.14f, 0.25f};
-    for (std::size_t b = 0; b < bangX.size(); ++b) {
-        addPart(2, 1,
-                {bangX[b], 2.175f, 0.218f - std::abs(bangX[b]) * 0.28f},
-                {0.058f, bangLen[b], 0.050f},
-                {-0.24f, 0.0f, bangTilt[b]});
-    }
-    // Cute top Ahoge cowlick + Golden Sakura Hair Kanzashi ornaments
-    addPart(2, 1, {0.02f, 2.25f, 0.04f}, {0.036f, 0.18f, 0.030f}, {0.22f, 0.0f, 2.52f});
-    addPart(0, 6, {-0.235f, 2.09f, -0.01f}, {0.046f, 0.046f, 0.042f});
-    addPart(0, 2, {-0.255f, 2.11f, -0.01f}, {0.062f, 0.035f, 0.035f}, {0.0f, 0.0f, -0.35f});
-    addPart(0, 6, { 0.235f, 2.09f, -0.01f}, {0.046f, 0.046f, 0.042f});
-    addPart(0, 2, { 0.255f, 2.11f, -0.01f}, {0.062f, 0.035f, 0.035f}, {0.0f, 0.0f,  0.35f});
-
-    // Large Expressive Anime Eyes + Lashes + Brows + Mouth (proudly on the sculpted face surface z ~ 0.252)
-    for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
-        const float side = (sideIdx == 0) ? -1.0f : 1.0f;
-        // Sclera
-        addPart(0, 4, {side * 0.090f, 1.922f, 0.246f}, {0.052f, 0.060f, 0.024f}, {0.0f, side * 0.16f, 0.0f}, true, false);
-        // Large Luminous Cyan Iris
-        const int iris = addPart(0, 5, {side * 0.090f, 1.919f, 0.256f}, {0.037f, 0.049f, 0.020f}, {0.0f, side * 0.16f, 0.0f}, true, false);
-        // Deep Ink Pupil
-        const int pupil = addPart(0, 8, {side * 0.090f, 1.916f, 0.266f}, {0.018f, 0.026f, 0.014f}, {0.0f, side * 0.16f, 0.0f}, true, false);
-        // Primary upper-outer starlight catchlight & secondary lower gem catchlight
-        const int hiA = addPart(0, 9, {side * 0.102f, 1.940f, 0.278f}, {0.012f, 0.014f, 0.008f}, {}, true, false);
-        const int hiB = addPart(0, 9, {side * 0.077f, 1.898f, 0.276f}, {0.0065f, 0.0065f, 0.006f}, {}, true, false);
-        // Thick sculpted upper anime eyelash arch
-        const int lash = addPart(0, 8, {side * 0.092f, 1.968f, 0.262f}, {0.058f, 0.013f, 0.022f}, {0.0f, side * 0.16f, side * -0.10f}, true, false);
-        // Expressive eyebrow
-        const int brow = addPart(0, 8, {side * 0.094f, 2.012f, 0.256f}, {0.048f, 0.0075f, 0.018f}, {0.0f, side * 0.14f, side * 0.06f}, true, false);
-
-        if (sideIdx == 0) {
-            rig.leftIrisInstance = iris;
-            rig.leftPupilInstance = pupil;
-            rig.leftHighlightAInstance = hiA;
-            rig.leftHighlightBInstance = hiB;
-            rig.leftUpperLashInstance = lash;
-            rig.leftBrowInstance = brow;
-            rig.humanoid.boneInstances[static_cast<std::size_t>(HumanoidBone::LeftEye)] = iris;
-        } else {
-            rig.rightIrisInstance = iris;
-            rig.rightPupilInstance = pupil;
-            rig.rightHighlightAInstance = hiA;
-            rig.rightHighlightBInstance = hiB;
-            rig.rightUpperLashInstance = lash;
-            rig.rightBrowInstance = brow;
-            rig.humanoid.boneInstances[static_cast<std::size_t>(HumanoidBone::RightEye)] = iris;
+    // Mirror VRM spring-chain count into `springs.nodes` so Editor & gizmo overlays inspect live VRM hair/skirt springs!
+    if (rig.vrmCharacter) {
+        const std::size_t previewLinks = std::min<std::size_t>(rig.vrmCharacter->springChains.size(), 18u);
+        for (std::size_t i = 0; i < previewLinks; ++i) {
+            const auto& sc = rig.vrmCharacter->springChains[i];
+            SpringNode sn{};
+            sn.name = (sc.nodeIndex >= 0 && static_cast<std::size_t>(sc.nodeIndex) < rig.vrmCharacter->nodes.size())
+                ? rig.vrmCharacter->nodes[static_cast<std::size_t>(sc.nodeIndex)].name
+                : ("VrmSpring_" + std::to_string(i));
+            sn.boneLength = sc.boneLength;
+            sn.stiffnessForce = sc.stiffness;
+            sn.dragForce = sc.dragForce;
+            sn.hitRadius = sc.hitRadius;
+            rig.springs.nodes.push_back(sn);
         }
     }
-    rig.mouthInstance = addPart(0, 10, {0.0f, 1.822f, 0.252f}, {0.026f, 0.012f, 0.016f}, {}, true, false);
 
-    // --- Arms, Hands & Sakura Spirit Katana ---
-    const int leftArm = addPart(4, 2, {-0.29f, 1.35f, 0.02f}, {0.088f, 0.24f, 0.092f}, {0.10f, 0.0f, -0.34f}, true, true, 0.06f);
-    const int rightArm = addPart(4, 2, { 0.31f, 1.38f, 0.08f}, {0.088f, 0.24f, 0.092f}, {-0.38f, 0.0f,  0.46f}, true, true, 0.06f);
-    rig.humanoid.boneInstances[static_cast<std::size_t>(HumanoidBone::LeftUpperArm)] = leftArm;
-    rig.humanoid.boneInstances[static_cast<std::size_t>(HumanoidBone::RightUpperArm)] = rightArm;
-
-    addPart(0, 0, {-0.40f, 1.12f, 0.06f}, {0.058f, 0.065f, 0.058f}); // left hand
-    addPart(0, 0, { 0.46f, 1.24f, 0.22f}, {0.058f, 0.065f, 0.058f}); // right hand gripping spirit katana
-
-    // Spirit Katana hilt, golden tsuba guard & luminous sakura blade
-    addPart(4, 12, {0.42f, 1.18f, 0.16f}, {0.020f, 0.11f, 0.020f}, {0.48f, 0.22f, -0.68f});
-    addPart(0, 6,  {0.49f, 1.27f, 0.25f}, {0.052f, 0.014f, 0.052f}, {0.48f, 0.22f, -0.68f});
-    rig.bladeInstance = addPart(2, 13, {0.50f, 1.28f, 0.26f}, {0.026f, 0.92f, 0.012f}, {-2.66f, 0.22f, 2.46f}, true, false);
-
-    // --- Legs, Zettai Ryouiki Skin Gap, Indigo Thigh-High Stockings & Polished Boots ---
-    for (float side : {-1.0f, 1.0f}) {
-        addPart(4, 0, {side * 0.135f, 0.72f, 0.0f}, {0.086f, 0.14f, 0.088f});  // upper thigh skin
-        addPart(4, 7, {side * 0.138f, 0.39f, 0.0f}, {0.080f, 0.27f, 0.082f});  // indigo thigh-high stocking
-        addPart(0, 12, {side * 0.140f, 0.085f, 0.045f}, {0.095f, 0.085f, 0.165f}); // polished school loafer/boot
-        addPart(0, 6, {side * 0.140f, 0.125f, 0.145f}, {0.028f, 0.016f, 0.018f});  // gold buckle
-    }
-
-    // --- Wicked SpringBone Colliders (Head Sphere, Torso Capsule, Skirt/Hip Sphere) ---
-    rig.springs.colliders.push_back({"Head Sphere", ColliderShape::Sphere, {0.0f, 1.94f, -0.01f}, {}, 0.27f, 0});
-    rig.springs.colliders.push_back({"Torso Capsule", ColliderShape::Capsule, {0.0f, 1.54f, 0.0f}, {0.0f, 1.12f, 0.0f}, 0.23f, -1});
-    rig.springs.colliders.push_back({"Skirt Flare Sphere", ColliderShape::Sphere, {0.0f, 0.96f, -0.02f}, {}, 0.36f, -1});
-    rig.springs.colliders.push_back({"Stage Floor Plane", ColliderShape::Plane, {0.0f, 0.02f, 0.0f}, {0.0f, 1.0f, 0.0f}, 2.0f, -1});
-
-    // --- Wicked Multi-Segment SpringBone Twin-Tails, Cheek Hime-Locks & Back Haori Ribbons ---
-    auto addSpringChain = [&](const std::string& baseName, std::size_t matIdx, Vec3 headLocalAnchor,
-                              Vec3 restDir, int links, float segLen, float radius,
-                              float stiffness, float drag, float windAmt, bool attachToHead) {
-        int prevSpring = attachToHead ? -2 : -1;
-        for (int k = 0; k < links; ++k) {
-            const float t = static_cast<float>(k) / static_cast<float>(std::max(links, 1));
-            const float segScaleR = radius * (1.0f - t * 0.36f);
-            const int instIdx = addPart(2, matIdx, headLocalAnchor, {segScaleR, segLen * 1.12f, segScaleR * 0.78f});
-            SpringNode node{};
-            node.name = baseName + "_" + std::to_string(k);
-            node.drawInstanceIndex = instIdx;
-            node.parentSpringIndex = prevSpring;
-            node.localAnchor = headLocalAnchor;
-            node.restBoneAxis = normalize(restDir);
-            node.boneLength = segLen;
-            node.stiffnessForce = stiffness * (1.0f - t * 0.22f);
-            node.dragForce = drag;
-            node.windForce = windAmt * (0.75f + t * 0.55f);
-            node.gravityPower = 0.24f;
-            node.hitRadius = segScaleR * 0.85f;
-            prevSpring = static_cast<int>(rig.springs.nodes.size());
-            rig.springs.nodes.push_back(node);
-        }
-    };
-
-    // Left & Right 3-segment flowing Twin-Tails anchored to head!
-    addSpringChain("TwinTail_L", 1, {-0.25f, 2.07f, -0.04f}, {-0.38f, -0.88f, -0.24f}, 3, 0.34f, 0.092f, 0.36f, 0.22f, 0.62f, true);
-    addSpringChain("TwinTail_R", 1, { 0.25f, 2.07f, -0.04f}, { 0.38f, -0.88f, -0.24f}, 3, 0.34f, 0.092f, 0.36f, 0.22f, 0.62f, true);
-    // Left & Right framing Cheek Side-Locks
-    addSpringChain("SideLock_L", 1, {-0.21f, 1.98f, 0.11f}, {-0.10f, -0.98f, 0.12f}, 2, 0.20f, 0.048f, 0.48f, 0.28f, 0.42f, true);
-    addSpringChain("SideLock_R", 1, { 0.21f, 1.98f, 0.11f}, { 0.10f, -0.98f, 0.12f}, 2, 0.20f, 0.048f, 0.48f, 0.28f, 0.42f, true);
-    // Crimson Collar Back Ribbons fluttering in the sakura breeze
-    addSpringChain("Ribbon_L", 2, {-0.12f, 1.50f, -0.15f}, {-0.26f, -0.85f, -0.45f}, 2, 0.28f, 0.058f, 0.28f, 0.20f, 0.78f, false);
-    addSpringChain("Ribbon_R", 2, { 0.12f, 1.50f, -0.15f}, { 0.26f, -0.85f, -0.45f}, 2, 0.28f, 0.058f, 0.28f, 0.20f, 0.78f, false);
-
-    // --- Two-Bone Foot IK Setup ---
     rig.leftFootIK.name = "LeftLegIK";
-    rig.leftFootIK.rootPos = {-0.135f, 0.86f, 0.0f};
-    rig.leftFootIK.targetPos = {-0.140f, 0.085f, 0.045f};
+    rig.leftFootIK.rootPos = {-0.08f, 0.92f, 0.0f};
+    rig.leftFootIK.targetPos = {-0.09f, 0.04f, 0.02f};
     rig.leftFootIK.solve();
 
     rig.rightFootIK.name = "RightLegIK";
-    rig.rightFootIK.rootPos = {0.135f, 0.86f, 0.0f};
-    rig.rightFootIK.targetPos = {0.140f, 0.085f, 0.045f};
+    rig.rightFootIK.rootPos = {0.08f, 0.92f, 0.0f};
+    rig.rightFootIK.targetPos = {0.09f, 0.04f, 0.02f};
     rig.rightFootIK.solve();
 
-    // --- Background Anime Shrine Stage (Majestic Vermilion Torii Arch & Stone Lantern Bases) ---
-    addPart(4, 11, {-2.25f, 1.85f, -2.95f}, {0.115f, 1.85f, 0.115f}, {0.0f, 0.0f, -0.03f}, false, true); // Left Torii pillar
-    addPart(4, 11, { 2.25f, 1.85f, -2.95f}, {0.115f, 1.85f, 0.115f}, {0.0f, 0.0f,  0.03f}, false, true); // Right Torii pillar
-    addPart(4, 12, {-2.25f, 0.15f, -2.95f}, {0.17f, 0.15f, 0.17f}, {}, false, true);                     // Left stone base
-    addPart(4, 12, { 2.25f, 0.15f, -2.95f}, {0.17f, 0.15f, 0.17f}, {}, false, true);                     // Right stone base
-    addPart(4, 11, { 0.0f,  3.68f, -2.95f}, {0.105f, 2.90f, 0.13f}, {0.0f, 0.0f, 1.5708f}, false, true); // Upper Kasagi beam
-    addPart(4, 12, { 0.0f,  3.78f, -2.95f}, {0.065f, 2.98f, 0.15f}, {0.0f, 0.0f, 1.5708f}, false, true); // Ebony Shimagi cap
-    addPart(4, 11, { 0.0f,  3.08f, -2.95f}, {0.076f, 2.48f, 0.09f}, {0.0f, 0.0f, 1.5708f}, false, true); // Lower Nuki beam
-    addPart(4, 12, { 0.0f,  3.38f, -2.89f}, {0.12f, 0.22f, 0.045f}, {}, false, true);                    // Ebony Gaku plaque
-
-    // Pre-warm SpringBones & RibbonTrail so frame 0 already has graceful natural drape!
-    rig.springs.resetAll(Mat4::identity(), Mat4::identity());
-    for (int step = 0; step < 36; ++step) {
-        rig.stepSimulation(1.0f / 60.0f, static_cast<float>(step) * (1.0f / 60.0f), {0.0f, 1.75f, 4.5f});
+    for (int step = 0; step < 20; ++step) {
+        rig.stepSimulation(1.0f / 60.0f, static_cast<float>(step) * (1.0f / 60.0f), {0.0f, 1.48f, 2.85f});
     }
     return rig;
 }
 
 void WickedAnimeRig::applyConfig(const WickedEditorConfig& newConfig) {
     config = newConfig;
-    // Reset primary emotions then set active emotion
     const std::array<ExpressionPreset, 6> emotions{
         ExpressionPreset::Happy, ExpressionPreset::Angry, ExpressionPreset::Sad,
         ExpressionPreset::Relaxed, ExpressionPreset::Surprised, ExpressionPreset::Neutral};
@@ -589,59 +525,75 @@ void WickedAnimeRig::applyConfig(const WickedEditorConfig& newConfig) {
     humanoid.headSize = config.headScale;
     humanoid.armSpacing = config.armSpacing;
     humanoid.capsuleShadowEnabled = config.capsuleShadowsEnabled;
-
-    for (SpringNode& n : springs.nodes) {
-        n.disabled = !config.springsEnabled;
-    }
 }
 
 void WickedAnimeRig::stepSimulation(float dtSeconds, float elapsedSeconds, Vec3 cameraPosition) {
-    const float idleYaw = std::sin(elapsedSeconds * 0.55f) * 0.11f;
-    const float breathY = std::sin(elapsedSeconds * 1.85f) * 0.012f;
-    const Quat rootRot = quatFromAxisAngle({0.0f, 1.0f, 0.0f}, idleYaw);
-    lastRootMatrix = translation({0.0f, breathY, 0.0f}) * quatToMat4(rootRot);
+    constexpr float pi = std::numbers::pi_v<float>;
+    const float idleYaw = std::sin(elapsedSeconds * 0.55f) * 0.08f;
+    // Rotate VRM 0.0 character by 180 degrees around Y so she faces +Z toward the camera!
+    const float vrmFacingOffset = (vrmCharacter && vrmCharacter->facesNegativeZInRest) ? pi : 0.0f;
+    const Quat facingQuat = quatFromAxisAngle({0.0f, 1.0f, 0.0f}, idleYaw);
+    const Quat vrmRootRot = quatFromAxisAngle({0.0f, 1.0f, 0.0f}, vrmFacingOffset + idleYaw);
+    lastRootMatrix = quatToMat4(vrmRootRot);
 
-    headWorldPosition = transformPoint(lastRootMatrix, {0.0f, 1.93f, 0.02f});
     expressions.update(dtSeconds);
-    humanoid.updateLookAt(headWorldPosition, rootRot, dtSeconds);
+    humanoid.updateLookAt(headWorldPosition, facingQuat, dtSeconds);
 
-    const Vec3 neckPivot{0.0f, 1.72f, 0.01f};
-    lastHeadMatrix = lastRootMatrix * translation(neckPivot) *
-                     quatToMat4(humanoid.headDeltaRotation) *
-                     scaling({humanoid.headSize, humanoid.headSize, humanoid.headSize}) *
-                     translation(-neckPivot);
+    WeatherWind activeWind = springs.wind;
+    activeWind.speed *= (config.springsEnabled ? config.springWindMultiplier : 0.0f);
 
-    // Temporarily scale wind/gravity according to Editor multipliers
-    const WeatherWind baseWind = springs.wind;
-    springs.wind.speed = baseWind.speed;
-    const float windScale = config.springWindMultiplier;
-    for (SpringNode& node : springs.nodes) {
-        node.disabled = !config.springsEnabled;
+    if (vrmCharacter && vrmCharacter->loaded) {
+        vrmCharacter->updateAndSkinToScene(
+            scene, lastRootMatrix, expressions, humanoid, activeWind,
+            dtSeconds, elapsedSeconds, cameraPosition, swordSlashActionMode, actionSlashPhase);
+
+        const int headNode = vrmCharacter->findHumanoidNode("head");
+        if (headNode >= 0) {
+            const Mat4 hw = lastRootMatrix * vrmCharacter->nodes[static_cast<std::size_t>(headNode)].worldMatrix;
+            lastHeadMatrix = hw;
+            // Face center is ~6.5cm above head neck-base pivot along head up
+            headWorldPosition = {hw(0, 3) + hw(0, 1) * 0.065f, hw(1, 3) + hw(1, 1) * 0.065f, hw(2, 3) + hw(2, 1) * 0.065f};
+            // In VRM 0.0 local head space, forward is -Z and right is -X; after lastRootMatrix (180 deg Y), -Z maps to +Z!
+            headForwardWorld = normalize(Vec3{-hw(0, 2), -hw(1, 2), -hw(2, 2)});
+            headRightWorld = normalize(Vec3{-hw(0, 0), -hw(1, 0), -hw(2, 0)});
+        }
+
+        const int rHandNode = vrmCharacter->findHumanoidNode("rightHand");
+        if (rHandNode >= 0) {
+            lastRightHandMatrix = lastRootMatrix * vrmCharacter->nodes[static_cast<std::size_t>(rHandNode)].worldMatrix;
+        } else {
+            lastRightHandMatrix = translation({-0.28f, 1.05f, 0.22f});
+        }
+
+        // Sync live VRM spring tails into `springs.nodes` for Editor viewport gizmos!
+        const std::size_t nSync = std::min(springs.nodes.size(), vrmCharacter->springChains.size());
+        for (std::size_t i = 0; i < nSync; ++i) {
+            const auto& sc = vrmCharacter->springChains[i];
+            springs.nodes[i].worldRoot = vrmCharacter->getNodeWorldPosition(sc.nodeIndex, lastRootMatrix);
+            springs.nodes[i].currentTail = sc.currentTailWorld;
+            springs.nodes[i].initialized = sc.initialized;
+        }
     }
-    springs.wind.direction = normalize(baseWind.direction) * std::max(windScale, 0.001f);
-    if (windScale <= 0.001f) {
-        springs.wind.direction = {0.0f, 0.0f, 0.0f};
-    }
-    springs.step(dtSeconds, elapsedSeconds, lastRootMatrix, lastHeadMatrix);
-    springs.wind = baseWind;
 
     leftFootIK.solve();
     rightFootIK.solve();
 
-    // Update luminous Wicked RibbonTrail sweeping around the character's spirit blade!
+    // Update luminous Wicked RibbonTrail sweeping from the katana blade in Victoria Rubin's hand!
     bladeTrail.clear();
     if (config.ribbonTrailsEnabled) {
-        constexpr int kArcPoints = 14;
+        const Vec4 bladeTipW4 = lastRightHandMatrix * Vec4{0.0f, 0.56f, 0.58f, 1.0f};
+        const Vec3 bladeTipW{bladeTipW4.x, bladeTipW4.y, bladeTipW4.z};
+        constexpr int kArcPoints = 16;
         for (int i = 0; i < kArcPoints; ++i) {
             const float u = static_cast<float>(i) / static_cast<float>(kArcPoints - 1);
-            const float angle = elapsedSeconds * 1.6f - u * 2.45f;
-            const float radius = 0.92f + 0.24f * std::sin(u * 3.14159f + elapsedSeconds * 0.9f);
-            const Vec3 localPt{
-                std::cos(angle) * radius + 0.16f,
-                1.18f + std::sin(angle * 0.85f) * 0.44f + u * 0.26f,
-                std::sin(angle) * radius * 0.72f + 0.18f};
-            const Vec4 ptCol = mix(Vec4{1.0f, 0.88f, 0.52f, 0.95f}, Vec4{1.0f, 0.36f, 0.78f, 0.85f}, u);
-            bladeTrail.addPoint(transformPoint(lastRootMatrix, localPt), 0.16f * (1.0f - u * 0.45f), ptCol);
+            const float sweep = u * (swordSlashActionMode ? 2.55f : 1.95f);
+            const float radius = 0.68f + 0.16f * std::sin(u * 3.14159f);
+            const Vec3 arcPt{
+                lerp(bladeTipW.x, std::cos(elapsedSeconds * 1.4f - sweep) * radius, u * 0.85f),
+                lerp(bladeTipW.y, 1.12f + std::sin(sweep * 1.1f) * 0.34f, u * 0.85f),
+                lerp(bladeTipW.z, std::sin(elapsedSeconds * 1.4f - sweep) * radius * 0.65f + 0.22f, u * 0.85f)};
+            const Vec4 ptCol = mix(Vec4{1.0f, 0.92f, 0.68f, 0.92f}, Vec4{1.0f, 0.42f, 0.80f, 0.82f}, u);
+            bladeTrail.addPoint(arcPt, 0.11f * (1.0f - u * 0.55f), ptCol);
         }
         scene.meshes[trailMeshIndex] = bladeTrail.buildCameraFacingMesh(cameraPosition);
     } else {
@@ -650,113 +602,40 @@ void WickedAnimeRig::stepSimulation(float dtSeconds, float elapsedSeconds, Vec3 
     }
 }
 
-std::vector<ComputedDrawCall> WickedAnimeRig::buildDrawCalls(float elapsedSeconds) const {
+std::vector<ComputedDrawCall> WickedAnimeRig::buildDrawCalls(float /*elapsedSeconds*/) const {
     std::vector<ComputedDrawCall> calls;
-    calls.reserve(scene.instances.size() + 1);
+    calls.reserve(vrmSubmeshDraws.size() + scene.instances.size() + 1u);
 
-    const EvaluatedFacialPose face = expressions.evaluatePose();
-
-    // Map spring draw-instance indices for O(1) lookup
-    std::vector<int> instanceToSpring(scene.instances.size(), -1);
-    for (std::size_t s = 0; s < springs.nodes.size(); ++s) {
-        const int di = springs.nodes[s].drawInstanceIndex;
-        if (di >= 0 && static_cast<std::size_t>(di) < instanceToSpring.size()) {
-            instanceToSpring[static_cast<std::size_t>(di)] = static_cast<int>(s);
-        }
+    // 1. Real VRM Character Submeshes (already skinned in character-local space -> transform by lastRootMatrix!)
+    const float sadWeight = expressions.getPresetWeight(ExpressionPreset::Sad);
+    for (ComputedDrawCall dc : vrmSubmeshDraws) {
+        // Hide VRoid's `EyeExtra` tear-drop overlay material (index 8) unless Sad/Sorrow expression is active!
+        if (dc.vrmMaterialIndex == 8 && sadWeight < 0.25f) continue;
+        dc.worldMatrix = lastRootMatrix;
+        calls.push_back(dc);
     }
 
+    // 2. Hand-held Spirit Katana + Shrine Torii Stage Props
     for (std::size_t i = 0; i < scene.instances.size(); ++i) {
         const DrawInstance& inst = scene.instances[i];
-        const int idx = static_cast<int>(i);
         ComputedDrawCall call{};
         call.meshIndex = inst.mesh;
         call.materialIndex = inst.material;
+        call.vrmMaterialIndex = -1;
         call.castsShadow = inst.castsShadow;
         call.drawOutline = inst.drawOutline;
         call.isCharacter = inst.followsCharacter;
-
-        // 1. SpringBone-driven hair / ribbon segment: orient directly from worldRoot -> currentTail!
-        if (instanceToSpring[i] >= 0) {
-            const SpringNode& sn = springs.nodes[static_cast<std::size_t>(instanceToSpring[i])];
-            const Vec3 segVec = sn.currentTail - sn.worldRoot;
-            const Vec3 dir = length(segVec) > 1.0e-5f ? normalize(segVec) : Vec3{0.0f, -1.0f, 0.0f};
-            // Mesh local axis is -Y (0, -1, 0) from root (0,0,0) to tip (0,-1,0)
-            const Quat rot = quatFromToRotation({0.0f, -1.0f, 0.0f}, dir);
-            call.worldMatrix = translation(sn.worldRoot) * quatToMat4(rot) * scaling(inst.transform.scale);
-            calls.push_back(call);
-            continue;
-        }
-
-        Transform local = inst.transform;
-        if (inst.animationAmount > 0.0f) {
-            local.rotation.z += std::sin(elapsedSeconds * 2.1f + static_cast<float>(i) * 0.4f) * inst.animationAmount;
-        }
-
-        // Humanoid arm spacing from Wicked's HumanoidComponent
-        if (idx == humanoid.boneInstances[static_cast<std::size_t>(HumanoidBone::LeftUpperArm)]) {
-            local.rotation.z -= humanoid.armSpacing * 0.785f;
-        } else if (idx == humanoid.boneInstances[static_cast<std::size_t>(HumanoidBone::RightUpperArm)]) {
-            local.rotation.z += humanoid.armSpacing * 0.785f;
-        }
-
-        // Facial expression deformations (Blink, Happy, Angry, Sad, Surprised, Lip-Sync Mouth & LookAt Eyes!)
-        const Vec2 eyeShift{
-            clamp(face.lookHorizontal * 0.014f, -0.016f, 0.016f),
-            clamp(face.lookVertical * 0.011f, -0.014f, 0.014f)};
-
-        const bool isHeadChild = (inst.followsCharacter && inst.transform.position.y >= 1.78f);
-
-        if (idx == leftIrisInstance || idx == rightIrisInstance ||
-            idx == leftPupilInstance || idx == rightPupilInstance ||
-            idx == leftHighlightAInstance || idx == rightHighlightAInstance ||
-            idx == leftHighlightBInstance || idx == rightHighlightBInstance) {
-            const bool isLeft = (idx == leftIrisInstance || idx == leftPupilInstance ||
-                                 idx == leftHighlightAInstance || idx == leftHighlightBInstance);
-            const float blink = isLeft ? face.blinkLeft : face.blinkRight;
-            const Quat& eyeDelta = isLeft ? humanoid.leftEyeDeltaRotation : humanoid.rightEyeDeltaRotation;
-            // Shift iris/pupil with both Humanoid LookAt quaternion and Expression Look presets
-            const Vec3 lookOffset = rotateVec3(eyeDelta, {0.0f, 0.0f, 0.03f}) - Vec3{0.0f, 0.0f, 0.03f};
-            local.position.x += lookOffset.x + eyeShift.x;
-            local.position.y += lookOffset.y + eyeShift.y;
-            const float surpriseShrink = (idx == leftPupilInstance || idx == rightPupilInstance)
-                                             ? (1.0f - 0.28f * face.surprised)
-                                             : 1.0f;
-            local.scale.y *= std::max(0.06f, 1.0f - blink * 0.92f) * surpriseShrink;
-            local.scale.x *= surpriseShrink;
-        } else if (idx == leftUpperLashInstance || idx == rightUpperLashInstance) {
-            const bool isLeft = (idx == leftUpperLashInstance);
-            const float side = isLeft ? -1.0f : 1.0f;
-            const float blink = isLeft ? face.blinkLeft : face.blinkRight;
-            local.position.y -= blink * 0.052f - face.surprised * 0.014f;
-            local.rotation.z += side * (face.happy * 0.18f - face.angry * 0.22f + face.sad * 0.18f);
-        } else if (idx == leftBrowInstance || idx == rightBrowInstance) {
-            const bool isLeft = (idx == leftBrowInstance);
-            const float side = isLeft ? -1.0f : 1.0f;
-            local.position.y += face.surprised * 0.022f + face.happy * 0.008f - face.angry * 0.015f;
-            // Angry tilts brows inward-down; Sad tilts brows inward-up
-            local.rotation.z += side * (-face.angry * 0.36f + face.sad * 0.32f + face.happy * 0.08f);
-        } else if (idx == mouthInstance) {
-            local.scale.x *= (1.0f + 0.55f * face.mouthWide - 0.28f * face.mouthRound);
-            local.scale.y *= (0.45f + 1.85f * face.mouthOpen);
-            local.position.y -= face.mouthOpen * 0.010f;
-        }
-
-        const Mat4 localMat = local.matrix();
-        if (!inst.followsCharacter) {
-            call.worldMatrix = localMat;
-        } else if (isHeadChild) {
-            call.worldMatrix = lastHeadMatrix * localMat;
-        } else {
-            call.worldMatrix = lastRootMatrix * localMat;
-        }
+        const Mat4 localMat = inst.transform.matrix();
+        call.worldMatrix = inst.followsCharacter ? (lastRightHandMatrix * localMat) : localMat;
         calls.push_back(call);
     }
 
-    // Append Wicked RibbonTrail draw call if active
+    // 3. Wicked RibbonTrail Spirit Slash
     if (config.ribbonTrailsEnabled && !scene.meshes[trailMeshIndex].indices.empty()) {
         ComputedDrawCall trailCall{};
         trailCall.meshIndex = trailMeshIndex;
         trailCall.materialIndex = trailMaterialIndex;
+        trailCall.vrmMaterialIndex = -1;
         trailCall.worldMatrix = Mat4::identity();
         trailCall.castsShadow = false;
         trailCall.drawOutline = false;
@@ -771,14 +650,20 @@ std::vector<ComputedDrawCall> WickedAnimeRig::buildDrawCalls(float elapsedSecond
 std::vector<CapsuleOccluder> WickedAnimeRig::buildCapsuleOccluders() const {
     std::vector<CapsuleOccluder> out;
     if (!humanoid.capsuleShadowEnabled || !config.capsuleShadowsEnabled) return out;
-    out.push_back({transformPoint(lastRootMatrix, {0.0f, 1.02f, 0.0f}),
-                   transformPoint(lastRootMatrix, {0.0f, 1.62f, 0.0f}), 0.24f});
-    out.push_back({transformPoint(lastHeadMatrix, {0.0f, 1.86f, 0.01f}),
-                   transformPoint(lastHeadMatrix, {0.0f, 2.02f, 0.01f}), 0.23f});
-    out.push_back({transformPoint(lastRootMatrix, {-0.14f, 0.08f, 0.03f}),
-                   transformPoint(lastRootMatrix, {-0.135f, 0.88f, 0.0f}), 0.11f});
-    out.push_back({transformPoint(lastRootMatrix, { 0.14f, 0.08f, 0.03f}),
-                   transformPoint(lastRootMatrix, { 0.135f, 0.88f, 0.0f}), 0.11f});
+    if (vrmCharacter && vrmCharacter->loaded) {
+        const Vec3 hips = vrmCharacter->getNodeWorldPosition(vrmCharacter->findHumanoidNode("hips"), lastRootMatrix);
+        const Vec3 chest = vrmCharacter->getNodeWorldPosition(vrmCharacter->findHumanoidNode("chest"), lastRootMatrix);
+        const Vec3 lFoot = vrmCharacter->getNodeWorldPosition(vrmCharacter->findHumanoidNode("leftFoot"), lastRootMatrix);
+        const Vec3 rFoot = vrmCharacter->getNodeWorldPosition(vrmCharacter->findHumanoidNode("rightFoot"), lastRootMatrix);
+        const Vec3 lKnee = vrmCharacter->getNodeWorldPosition(vrmCharacter->findHumanoidNode("leftLowerLeg"), lastRootMatrix);
+        const Vec3 rKnee = vrmCharacter->getNodeWorldPosition(vrmCharacter->findHumanoidNode("rightLowerLeg"), lastRootMatrix);
+        out.push_back({hips, chest, 0.14f});
+        out.push_back({headWorldPosition - Vec3{0.0f, 0.05f, 0.0f}, headWorldPosition + Vec3{0.0f, 0.06f, 0.0f}, 0.12f});
+        out.push_back({lFoot, lKnee, 0.065f});
+        out.push_back({rFoot, rKnee, 0.065f});
+    } else {
+        out.push_back({{0.0f, 0.92f, 0.0f}, {0.0f, 1.42f, 0.0f}, 0.16f});
+    }
     return out;
 }
 

@@ -77,12 +77,16 @@ void SakuraEditorLayer::OnAttach() {
     viewportSettings_.width = 860u;
     viewportSettings_.height = 484u;
     viewportSettings_.supersample2x = false; // Crisp interactive viewport speed; 2x for final suite
-    viewportSettings_.camera.position = {0.36f, 1.56f, 3.55f};
-    viewportSettings_.camera.target = {0.0f, 1.38f, 0.0f};
+    viewportSettings_.camera.position = {0.28f, 1.32f, 2.22f};
+    viewportSettings_.camera.target = {0.0f, 1.12f, 0.0f};
+    viewportSettings_.camera.verticalFovDeg = 39.0f;
     viewportSettings_.advancedAnime.sdfFaceShadowEnabled = true;
     viewportSettings_.advancedAnime.stencilSeeThroughEyes = true;
+    viewportSettings_.advancedAnime.bangOverEyeOpacity = 0.42f;
     viewportSettings_.advancedAnime.screenSpaceHairShadow = true;
     viewportSettings_.advancedAnime.kajiyaDualHairSheen = true;
+    viewportSettings_.advancedAnime.matcapAngelRingIntensity = 0.44f;
+    viewportSettings_.advancedAnime.kuwaharaBackground = true;
 
     // 2. Initialize VFX Systems (EmittedParticleSystem + HairParticleSystem + ForceField)
     emitters_.push_back(EmittedParticleSystem::makeSakuraPetalPreset());
@@ -97,10 +101,10 @@ void SakuraEditorLayer::OnAttach() {
 
     // 3. Build Hierarchical ECS Scene Graph & Animation Clip Library
     rootStageEntity_ = ecs_.createEntity("SakuraShrineStage");
-    heroineEntity_ = ecs_.createEntity("SakuraHeroine (VRM 1.0)", rootStageEntity_);
-    headEntity_ = ecs_.createEntity("Head + 2D SDF Face Rig", heroineEntity_);
-    springHairEntity_ = ecs_.createEntity("SpringBone TwinTails (18 Links)", heroineEntity_);
-    katanaEntity_ = ecs_.createEntity("SpiritKatana + RibbonTrail", heroineEntity_);
+    heroineEntity_ = ecs_.createEntity("Victoria_Rubin.vrm (CC0 VRM)", rootStageEntity_);
+    headEntity_ = ecs_.createEntity("Head + 256x256 SDF Face Map", heroineEntity_);
+    springHairEntity_ = ecs_.createEntity("VRM SpringBone Hair & Skirt", heroineEntity_);
+    katanaEntity_ = ecs_.createEntity("SpiritKatana + ArcSys Smear", heroineEntity_);
     petalEmitterEntity_ = ecs_.createEntity("SakuraPetalCanopy (Emitter)", rootStageEntity_);
     sparkEmitterEntity_ = ecs_.createEntity("SpiritSlashSparks (Emitter)", katanaEntity_);
     meadowEntity_ = ecs_.createEntity("ShrineBlossomMeadow (HairParticles)", rootStageEntity_);
@@ -170,8 +174,8 @@ void SakuraEditorLayer::OnAttach() {
                            AssetKind::ShaderGraph, shaderGraphs_[1].compileToGLSL());
     packager_.addTextAsset("ShrineDirector.lua", "scripts/ShrineDirector.lua",
                            AssetKind::LuaScript, startupScript.sourceCode);
-    packager_.addTextAsset("SakuraHeroine.vrm", "characters/SakuraHeroine.vrm",
-                           AssetKind::VrmCharacter, "{\"asset\":{\"version\":\"2.0\"},\"extensions\":{\"VRMC_vrm\":{\"specVersion\":\"1.0\"}}}");
+    packager_.addTextAsset("Victoria_Rubin.vrm", "assets/models/Victoria_Rubin.vrm",
+                           AssetKind::VrmCharacter, "{\"asset\":{\"version\":\"2.0\"},\"extensions\":{\"VRM\":{\"meta\":{\"title\":\"Victoria Rubin\",\"licenseName\":\"CC0\"}}}}");
     packager_.addTextAsset("KatanaSpiritSlash.anim", "animations/KatanaSpiritSlash.anim",
                            AssetKind::Animation, "SAKURA_ANIM_CLIP_V1:KatanaSpiritSlash:2.4s");
     packager_.addTextAsset("Voice_SakuraHeroine.wav", "audio/Voice_SakuraHeroine.wav",
@@ -542,14 +546,13 @@ void SakuraEditorLayer::DrawViewportPanel() {
         // Sleek HUD overlay pill inside top-left of 3D Viewport
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 badgeMin(imgPos.x + 10.0f, imgPos.y + 10.0f);
-        const ImVec2 badgeMax(imgPos.x + 372.0f, imgPos.y + 56.0f);
+        const ImVec2 badgeMax(imgPos.x + 432.0f, imgPos.y + 56.0f);
         dl->AddRectFilled(badgeMin, badgeMax, IM_COL32(14, 15, 24, 205), 5.0f);
         dl->AddRect(badgeMin, badgeMax, IM_COL32(236, 98, 156, 180), 5.0f);
-        char line1[128], line2[128];
-        std::snprintf(line1, sizeof(line1), "RENDER: AgX Punchy | SDF Face + See-Through Bangs ON");
-        std::snprintf(line2, sizeof(line2), "VFX Alive: %u Particles + %zu Meadow Strands | 60.0 FPS",
-                      emitters_[0].getStatistics().aliveCount + emitters_[1].getStatistics().aliveCount + emitters_[2].getStatistics().aliveCount,
-                      meadowHair_.strands().size());
+        char line1[144], line2[144];
+        std::snprintf(line1, sizeof(line1), "VRM: Victoria Rubin (20.7K vtx / 16 MToon) | SDF Face + Stencil Bangs");
+        std::snprintf(line2, sizeof(line2), "Kuwahara BG + Angel Ring ON | %u VFX Particles | 60.0 FPS",
+                      emitters_[0].getStatistics().aliveCount + emitters_[1].getStatistics().aliveCount + emitters_[2].getStatistics().aliveCount);
         dl->AddText(ImVec2(badgeMin.x + 8.0f, badgeMin.y + 6.0f), IM_COL32(252, 205, 228, 255), line1);
         dl->AddText(ImVec2(badgeMin.x + 8.0f, badgeMin.y + 26.0f), IM_COL32(155, 228, 255, 255), line2);
     }
@@ -563,47 +566,52 @@ void SakuraEditorLayer::DrawInspectorPanel() {
     if (const NameComponent* nm = ecs_.names.get(selectedEntity_)) {
         ImGui::TextColored(ImVec4(0.98f, 0.54f, 0.76f, 1.0f), "Entity #%u: %s", selectedEntity_, nm->name.c_str());
     }
+    if (rig_.vrmCharacter != nullptr) {
+        std::size_t vCount = 0u;
+        for (const auto& m : rig_.vrmCharacter->meshes) vCount += m.restVertices.size();
+        ImGui::TextDisabled("Asset: %s (%s) | %zu Verts | %zu MorphBinds | %zu Mats",
+                            rig_.vrmCharacter->title.c_str(), rig_.vrmCharacter->licenseName.c_str(),
+                            vCount, rig_.vrmCharacter->morphBindings.size(),
+                            rig_.vrmCharacter->materials.size());
+    }
     ImGui::Separator();
 
-    if (TransformComponent* tr = ecs_.transforms.get(selectedEntity_)) {
-        if (ImGui::CollapsingHeader("TransformComponent", ImGuiTreeNodeFlags_DefaultOpen)) {
-            ImGui::DragFloat3("Position", &tr->translationLocal.x, 0.02f);
-            ImGui::DragFloat3("Scale", &tr->scaleLocal.x, 0.02f, 0.05f, 10.0f);
-        }
-    }
-
-    if (ImGui::CollapsingHeader("VRM ExpressionComponent & Lip-Sync", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader("FFT / MFCC Formant Lip-Sync & VRM BlendShapes", ImGuiTreeNodeFlags_DefaultOpen)) {
         float happy = rig_.expressions.getPresetWeight(anime::ExpressionPreset::Happy);
         float angry = rig_.expressions.getPresetWeight(anime::ExpressionPreset::Angry);
-        float surprised = rig_.expressions.getPresetWeight(anime::ExpressionPreset::Surprised);
         float blink = rig_.expressions.getPresetWeight(anime::ExpressionPreset::Blink);
-        if (ImGui::SliderFloat("Happy (Joy)", &happy, 0.0f, 1.0f)) rig_.expressions.setPresetWeight(anime::ExpressionPreset::Happy, happy);
+        if (ImGui::SliderFloat("Joy / Happy", &happy, 0.0f, 1.0f)) rig_.expressions.setPresetWeight(anime::ExpressionPreset::Happy, happy);
         if (ImGui::SliderFloat("Angry", &angry, 0.0f, 1.0f)) rig_.expressions.setPresetWeight(anime::ExpressionPreset::Angry, angry);
-        if (ImGui::SliderFloat("Surprised", &surprised, 0.0f, 1.0f)) rig_.expressions.setPresetWeight(anime::ExpressionPreset::Surprised, surprised);
         if (ImGui::SliderFloat("Blink", &blink, 0.0f, 1.0f)) rig_.expressions.setPresetWeight(anime::ExpressionPreset::Blink, blink);
 
         const auto& ls = audio_.latestLipSync();
-        ImGui::TextDisabled("Live Audio Formant Visemes (Voice RMS %.2f):", ls.rmsEnvelope);
-        ImGui::ProgressBar(ls.weightAa, ImVec2(-1.0f, 13.0f), "Aa (Open)");
-        ImGui::ProgressBar(ls.weightIh, ImVec2(-1.0f, 13.0f), "Ih (Smile)");
-        ImGui::ProgressBar(ls.weightUu, ImVec2(-1.0f, 13.0f), "Ou (Round)");
+        ImGui::Text("512-pt FFT + 13-MFCC: [%s] F1=%.0fHz F2=%.0fHz",
+                    ls.dominantPhoneme, ls.estimatedF1Hz, ls.estimatedF2Hz);
+        ImGui::ProgressBar(ls.weightAa, ImVec2(-1.0f, 12.0f), "Aa");
+        ImGui::ProgressBar(ls.weightIh, ImVec2(-1.0f, 12.0f), "Ih");
+        ImGui::ProgressBar(ls.weightUu, ImVec2(-1.0f, 12.0f), "Uu");
+        ImGui::ProgressBar(ls.weightEe, ImVec2(-1.0f, 12.0f), "Ee");
+        ImGui::ProgressBar(ls.weightOh, ImVec2(-1.0f, 12.0f), "Oh");
     }
 
-    if (ImGui::CollapsingHeader("AAA Anime & Wicked Cartoon Shading", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::Checkbox("2D SDF Face Shadow Threshold", &viewportSettings_.advancedAnime.sdfFaceShadowEnabled);
-        ImGui::Checkbox("Stencil See-Through Eyes/Brows", &viewportSettings_.advancedAnime.stencilSeeThroughEyes);
-        ImGui::SliderFloat("Bang Peek Opacity", &viewportSettings_.advancedAnime.bangOverEyeOpacity, 0.15f, 0.90f);
-        ImGui::Checkbox("Screen-Space Hair Cast Shadow", &viewportSettings_.advancedAnime.screenSpaceHairShadow);
-        ImGui::Checkbox("Kajiya Dual-Shift Hair Sheen", &viewportSettings_.advancedAnime.kajiyaDualHairSheen);
-        ImGui::Checkbox("Halftone Shadow Screentones", &viewportSettings_.advancedAnime.halftoneScreentones);
-        ImGui::SliderFloat("Sobel Outline Width", &rig_.config.outlineThickness, 0.5f, 3.0f);
+    if (ImGui::CollapsingHeader("AAA Anime Shading & Smooth-Normal Outlines", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::Checkbox("256x256 2D SDF Face Shadow", &viewportSettings_.advancedAnime.sdfFaceShadowEnabled);
+        ImGui::Checkbox("Stencil See-Through Bangs (0x01)", &viewportSettings_.advancedAnime.stencilSeeThroughEyes);
+        ImGui::SliderFloat("Bang Alpha (0.35-0.55)", &viewportSettings_.advancedAnime.bangOverEyeOpacity, 0.35f, 0.55f);
+        ImGui::Checkbox("Depth-Offset Hair Fringe Shadow", &viewportSettings_.advancedAnime.screenSpaceHairShadow);
+        ImGui::Checkbox("Kajiya Dual-Shift + MatCap Ring", &viewportSettings_.advancedAnime.kajiyaDualHairSheen);
+        ImGui::SliderFloat("Smooth-Normal Outline Width", &rig_.config.outlineThickness, 0.5f, 2.5f);
     }
 
-    if (ImGui::CollapsingHeader("SpringPhysics & EmittedParticle VFX", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::SliderFloat("Spring Stiffness", &rig_.config.springStiffnessMultiplier, 0.2f, 2.5f);
-        ImGui::SliderFloat("Weather Wind Speed", &weather_.windSpeed, 0.0f, 4.0f);
-        ImGui::SliderFloat("Sakura Emit / sec", &emitters_[0].emitRatePerSec, 0.0f, 120.0f);
-        ImGui::SliderFloat("Vortex ForceField", &forceFields_[0].gravity, -4.0f, 4.0f);
+    if (ImGui::CollapsingHeader("ArcSys Foreshortening, Smear & Post-FX", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (rig_.vrmCharacter != nullptr) {
+            ImGui::Checkbox("Guilty-Gear Foreshortening", &rig_.vrmCharacter->arcSysModifier.enablePerspectiveForeshortening);
+            ImGui::Checkbox("Motion-Vector Smear Extrude", &rig_.vrmCharacter->arcSysModifier.enableMotionSmearFrames);
+        }
+        ImGui::Checkbox("Sword Slash Action Pose", &rig_.swordSlashActionMode);
+        ImGui::Checkbox("Kuwahara Painterly Background", &viewportSettings_.advancedAnime.kuwaharaBackground);
+        ImGui::Checkbox("Manga Halftone Screentones", &viewportSettings_.advancedAnime.halftoneScreentones);
+        ImGui::Checkbox("2-Frame B&W Impact Flash", &viewportSettings_.advancedAnime.impactFrameFlash);
     }
 
     ImGui::End();

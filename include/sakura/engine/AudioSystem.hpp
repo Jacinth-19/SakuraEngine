@@ -73,14 +73,18 @@ struct SoundInstance {
     SoundInstance3D spatial{};
 };
 
-// Real-time Japanese 5-vowel (Aa, Ih, Uu, Ee, Oh) formant lip-sync telemetry
+// Feature #7: Real-time 512-pt Radix-2 FFT + 20-Band Mel Filterbank + 13-Coeff MFCC + F1/F2 Formant Classifier
 struct VoiceLipSyncFrame {
     float rmsEnvelope = 0.0f;
+    float estimatedF1Hz = 0.0f;
+    float estimatedF2Hz = 0.0f;
     float weightAa = 0.0f;
     float weightIh = 0.0f;
     float weightUu = 0.0f;
     float weightEe = 0.0f;
     float weightOh = 0.0f;
+    const char* dominantPhoneme = "Sil";
+    std::array<float, 13> mfcc{};
     std::array<float, 32> spectrumBins{};
 };
 
@@ -120,12 +124,12 @@ public:
 
     // Mixes dt seconds of stereo audio, applies 3D panning + Schroeder reverb, and computes FFT Lip-Sync!
     void mixFrame(float dt, anime::ExpressionComponent* driveExpressions = nullptr);
+    void analyzeFormantLipSync(const std::vector<float>& voiceMono, std::uint32_t sampleRate);
 
     const VoiceLipSyncFrame& latestLipSync() const noexcept { return lipSync_; }
     const std::vector<float>& recentMixedWaveform() const noexcept { return recentMixedMono_; }
 
 private:
-    void analyzeFormantLipSync(const std::vector<float>& voiceMono, std::uint32_t sampleRate);
 
     std::vector<SoundResource> sounds_;
     std::vector<SoundInstance> instances_;

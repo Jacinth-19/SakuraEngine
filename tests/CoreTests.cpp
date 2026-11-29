@@ -343,6 +343,108 @@ void testVfxShaderGraphAudioLuaNetAndPackager() {
     require(app.GetFramebufferRGBA().size() == 640u * 360u * 4u, "Walnut Editor software framebuffer render failed");
 }
 
+void testPhase3AdvancedVrmAndAnimeSuite() {
+    using namespace sakura;
+    // 1. Real VRM Character Loader + Embedded RGBA Textures + Morphs + Humanoid Bones + SpringBones
+    anime::WickedAnimeRig rig = anime::WickedAnimeRig::createShowcase();
+    const auto& vrm = rig.vrmCharacter;
+    require(vrm != nullptr && vrm->loaded, "Failed to load real Victoria_Rubin.vrm character asset");
+    std::size_t totalVerts = 0u, totalMorphs = 0u;
+    for (const auto& m : vrm->meshes) {
+        totalVerts += m.restVertices.size();
+        totalMorphs += m.morphTargets.size();
+    }
+    require(totalVerts > 15000u, "VRM vertex count unexpectedly small");
+    require(vrm->materials.size() >= 16u && vrm->textures.size() >= 20u, "VRM materials/textures missing");
+    require(totalMorphs >= 40u, "VRM facial morph targets missing");
+    require(vrm->findHumanoidNode("head") >= 0 && vrm->findHumanoidNode("rightHand") >= 0, "VRM humanoid head/hand bones missing");
+    require(!vrm->springChains.empty(), "VRM secondaryAnimation SpringBone chains missing");
+
+    // 2. 256x256 2D SDF Face Threshold Shadow Map interpolated by (dot(headForward, L), dot(headRight, L))
+    const Vec3 headPos{0.0f, 1.54f, 0.0f};
+    const Vec3 headFwd{0.0f, 0.0f, 1.0f};
+    const Vec3 headRight{1.0f, 0.0f, 0.0f};
+    const float frontLit = vrm->sdfFaceMap.evaluateShadow(
+        {0.03f, 1.53f, 0.06f}, headPos, headFwd, headRight, normalize(Vec3{0.0f, 0.1f, 1.0f}), 0.05f, 0.095f, 0.115f);
+    const float backShadow = vrm->sdfFaceMap.evaluateShadow(
+        {0.03f, 1.53f, 0.06f}, headPos, headFwd, headRight, normalize(Vec3{0.0f, 0.1f, -1.0f}), 0.05f, 0.095f, 0.115f);
+    const float rightSideLitOnRightCheek = vrm->sdfFaceMap.evaluateShadow(
+        {0.05f, 1.53f, 0.05f}, headPos, headFwd, headRight, normalize(Vec3{1.0f, 0.0f, 0.0f}), 0.04f, 0.095f, 0.115f);
+    const float rightSideShadowOnLeftCheek = vrm->sdfFaceMap.evaluateShadow(
+        {-0.05f, 1.53f, 0.05f}, headPos, headFwd, headRight, normalize(Vec3{1.0f, 0.0f, 0.0f}), 0.04f, 0.095f, 0.115f);
+    require(frontLit > 0.85f && backShadow < 0.15f, "2D SDF face threshold front/back response invalid");
+    require(rightSideLitOnRightCheek > rightSideShadowOnLeftCheek + 0.35f,
+            "2D SDF face threshold lateral cheek shadow asymmetry invalid");
+
+    // 3. Smooth-Normal Baking across Hard Edges + R/G/B Channel Masks
+    MeshData hardCube{};
+    auto addQuadVertex = [&](Vec3 p, Vec3 n) {
+        Vertex v{};
+        v.position[0] = p.x; v.position[1] = p.y; v.position[2] = p.z;
+        v.normal[0] = n.x; v.normal[1] = n.y; v.normal[2] = n.z;
+        hardCube.vertices.push_back(v);
+    };
+    addQuadVertex({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f});
+    addQuadVertex({0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f});
+    addQuadVertex({-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f});
+    addQuadVertex({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
+    addQuadVertex({0.0f, 0.0f, -1.0f}, {1.0f, 0.0f, 0.0f});
+    addQuadVertex({0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
+    hardCube.indices = {0, 1, 2, 3, 4, 5};
+    anime::bakeSmoothOutlineNormalsAndMasks(hardCube.vertices, hardCube.indices,
+                                            hardCube.smoothNormals, hardCube.outlineMasks, nullptr);
+    require(hardCube.smoothNormals.size() == 6u && hardCube.outlineMasks.size() == 6u, "Smooth-normal arrays not populated");
+    require(dot(hardCube.smoothNormals[0], hardCube.smoothNormals[3]) > 0.999f,
+            "Gapless smooth-normal baking failed to unify split hard-edge seam normals");
+    require(hardCube.smoothNormals[0].x > 0.65f && hardCube.smoothNormals[0].z > 0.65f,
+            "Smooth-normal direction did not average perpendicular face normals");
+
+    // 4. Real-Time 512-Point Radix-2 FFT + 20-Band Mel + 13-Coeff MFCC + F1/F2 Formant Classifier
+    AudioEngine fftAudio{};
+    auto testTwoFormantVowel = [&](float f1Hz, float f2Hz) {
+        constexpr std::size_t N = 512u;
+        constexpr std::uint32_t SR = 22050u;
+        std::vector<float> buf(N, 0.0f);
+        for (std::size_t i = 0; i < N; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(SR);
+            buf[i] = 0.45f * std::sin(2.0f * 3.14159265f * f1Hz * t) +
+                     0.35f * std::sin(2.0f * 3.14159265f * f2Hz * t);
+        }
+        for (int iter = 0; iter < 12; ++iter) {
+            fftAudio.analyzeFormantLipSync(buf, SR);
+        }
+        return fftAudio.latestLipSync();
+    };
+    const auto lsAa = testTwoFormantVowel(780.0f, 1240.0f);
+    require(std::string(lsAa.dominantPhoneme) == "Aa" && lsAa.weightAa > 0.45f,
+            "FFT/MFCC classifier failed to identify /a/ (Aa) formant pair (780Hz, 1240Hz)");
+    const auto lsIh = testTwoFormantVowel(300.0f, 2280.0f);
+    require(std::string(lsIh.dominantPhoneme) == "Ih" && lsIh.weightIh > 0.45f,
+            "FFT/MFCC classifier failed to identify /i/ (Ih) formant pair (300Hz, 2280Hz)");
+    require(std::abs(lsIh.mfcc[1]) > 0.01f || std::abs(lsIh.mfcc[2]) > 0.01f,
+            "13-coefficient DCT-II MFCC vector was all zeros");
+
+    // 5. End-to-End VRM Showcase Rig + Stencil See-Through Bangs + Fringe Shadow + Kuwahara + Smear Render Verification
+    rig.swordSlashActionMode = true;
+    vrm->arcSysModifier.enablePerspectiveForeshortening = true;
+    vrm->arcSysModifier.enableMotionSmearFrames = true;
+    rig.stepSimulation(1.0f / 60.0f, 2.0f, {0.25f, 1.35f, 2.2f});
+    renderer::SoftwareRenderer sw{};
+    renderer::RenderFrameSettings rs{};
+    rs.width = 160u;
+    rs.height = 90u;
+    rs.supersample2x = false;
+    rs.camera = {{0.25f, 1.35f, 2.2f}, {0.0f, 1.12f, 0.0f}, 40.0f};
+    rs.advancedAnime.kuwaharaBackground = true;
+    rs.advancedAnime.halftoneScreentones = true;
+    rs.advancedAnime.impactFrameFlash = true;
+    rs.advancedAnime.impactFrameInverted = true;
+    const auto img = sw.renderFrame(rig, rs);
+    require(img.width == 160u && img.height == 90u && img.pixels.size() == 160u * 90u * 4u,
+            "Phase-3 full VRM + Post-FX render failed");
+    vrm->arcSysModifier = anime::ArcSysBoneSmearModifier{};
+}
+
 } // namespace
 
 int main() {
@@ -353,7 +455,8 @@ int main() {
         testWickedAnimeSystems();
         testECSAnimationAndRetargeting();
         testVfxShaderGraphAudioLuaNetAndPackager();
-        std::cout << "SakuraEngine core + Wicked anime + VFX + ShaderGraph + Audio + Lua + Net + Packager + Walnut tests passed\n";
+        testPhase3AdvancedVrmAndAnimeSuite();
+        std::cout << "SakuraEngine core + Wicked anime + Real VRM + SDF/Stencil/Kajiya/SmoothNormal/Smear/FFT-MFCC/Kuwahara + Walnut tests passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

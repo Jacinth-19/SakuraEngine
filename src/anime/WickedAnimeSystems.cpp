@@ -213,25 +213,20 @@ void ExpressionComponent::update(float dtSeconds) noexcept {
         }
     }
 
-    // 3. Procedural talking / lip-sync phoneme cycler (Aa, Ih, Ou, Ee, Oh without consecutive repeats)
+    // 3. Deterministic Japanese vowel articulation envelope when standalone `forceTalking` is active
+    //    (Real-time voice audio uses AudioEngine::analyzeFormantLipSync 512-pt Radix-2 FFT + 13-coeff MFCC + F1/F2 formants!)
     const std::array<ExpressionPreset, 5> phonemes{
         ExpressionPreset::Aa, ExpressionPreset::Ih, ExpressionPreset::Ou,
         ExpressionPreset::Ee, ExpressionPreset::Oh};
     if (forceTalking) {
-        talkingTimer += dtSeconds * 6.5f;
-        if (talkingTimer >= 1.0f) {
-            talkingTimer -= 1.0f;
-            std::array<ExpressionPreset, 4> candidates{};
-            std::size_t cCount = 0;
-            for (ExpressionPreset p : phonemes) {
-                if (p != currentTalkingPhoneme && cCount < candidates.size()) {
-                    candidates[cCount++] = p;
-                }
-            }
-            const auto pick = static_cast<std::size_t>(nextRandom01(rngState) * static_cast<float>(cCount)) % cCount;
-            currentTalkingPhoneme = candidates[pick];
-        }
-        const float wave = std::sin(talkingTimer * std::numbers::pi_v<float>);
+        static constexpr std::array<ExpressionPreset, 6> phraseVowels{
+            ExpressionPreset::Aa, ExpressionPreset::Ou, ExpressionPreset::Aa,
+            ExpressionPreset::Ee, ExpressionPreset::Ih, ExpressionPreset::Oh};
+        talkingTimer += dtSeconds * 5.2f;
+        const std::size_t sylIdx = static_cast<std::size_t>(std::floor(talkingTimer)) % phraseVowels.size();
+        const float sylPhase = talkingTimer - std::floor(talkingTimer);
+        currentTalkingPhoneme = phraseVowels[sylIdx];
+        const float wave = std::sin(sylPhase * std::numbers::pi_v<float>);
         for (ExpressionPreset p : phonemes) {
             const int idx = presetIndices[static_cast<std::size_t>(p)];
             if (idx >= 0 && static_cast<std::size_t>(idx) < expressions.size()) {

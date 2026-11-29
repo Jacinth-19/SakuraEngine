@@ -99,7 +99,8 @@ void main() {
     mat3 normalMat = transpose(inverse(mat3(modelMat)));
     vec3 worldNrm = normalize(normalMat * nrm);
 
-    float width = mat.outlineColorFactor.w * scene.renderParams0.y;
+    float width = mat.outlineColorFactor.w * scene.renderParams0.y * max(inColor.r, 0.0);
+    float zBias = inColor.g;
     float mode = mat.params1.z;
     if (pc.pad0 != 0u) {
         float dist = length(scene.cameraPos.xyz - worldPos.xyz);
@@ -113,5 +114,7 @@ void main() {
     }
 
     outUV = inUV;
-    gl_Position = scene.viewProj * worldPos;
+    vec4 clip = scene.viewProj * worldPos;
+    clip.z += zBias * clip.w;
+    gl_Position = clip;
 }

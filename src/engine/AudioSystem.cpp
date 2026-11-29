@@ -409,7 +409,8 @@ void AudioEngine::mixFrame(float dt, anime::ExpressionComponent* driveExpression
 
     analyzeFormantLipSync(voiceCapture, mixRate);
 
-    if (driveExpressions != nullptr && lipSync_.rmsEnvelope > 0.015f) {
+    if (driveExpressions != nullptr) {
+        driveExpressions->forceTalking = false; // Driven by real FFT/MFCC classifier instead of random cycling!
         driveExpressions->setPresetWeight(anime::ExpressionPreset::Aa, lipSync_.weightAa);
         driveExpressions->setPresetWeight(anime::ExpressionPreset::Ih, lipSync_.weightIh);
         driveExpressions->setPresetWeight(anime::ExpressionPreset::Ou, lipSync_.weightUu);
@@ -419,71 +420,175 @@ void AudioEngine::mixFrame(float dt, anime::ExpressionComponent* driveExpression
 }
 
 void AudioEngine::analyzeFormantLipSync(const std::vector<float>& voiceMono, std::uint32_t sampleRate) {
-    constexpr std::size_t N = 256u;
-    if (voiceMono.size() < N) {
+    // Feature #7: 512-point Radix-2 Cooley-Tukey FFT + 20-Band Mel Filterbank + 13-Coeff DCT-II MFCC + F1/F2 Classifier
+    constexpr std::size_t N = 512u;
+    if (voiceMono.empty() || sampleRate == 0u) {
         lipSync_ = {};
         return;
     }
 
+    // Zero-pad or window up to N=512 samples with pre-emphasis (x'[n] = x[n] - 0.97*x[n-1]) + Hann window
+    std::array<float, N> re{};
+    std::array<float, N> im{};
+    const std::size_t avail = std::min(voiceMono.size(), N);
     float sqSum = 0.0f;
-    for (std::size_t i = 0; i < N; ++i) {
-        sqSum += voiceMono[i] * voiceMono[i];
+    for (std::size_t n = 0; n < avail; ++n) {
+        sqSum += voiceMono[n] * voiceMono[n];
+        const float pre = voiceMono[n] - ((n > 0u) ? 0.95f * voiceMono[n - 1u] : 0.0f);
+        const float hann = 0.5f * (1.0f - std::cos(6.2831853f * static_cast<float>(n) / static_cast<float>(N - 1u)));
+        re[n] = pre * hann;
     }
-    const float rms = std::sqrt(sqSum / static_cast<float>(N));
-    lipSync_.rmsEnvelope = saturate(rms * 3.2f);
+    const float rms = std::sqrt(sqSum / static_cast<float>(std::max<std::size_t>(avail, 1u)));
+    const float targetRms = saturate(rms * 3.4f);
+    lipSync_.rmsEnvelope = lerp(lipSync_.rmsEnvelope, targetRms, 0.55f);
 
-    // 32-bin Hann-windowed DFT covering 0 .. ~3.4kHz vocal formant region
-    const float binHz = static_cast<float>(sampleRate) / static_cast<float>(N);
-    for (std::size_t k = 0; k < lipSync_.spectrumBins.size(); ++k) {
-        const std::size_t bin = k + 1u; // ~86 Hz steps
-        float re = 0.0f;
-        float im = 0.0f;
-        for (std::size_t n = 0; n < N; ++n) {
-            const float hann = 0.5f * (1.0f - std::cos(6.2831853f * static_cast<float>(n) / static_cast<float>(N - 1u)));
-            const float x = voiceMono[n] * hann;
-            const float ang = 6.2831853f * static_cast<float>(bin * n) / static_cast<float>(N);
-            re += x * std::cos(ang);
-            im -= x * std::sin(ang);
+    // In-place Radix-2 Bit-Reversal Permutation + Butterfly FFT (N = 512 = 2^9)
+    for (std::size_t i = 1u, j = 0u; i < N; ++i) {
+        std::size_t bit = N >> 1u;
+        for (; (j & bit) != 0u; bit >>= 1u) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
         }
-        lipSync_.spectrumBins[k] = std::sqrt(re * re + im * im) / static_cast<float>(N * 0.25f);
     }
-
-    auto bandEnergy = [&](float hzLow, float hzHigh) -> float {
-        float sum = 0.0f;
-        for (std::size_t k = 0; k < lipSync_.spectrumBins.size(); ++k) {
-            const float f = static_cast<float>(k + 1u) * binHz;
-            if (f >= hzLow && f <= hzHigh) {
-                sum += lipSync_.spectrumBins[k];
+    for (std::size_t len = 2u; len <= N; len <<= 1u) {
+        const float ang = -6.2831853f / static_cast<float>(len);
+        const float wlenRe = std::cos(ang);
+        const float wlenIm = std::sin(ang);
+        for (std::size_t i = 0u; i < N; i += len) {
+            float wRe = 1.0f, wIm = 0.0f;
+            const std::size_t half = len >> 1u;
+            for (std::size_t j = 0u; j < half; ++j) {
+                const float uRe = re[i + j], uIm = im[i + j];
+                const float vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
+                const float vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
+                re[i + j] = uRe + vRe;
+                im[i + j] = uIm + vIm;
+                re[i + j + half] = uRe - vRe;
+                im[i + j + half] = uIm - vIm;
+                const float nextWRe = wRe * wlenRe - wIm * wlenIm;
+                wIm = wRe * wlenIm + wIm * wlenRe;
+                wRe = nextWRe;
             }
         }
-        return sum;
-    };
+    }
+
+    constexpr std::size_t kHalf = N / 2u;
+    std::array<float, kHalf> mag{};
+    const float binHz = static_cast<float>(sampleRate) / static_cast<float>(N);
+    for (std::size_t k = 0; k < kHalf; ++k) {
+        mag[k] = std::sqrt(re[k] * re[k] + im[k] * im[k]) / static_cast<float>(N * 0.25f);
+    }
+    for (std::size_t b = 0; b < lipSync_.spectrumBins.size(); ++b) {
+        const std::size_t k0 = b * 2u + 1u;
+        lipSync_.spectrumBins[b] = (k0 + 1u < kHalf) ? 0.5f * (mag[k0] + mag[k0 + 1u]) : 0.0f;
+    }
+
+    // 20-Band Triangular Mel-Filterbank (150 Hz .. 4200 Hz) + DCT-II -> 13 MFCCs
+    auto hzToMel = [](float hz) { return 2595.0f * std::log10(1.0f + hz / 700.0f); };
+    auto melToHz = [](float mel) { return 700.0f * (std::pow(10.0f, mel / 2595.0f) - 1.0f); };
+    constexpr int kMelBands = 20;
+    const float melMin = hzToMel(150.0f);
+    const float melMax = hzToMel(std::min(4200.0f, static_cast<float>(sampleRate) * 0.48f));
+    std::array<float, kMelBands + 2> bandHz{};
+    for (int m = 0; m < kMelBands + 2; ++m) {
+        bandHz[static_cast<std::size_t>(m)] = melToHz(melMin + (melMax - melMin) * static_cast<float>(m) / static_cast<float>(kMelBands + 1));
+    }
+
+    std::array<float, kMelBands> logMel{};
+    for (int m = 0; m < kMelBands; ++m) {
+        const float fLeft = bandHz[static_cast<std::size_t>(m)];
+        const float fCenter = bandHz[static_cast<std::size_t>(m + 1)];
+        const float fRight = bandHz[static_cast<std::size_t>(m + 2)];
+        float energy = 1.0e-7f;
+        for (std::size_t k = 1u; k < kHalf; ++k) {
+            const float f = static_cast<float>(k) * binHz;
+            if (f >= fLeft && f <= fCenter) {
+                energy += mag[k] * mag[k] * ((f - fLeft) / std::max(fCenter - fLeft, 1.0f));
+            } else if (f > fCenter && f <= fRight) {
+                energy += mag[k] * mag[k] * ((fRight - f) / std::max(fRight - fCenter, 1.0f));
+            }
+        }
+        logMel[static_cast<std::size_t>(m)] = std::log(energy);
+    }
+
+    for (std::size_t c = 0; c < lipSync_.mfcc.size(); ++c) {
+        float sum = 0.0f;
+        for (int m = 0; m < kMelBands; ++m) {
+            sum += logMel[static_cast<std::size_t>(m)] *
+                   std::cos(3.14159265f * static_cast<float>(c) * (static_cast<float>(m) + 0.5f) / static_cast<float>(kMelBands));
+        }
+        lipSync_.mfcc[c] = sum * std::sqrt(2.0f / static_cast<float>(kMelBands));
+    }
 
     if (lipSync_.rmsEnvelope < 0.02f) {
-        lipSync_.weightAa = lipSync_.weightIh = lipSync_.weightUu = lipSync_.weightEe = lipSync_.weightOh = 0.0f;
+        lipSync_.weightAa *= 0.65f;
+        lipSync_.weightIh *= 0.65f;
+        lipSync_.weightUu *= 0.65f;
+        lipSync_.weightEe *= 0.65f;
+        lipSync_.weightOh *= 0.65f;
+        lipSync_.dominantPhoneme = "Sil";
         return;
     }
 
-    // Formant classification across Japanese 5 vowels (F1 low-band vs F2 mid/high-band)
-    const float eLow = bandEnergy(240.0f, 430.0f);   // Uu / Ih F1
-    const float eMid1 = bandEnergy(440.0f, 640.0f);  // Ee / Oh F1
-    const float eOpen = bandEnergy(700.0f, 1050.0f); // Aa F1 + Oh F2
-    const float eMid2 = bandEnergy(1100.0f, 1550.0f);// Aa / Uu F2
-    const float eHigh = bandEnergy(1800.0f, 2650.0f);// Ih / Ee F2
+    // Spectral-centroid-smoothed Peak Formant Finder for F1 (230..980 Hz) & F2 (980..2950 Hz)
+    auto findFormantPeakHz = [&](float lowHz, float highHz) -> float {
+        float weightedHz = 0.0f, totalW = 1.0e-6f;
+        float peakVal = 0.0f, peakHz = 0.5f * (lowHz + highHz);
+        for (std::size_t k = 1u; k + 1u < kHalf; ++k) {
+            const float f = static_cast<float>(k) * binHz;
+            if (f < lowHz || f > highHz) continue;
+            const float smoothed = 0.25f * mag[k - 1u] + 0.50f * mag[k] + 0.25f * mag[k + 1u];
+            const float w = smoothed * smoothed;
+            weightedHz += f * w;
+            totalW += w;
+            if (smoothed > peakVal) { peakVal = smoothed; peakHz = f; }
+        }
+        return lerp(weightedHz / totalW, peakHz, 0.65f);
+    };
 
-    const float rawAa = eOpen * (0.4f + eMid2);
-    const float rawIh = eLow * eHigh * 1.6f;
-    const float rawUu = eLow * (0.35f + eMid2) * std::max(0.1f, 1.0f - eHigh);
-    const float rawEe = eMid1 * eHigh * 1.5f;
-    const float rawOh = eMid1 * eOpen * 1.4f;
-    const float norm = std::max(rawAa + rawIh + rawUu + rawEe + rawOh, 1.0e-4f);
-    const float mouthOpen = saturate(lipSync_.rmsEnvelope * 1.35f);
+    const float f1 = findFormantPeakHz(230.0f, 980.0f);
+    const float f2 = findFormantPeakHz(980.0f, 2950.0f);
+    lipSync_.estimatedF1Hz = f1;
+    lipSync_.estimatedF2Hz = f2;
 
-    lipSync_.weightAa = saturate((rawAa / norm) * mouthOpen * 1.35f);
-    lipSync_.weightIh = saturate((rawIh / norm) * mouthOpen * 1.35f);
-    lipSync_.weightUu = saturate((rawUu / norm) * mouthOpen * 1.35f);
-    lipSync_.weightEe = saturate((rawEe / norm) * mouthOpen * 1.35f);
-    lipSync_.weightOh = saturate((rawOh / norm) * mouthOpen * 1.35f);
+    // Calibrated Japanese 5-Vowel (F1, F2) + MFCC Spectral Tilt C1 Classifier:
+    //   Aa: F1 ~ 780 Hz, F2 ~ 1240 Hz
+    //   Ih: F1 ~ 310 Hz, F2 ~ 2320 Hz
+    //   Uu: F1 ~ 340 Hz, F2 ~ 1050 Hz
+    //   Ee: F1 ~ 490 Hz, F2 ~ 1960 Hz
+    //   Oh: F1 ~ 510 Hz, F2 ~ 960 Hz
+    auto vowelScore = [&](float protoF1, float protoF2, float c1Sign) -> float {
+        const float d1 = (f1 - protoF1) / 185.0f;
+        const float d2 = (f2 - protoF2) / 360.0f;
+        const float mfccBoost = 1.0f + 0.12f * clamp(lipSync_.mfcc[1] * c1Sign * 0.1f, -0.5f, 0.8f);
+        return std::exp(-0.5f * (d1 * d1 + d2 * d2)) * mfccBoost;
+    };
+
+    const std::array<float, 5> scores{{
+        vowelScore(780.0f, 1240.0f,  1.0f), // Aa
+        vowelScore(310.0f, 2320.0f, -1.0f), // Ih
+        vowelScore(340.0f, 1050.0f,  0.5f), // Uu
+        vowelScore(490.0f, 1960.0f, -0.7f), // Ee
+        vowelScore(510.0f,  960.0f,  0.8f), // Oh
+    }};
+    float sumS = 1.0e-5f;
+    std::size_t bestIdx = 0u;
+    for (std::size_t i = 0; i < 5u; ++i) {
+        sumS += scores[i];
+        if (scores[i] > scores[bestIdx]) bestIdx = i;
+    }
+    static constexpr std::array<const char*, 5> kNames{{"Aa", "Ih", "Uu", "Ee", "Oh"}};
+    lipSync_.dominantPhoneme = kNames[bestIdx];
+
+    const float openGain = saturate(lipSync_.rmsEnvelope * 1.45f);
+    // Coarticulation attack/release smoothing for organic anime mouth animation
+    lipSync_.weightAa = lerp(lipSync_.weightAa, saturate((scores[0] / sumS) * openGain * 1.35f), 0.52f);
+    lipSync_.weightIh = lerp(lipSync_.weightIh, saturate((scores[1] / sumS) * openGain * 1.35f), 0.52f);
+    lipSync_.weightUu = lerp(lipSync_.weightUu, saturate((scores[2] / sumS) * openGain * 1.35f), 0.52f);
+    lipSync_.weightEe = lerp(lipSync_.weightEe, saturate((scores[3] / sumS) * openGain * 1.35f), 0.52f);
+    lipSync_.weightOh = lerp(lipSync_.weightOh, saturate((scores[4] / sumS) * openGain * 1.35f), 0.52f);
 }
 
 } // namespace sakura

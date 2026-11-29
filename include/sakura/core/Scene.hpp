@@ -106,6 +106,9 @@ struct MeshData {
     std::string name;
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
+    // Baked seam-free smooth normals (TEXCOORD_1/Tangent equivalent) + Vertex-Color Outline Masks (R=width, G=zBias, B=shadowBias)
+    std::vector<Vec3> smoothNormals;
+    std::vector<Vec3> outlineMasks;
 };
 
 struct Transform {

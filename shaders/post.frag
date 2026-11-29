@@ -553,9 +553,43 @@ void main() {
         col = clamp(col + gn * pp.colorGrade2.z, 0.0, 1.0);
     }
 
-    // Optional Manga Radial Speed-Lines & Shadow Screentone Overlay (pp.flags.w >= 2u)
+    // Optional Kuwahara Background Filter, Rotated Halftone Screentones, Speed-Lines & 2-Frame Impact Flash (pp.flags.w >= 2u)
     if (pp.flags.w >= 2u) {
-        vec2 dv = (inUV - vec2(0.5, 0.42)) * vec2(pp.texelSize.z / max(pp.texelSize.w, 1.0), 1.0);
+        if (centerDepth > 3.6) {
+            vec2 texel = pp.texelSize.xy;
+            float bestVar = 1e9;
+            vec3 bestMean = col;
+            for (int q = 0; q < 4; ++q) {
+                vec2 qSign = vec2((q & 1) == 0 ? -1.0 : 1.0, (q < 2) ? -1.0 : 1.0);
+                vec3 m1 = vec3(0.0);
+                float m2 = 0.0;
+                for (int j = 0; j <= 2; ++j) {
+                    for (int i = 0; i <= 2; ++i) {
+                        vec3 s = texture(hdrSceneTex, inUV + qSign * vec2(float(i), float(j)) * texel).rgb;
+                        float sl = dot(s, vec3(0.2126, 0.7152, 0.0722));
+                        m1 += s;
+                        m2 += sl * sl;
+                    }
+                }
+                m1 /= 9.0;
+                float ml = dot(m1, vec3(0.2126, 0.7152, 0.0722));
+                float v = max(0.0, m2 / 9.0 - ml * ml);
+                if (v < bestVar) {
+                    bestVar = v;
+                    bestMean = acesToneMap(m1);
+                }
+            }
+            col = mix(col, bestMean, smoothstep(3.6, 5.2, centerDepth) * 0.65);
+        }
+        float aspect = pp.texelSize.z / max(pp.texelSize.w, 1.0);
+        float curL = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        if (curL < 0.45 && centerDepth < 120.0) {
+            vec2 rotUV = vec2(inUV.x * aspect * 0.7071 - inUV.y * 0.7071,
+                              inUV.x * aspect * 0.7071 + inUV.y * 0.7071) * 145.0;
+            vec2 cell = abs(fract(rotUV) - 0.5) * 2.0;
+            if (length(cell) < clamp((0.45 - curL) * 1.8, 0.0, 0.8)) col *= 0.74;
+        }
+        vec2 dv = (inUV - vec2(0.5, 0.42)) * vec2(aspect, 1.0);
         float dist = length(dv);
         if (dist > 0.42) {
             float ang = atan(dv.y, dv.x);
@@ -566,6 +600,11 @@ void main() {
                 float mask = (1.0 - smoothstep(0.15, 0.72, af)) * smoothstep(0.42, 0.88, dist);
                 col = mix(col, vec3(0.98, 0.96, 1.0), mask * 0.65);
             }
+        }
+        if (pp.flags.w == 4u || pp.flags.w == 5u) {
+            float stark = (curL > 0.48) ? 1.0 : 0.02;
+            if (pp.flags.w == 5u) stark = 1.02 - stark;
+            col = vec3(stark, stark * 0.97, stark * 0.99);
         }
     }
 

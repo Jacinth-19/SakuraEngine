@@ -75,6 +75,9 @@ int main(int argc, char** argv) {
             for (int f = 0; f < 32; ++f) {
                 app.StepOneFrame(1.0f / 60.0f);
             }
+            // Refresh viewport after simulation steps so captured editor screenshots show animated lip-sync & VRM pose!
+            layer->RefreshViewportRender();
+            app.StepOneFrame(1.0f / 60.0f);
             const std::string shotMain = outDir + "/05_walnut_editor_main_workspace.png";
             app.SaveFramebufferPNG(shotMain);
             std::cout << "[SakuraWalnutEditor] Captured " << shotMain << " (1920x1080)\n";
@@ -96,14 +99,18 @@ int main(int argc, char** argv) {
             vfxShot.supersample2x = true;
             vfxShot.elapsedSeconds = 2.85f;
             vfxShot.skyMood = 2; // Moonlit Cyber Shrine Stage
-            vfxShot.camera.position = {-0.32f, 1.58f, 2.95f};
-            vfxShot.camera.target = {0.04f, 1.48f, 0.0f};
+            vfxShot.camera.position = {-0.26f, 1.32f, 2.05f};
+            vfxShot.camera.target = {0.02f, 1.16f, 0.0f};
+            vfxShot.camera.verticalFovDeg = 40.0f;
             vfxShot.advancedAnime.sdfFaceShadowEnabled = true;
             vfxShot.advancedAnime.stencilSeeThroughEyes = true;
+            vfxShot.advancedAnime.bangOverEyeOpacity = 0.42f;
             vfxShot.advancedAnime.screenSpaceHairShadow = true;
             vfxShot.advancedAnime.kajiyaDualHairSheen = true;
+            vfxShot.advancedAnime.kuwaharaBackground = true;
+            vfxShot.advancedAnime.halftoneScreentones = true;
             vfxShot.advancedAnime.radialSpeedLines = true;
-            vfxShot.advancedAnime.speedLineIntensity = 0.52f;
+            vfxShot.advancedAnime.speedLineIntensity = 0.58f;
 
             sakura::WeatherComponent weather;
             weather.windSpeed = 2.1f;

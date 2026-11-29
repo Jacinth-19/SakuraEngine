@@ -198,18 +198,22 @@ struct AnimeAdvancedRenderFeatures {
     float hairShadowPixelOffset = 7.5f;
     Vec3 hairShadowTint{0.72f, 0.55f, 0.68f};
 
-    // 4. Kajiya-Kay Dual-Shift Specular + View-Space Angel-Ring Halo
+    // 4. Kajiya-Kay Dual-Shift Specular + View-Space MatCap "Angel Ring"
     bool kajiyaDualHairSheen = true;
-    float primaryShift = -0.18f;
-    float secondaryShift = 0.24f;
-    Vec3 secondarySpecTint{0.62f, 0.78f, 1.0f};
+    float primaryShift = -0.16f;
+    float secondaryShift = 0.26f;
+    float matcapAngelRingIntensity = 0.65f;
+    Vec3 secondarySpecTint{1.0f, 0.62f, 0.84f};
 
-    // 5. Anime Post-Process FX (Manga Speed Lines, Halftone Shadow Screentones, Impact Frame)
+    // 5. Anime Post-Process FX Suite (Speed Lines, Impact Frames, Kuwahara Painterly BG, Halftone Screentones)
+    bool kuwaharaBackground = true;
+    int kuwaharaRadius = 3;
     bool radialSpeedLines = false;
-    float speedLineIntensity = 0.55f;
+    float speedLineIntensity = 0.62f;
     bool halftoneScreentones = false;
-    float screentoneScale = 155.0f;
+    float screentoneScale = 165.0f;
     bool impactFrameFlash = false;
+    bool impactFrameInverted = false;
 };
 
 // Evaluates analytical 2D anime SDF cheek/nose shadow threshold for smooth artifact-free face cel shading

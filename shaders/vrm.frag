@@ -509,7 +509,7 @@ void main() {
         finalRgb = mix(finalRgb, finalRgb * (0.5 + rainbow * 1.35) + rainbow * 0.35, clamp(irid * band * vfxInt, 0.0, 0.92));
     }
 
-    // AAA Anime 2D SDF Face Shadow + Kajiya-Kay Dual-Shift Hair Sheen parity with SoftwareRenderer
+    // AAA Anime 2D SDF Face Shadow + Kajiya-Kay Dual-Shift + View-Space MatCap Angel Ring parity with SoftwareRenderer
     if (pc.toonParams.w > 0.5 && inWorldPos.y > (pc.vfxTint.w - 0.16)) {
         vec3 Lxz = normalize(vec3(scene.sunDirection.x, 0.0, scene.sunDirection.z) + vec3(1e-5, 0.0, 1e-5));
         float fDotL = clamp(Lxz.z, -1.0, 1.0);
@@ -520,6 +520,11 @@ void main() {
         float thresh = 0.50 - 0.48 * fDotL;
         float sdfLit = smoothstep(thresh - 0.055, thresh + 0.055, sdf);
         finalRgb *= mix(0.86, 1.04, sdfLit);
+    }
+    if (mat.params1.y < 0.32) {
+        vec3 nView = normalize(mat3(scene.view) * N);
+        float ring = exp(-pow((nView.y - 0.36) * 6.5, 2.0)) * (1.0 - abs(nView.x) * 0.45);
+        finalRgb += vec3(0.46, 0.32, 0.78) * ring * 0.38;
     }
 
     if (scene.fogColor.a > 1e-4) {

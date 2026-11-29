@@ -39,6 +39,8 @@ public:
     void RenderMainMenuBar();
     void SetWorkspaceLayout(EditorWorkspaceLayout layout);
     bool BuildStandalonePackage(const std::string& outputPakPath);
+    void RefreshViewportRender();
+    void RefreshShaderPreview();
 
     // Direct subsystem access for CLI / automated tests
     ECSWorld& ecs() noexcept { return ecs_; }
@@ -52,8 +54,6 @@ public:
 
 private:
     void BuildDockLayout();
-    void RefreshViewportRender();
-    void RefreshShaderPreview();
     void PopulateAssetThumbnails();
 
     // Docked Walnut Editor Panels
