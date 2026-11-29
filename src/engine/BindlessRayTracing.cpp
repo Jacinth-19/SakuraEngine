@@ -40,12 +40,13 @@ bool intersectRayAABB(const Ray& ray, const Vec3& invDir, const AABB& box, float
     return tmax >= std::max(ray.tMin, tmin) && tmin < maxT;
 }
 
-bool intersectMöllerTrumbore(const Ray& ray, const BVHTriangle& tri, float maxT, float& outT) noexcept {
+bool intersectMöllerTrumbore(const Ray& ray, const BVHTriangle& tri, float maxT,
+                             float& outT, float& outU, float& outV) noexcept {
     const Vec3 e1 = tri.v1 - tri.v0;
     const Vec3 e2 = tri.v2 - tri.v0;
     const Vec3 h = cross(ray.direction, e2);
     const float a = dot(e1, h);
-    if (std::abs(a) < 1.0e-7f) return false;
+    if (std::abs(a) < 1.0e-11f) return false;
     const float f = 1.0f / a;
     const Vec3 s = ray.origin - tri.v0;
     const float u = f * dot(s, h);
@@ -56,6 +57,8 @@ bool intersectMöllerTrumbore(const Ray& ray, const BVHTriangle& tri, float maxT
     const float t = f * dot(e2, q);
     if (t >= ray.tMin && t < maxT) {
         outT = t;
+        outU = u;
+        outV = v;
         return true;
     }
     return false;
@@ -68,6 +71,46 @@ void buildOrthonormalBasis(Vec3 n, Vec3& b1, Vec3& b2) noexcept {
         b1 = normalize(cross(n, Vec3{1.0f, 0.0f, 0.0f}));
     }
     b2 = cross(n, b1);
+}
+
+Vec4 sampleImageBilinearLinear(const ImageData* img, float u, float v) noexcept {
+    if (img == nullptr || img->width == 0u || img->height == 0u ||
+        img->pixels.size() < static_cast<std::size_t>(img->width) * img->height * 4u) {
+        return {1.0f, 1.0f, 1.0f, 1.0f};
+    }
+    const float uw = u - std::floor(u);
+    const float vw = v - std::floor(v);
+    const float fx = uw * static_cast<float>(img->width) - 0.5f;
+    const float fy = vw * static_cast<float>(img->height) - 0.5f;
+    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, static_cast<int>(img->width) - 1);
+    const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, static_cast<int>(img->height) - 1);
+    const int x1 = std::min(x0 + 1, static_cast<int>(img->width) - 1);
+    const int y1 = std::min(y0 + 1, static_cast<int>(img->height) - 1);
+    const float tx = std::clamp(fx - static_cast<float>(x0), 0.0f, 1.0f);
+    const float ty = std::clamp(fy - static_cast<float>(y0), 0.0f, 1.0f);
+
+    const auto fetch = [&](int px, int py) noexcept -> Vec4 {
+        const std::size_t off = (static_cast<std::size_t>(py) * img->width + static_cast<std::size_t>(px)) * 4u;
+        const float a = static_cast<float>(img->pixels[off + 3u]) * (1.0f / 255.0f);
+        if (!img->srgb) {
+            return {
+                static_cast<float>(img->pixels[off + 0u]) * (1.0f / 255.0f),
+                static_cast<float>(img->pixels[off + 1u]) * (1.0f / 255.0f),
+                static_cast<float>(img->pixels[off + 2u]) * (1.0f / 255.0f),
+                a};
+        }
+        const auto toLin = [](std::uint8_t c) noexcept -> float {
+            const float s = static_cast<float>(c) * (1.0f / 255.0f);
+            return (s <= 0.04045f) ? (s / 12.92f) : std::pow((s + 0.055f) / 1.055f, 2.4f);
+        };
+        return {toLin(img->pixels[off + 0u]), toLin(img->pixels[off + 1u]), toLin(img->pixels[off + 2u]), a};
+    };
+
+    const Vec4 c00 = fetch(x0, y0);
+    const Vec4 c10 = fetch(x1, y0);
+    const Vec4 c01 = fetch(x0, y1);
+    const Vec4 c11 = fetch(x1, y1);
+    return lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), ty);
 }
 
 } // namespace
@@ -182,25 +225,23 @@ std::vector<DrawIndexedIndirectCommand> GpuDrivenCuller::cullAndBuildMDI(
     stats.totalSubmitted = static_cast<std::uint32_t>(instances.size());
     stats.hizMipLevels = mipCount();
 
-    // Extract Gribb-Hartmann clip-space frustum planes from viewProj (column-major Mat4)
     auto row = [&](int r) -> Vec4 {
         return {viewProj(r, 0), viewProj(r, 1), viewProj(r, 2), viewProj(r, 3)};
     };
     const Vec4 r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
     const std::array<Vec4, 6> planes{{
-        r3 + r0, // Left
-        r3 - r0, // Right
-        r3 + r1, // Bottom/Top
+        r3 + r0,
+        r3 - r0,
+        r3 + r1,
         r3 - r1,
-        r2,      // Near (Vulkan [0, 1] Z)
-        r3 - r2  // Far
+        r2,
+        r3 - r2
     }};
 
     std::vector<DrawIndexedIndirectCommand> cmds;
     cmds.reserve(instances.size());
 
     for (const CullableInstance& inst : instances) {
-        // 1. Frustum AABB test
         bool inside = true;
         for (const Vec4& pl : planes) {
             const Vec3 pVert{
@@ -215,7 +256,6 @@ std::vector<DrawIndexedIndirectCommand> GpuDrivenCuller::cullAndBuildMDI(
         if (!inside) continue;
         ++stats.frustumPassed;
 
-        // 2. Hi-Z Pyramid Occlusion Test (project 8 AABB corners into screen UV + min NDC depth)
         if (!mips_.empty()) {
             float minU = 1.0f, minV = 1.0f, maxU = 0.0f, maxV = 0.0f, minZ = 1.0f;
             bool crossesNear = false;
@@ -274,32 +314,37 @@ std::vector<DrawIndexedIndirectCommand> GpuDrivenCuller::cullAndBuildMDI(
 }
 
 // ============================================================================
-// ClusteredLightGrid
+// ClusteredLightGrid (4,096+ Dynamic Point & Spot Lights, std430 Froxel Pool)
 // ============================================================================
 void ClusteredLightGrid::assignLights(const std::vector<DynamicPointLight>& lights,
                                       const Mat4& view, float verticalFovRad, float aspect,
                                       float zNear, float zFar) {
-    lights_ = lights;
-    for (auto& list : clusterLightLists_) list.clear();
+    const std::size_t capped = std::min<std::size_t>(lights.size(), kMaxDynamicLights);
+    lights_.assign(lights.begin(), lights.begin() + static_cast<std::ptrdiff_t>(capped));
+    headers_.fill(ClusterFroxelHeader{0u, 0u});
+    compactLightIndices_.clear();
     nonEmptyClusters_ = 0u;
     if (lights_.empty()) return;
 
+    std::array<std::vector<std::uint32_t>, kTotalClusters> tempLists{};
     const float tanHalfFovY = std::tan(verticalFovRad * 0.5f);
     const float tanHalfFovX = tanHalfFovY * aspect;
-    const float logRatio = std::log(zFar / std::max(zNear, 0.05f));
+    const float safeNear = std::max(zNear, 0.05f);
+    const float logRatio = std::log(std::max(zFar, safeNear + 0.1f) / safeNear);
 
-    for (std::size_t li = 0u; li < lights_.size(); ++li) {
+    for (std::uint32_t li = 0u; li < static_cast<std::uint32_t>(lights_.size()); ++li) {
         const DynamicPointLight& L = lights_[li];
         const Vec3 vPos = transformPoint(view, L.position);
-        const float depth = -vPos.z; // right-handed view space: -Z is forward
-        if (depth + L.radius < zNear || depth - L.radius > zFar) continue;
+        const float depth = -vPos.z;
+        if (depth + L.radius < safeNear || depth - L.radius > zFar) continue;
 
-        const float zMin = std::max(zNear, depth - L.radius);
+        const float zMin = std::max(safeNear, depth - L.radius);
         const float zMax = std::min(zFar, depth + L.radius);
-        const int sz0 = std::clamp(static_cast<int>(std::floor(std::log(zMin / zNear) / logRatio * kGridZ)), 0, static_cast<int>(kGridZ) - 1);
-        const int sz1 = std::clamp(static_cast<int>(std::floor(std::log(zMax / zNear) / logRatio * kGridZ)), 0, static_cast<int>(kGridZ) - 1);
+        const int sz0 = std::clamp(static_cast<int>(std::floor(std::log(zMin / safeNear) / logRatio * kGridZ)), 0, static_cast<int>(kGridZ) - 1);
+        const int sz1 = std::clamp(static_cast<int>(std::floor(std::log(zMax / safeNear) / logRatio * kGridZ)), 0, static_cast<int>(kGridZ) - 1);
 
-        const float projD = std::max(depth, zNear);
+        // Conservative perspective bound across [zMin, zMax]
+        const float projD = std::max(zMin, safeNear);
         const float halfW = projD * tanHalfFovX;
         const float halfH = projD * tanHalfFovY;
         const int sx0 = std::clamp(static_cast<int>(std::floor(((vPos.x - L.radius) / halfW * 0.5f + 0.5f) * kGridX)), 0, static_cast<int>(kGridX) - 1);
@@ -310,15 +355,28 @@ void ClusteredLightGrid::assignLights(const std::vector<DynamicPointLight>& ligh
         for (int z = sz0; z <= sz1; ++z) {
             for (int y = sy0; y <= sy1; ++y) {
                 for (int x = sx0; x <= sx1; ++x) {
-                    clusterLightLists_[(static_cast<std::size_t>(z) * kGridY + static_cast<std::size_t>(y)) * kGridX + static_cast<std::size_t>(x)]
-                        .push_back(static_cast<std::uint16_t>(li));
+                    auto& bucket = tempLists[(static_cast<std::size_t>(z) * kGridY + static_cast<std::size_t>(y)) * kGridX + static_cast<std::size_t>(x)];
+                    if (bucket.size() < kMaxLightsPerCluster) {
+                        bucket.push_back(li);
+                    }
                 }
             }
         }
     }
 
-    for (const auto& list : clusterLightLists_) {
-        if (!list.empty()) ++nonEmptyClusters_;
+    // Flatten into contiguous GPU std430 index pool + (offset, count) froxel table
+    std::size_t totalRefs = 0u;
+    for (const auto& b : tempLists) totalRefs += b.size();
+    compactLightIndices_.reserve(totalRefs);
+
+    for (std::size_t c = 0u; c < kTotalClusters; ++c) {
+        const auto& b = tempLists[c];
+        headers_[c].offset = static_cast<std::uint32_t>(compactLightIndices_.size());
+        headers_[c].count = static_cast<std::uint32_t>(b.size());
+        if (!b.empty()) {
+            ++nonEmptyClusters_;
+            compactLightIndices_.insert(compactLightIndices_.end(), b.begin(), b.end());
+        }
     }
 }
 
@@ -327,27 +385,66 @@ Vec3 ClusteredLightGrid::evaluateClusterLights(Vec3 worldPos, Vec3 worldNormal, 
                                                std::uint32_t viewportW, std::uint32_t viewportH,
                                                float zNear, float zFar) const noexcept {
     if (lights_.empty() || viewportW == 0u || viewportH == 0u) return {};
+    const float safeNear = std::max(zNear, 0.05f);
     const Vec3 vPos = transformPoint(view, worldPos);
-    const float depth = std::clamp(-vPos.z, zNear, zFar);
-    const float logRatio = std::log(zFar / std::max(zNear, 0.05f));
+    const float depth = std::clamp(-vPos.z, safeNear, zFar);
+    const float logRatio = std::log(std::max(zFar, safeNear + 0.1f) / safeNear);
 
     const std::uint32_t cx = std::min(kGridX - 1u, (screenX * kGridX) / viewportW);
     const std::uint32_t cy = std::min(kGridY - 1u, (screenY * kGridY) / viewportH);
     const std::uint32_t cz = std::min(kGridZ - 1u, static_cast<std::uint32_t>(
-        std::max(0.0f, std::floor(std::log(depth / zNear) / logRatio * static_cast<float>(kGridZ)))));
+        std::max(0.0f, std::floor(std::log(depth / safeNear) / logRatio * static_cast<float>(kGridZ)))));
 
-    const auto& list = clusterLightLists_[(static_cast<std::size_t>(cz) * kGridY + cy) * kGridX + cx];
+    const ClusterFroxelHeader hdr = headers_[(static_cast<std::size_t>(cz) * kGridY + cy) * kGridX + cx];
     Vec3 sum{0.0f, 0.0f, 0.0f};
-    for (std::uint16_t idx : list) {
-        const DynamicPointLight& L = lights_[idx];
+    for (std::uint32_t k = 0u; k < hdr.count; ++k) {
+        const DynamicPointLight& L = lights_[compactLightIndices_[hdr.offset + k]];
         const Vec3 toL = L.position - worldPos;
         const float dist = length(toL);
         if (dist >= L.radius || dist < 1.0e-4f) continue;
-        const float att = std::pow(1.0f - dist / L.radius, 2.0f);
-        const float ndl = smoothstep(-0.15f, 0.35f, dot(worldNormal, toL * (1.0f / dist))); // cel-stepped cluster light!
+        const Vec3 lDir = toL * (1.0f / dist);
+
+        float coneAtt = 1.0f;
+        if (L.spotCosOuter > -0.999f) {
+            const float cosTheta = dot(L.spotDirection * -1.0f, lDir);
+            coneAtt = smoothstep(L.spotCosOuter, L.spotCosInner, cosTheta);
+            if (coneAtt <= 0.0f) continue;
+        }
+
+        const float att = std::pow(1.0f - dist / L.radius, 2.0f) * coneAtt;
+        const float ndl = smoothstep(-0.15f, 0.35f, dot(worldNormal, lDir));
         sum += L.color * (L.intensity * att * ndl);
     }
     return sum;
+}
+
+std::vector<DynamicPointLight> ClusteredLightGrid::generateShrineLanternSwarm(
+    std::uint32_t lightCount, float elapsedSeconds) {
+    const std::uint32_t count = std::min(lightCount, kMaxDynamicLights);
+    std::vector<DynamicPointLight> swarm;
+    swarm.reserve(count);
+
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const float fi = static_cast<float>(i);
+        const float golden = fi * 2.39996323f;
+        const float ringR = 1.35f + 12.5f * std::sqrt((fi + 0.5f) / std::max(1.0f, static_cast<float>(count)));
+        const float angle = golden + elapsedSeconds * (0.14f / (1.0f + 0.15f * ringR));
+        const float px = std::cos(angle) * ringR;
+        const float pz = std::sin(angle) * ringR - 1.5f;
+        const float bob = 0.35f + 0.55f * (0.5f + 0.5f * std::sin(fi * 1.73f + elapsedSeconds * 1.9f));
+
+        DynamicPointLight L{};
+        L.position = {px, bob + (ringR > 4.2f ? (ringR - 4.2f) * 0.14f : 0.0f), pz};
+        L.radius = (i < 16u) ? 2.45f : 1.35f;
+        const int palette = static_cast<int>(i % 4u);
+        if (palette == 0) L.color = {1.0f, 0.52f, 0.76f};      // Sakura blossom lantern
+        else if (palette == 1) L.color = {1.0f, 0.76f, 0.42f}; // Warm shrine paper lantern
+        else if (palette == 2) L.color = {0.42f, 0.86f, 1.0f}; // Cyan spirit firefly
+        else L.color = {0.78f, 0.58f, 1.0f};                   // Twilight wisteria orb
+        L.intensity = (i < 16u) ? 0.52f : 0.24f;
+        swarm.push_back(L);
+    }
+    return swarm;
 }
 
 // ============================================================================
@@ -359,7 +456,9 @@ void SceneBVH::clear() {
     nodes_.clear();
 }
 
-void SceneBVH::appendMesh(const MeshData& mesh, const Mat4& worldMatrix, Vec3 albedoTint, std::uint32_t instanceId) {
+void SceneBVH::appendMesh(const MeshData& mesh, const Mat4& worldMatrix, Vec3 albedoTint, std::uint32_t instanceId,
+                          Vec3 emission, float roughness, float metallic, const ImageData* baseTexture,
+                          bool useVertexColorAlbedo, float alphaCutoff) {
     for (std::size_t i = 0u; i + 2u < mesh.indices.size(); i += 3u) {
         const Vertex& a = mesh.vertices[mesh.indices[i + 0u]];
         const Vertex& b = mesh.vertices[mesh.indices[i + 1u]];
@@ -370,9 +469,32 @@ void SceneBVH::appendMesh(const MeshData& mesh, const Mat4& worldMatrix, Vec3 al
         t.v2 = transformPoint(worldMatrix, {c.position[0], c.position[1], c.position[2]});
         const Vec3 fn = cross(t.v1 - t.v0, t.v2 - t.v0);
         const float len2 = dot(fn, fn);
-        if (len2 < 1.0e-11f) continue;
+        if (len2 < 1.0e-20f) continue;
         t.normal = fn * (1.0f / std::sqrt(len2));
-        t.albedo = albedoTint;
+        t.n0 = normalize(transformDirection(worldMatrix, {a.normal[0], a.normal[1], a.normal[2]}));
+        t.n1 = normalize(transformDirection(worldMatrix, {b.normal[0], b.normal[1], b.normal[2]}));
+        t.n2 = normalize(transformDirection(worldMatrix, {c.normal[0], c.normal[1], c.normal[2]}));
+        if (dot(t.n0, t.n0) < 0.2f) t.n0 = t.normal;
+        if (dot(t.n1, t.n1) < 0.2f) t.n1 = t.normal;
+        if (dot(t.n2, t.n2) < 0.2f) t.n2 = t.normal;
+
+        t.uv0 = {a.uv[0], a.uv[1]};
+        t.uv1 = {b.uv[0], b.uv[1]};
+        t.uv2 = {c.uv[0], c.uv[1]};
+        t.baseTexture = baseTexture;
+        t.alphaCutoff = alphaCutoff;
+
+        Vec3 vtxTint{1.0f, 1.0f, 1.0f};
+        if (useVertexColorAlbedo && baseTexture == nullptr) {
+            vtxTint = {
+                (a.color[0] + b.color[0] + c.color[0]) * (1.0f / 3.0f),
+                (a.color[1] + b.color[1] + c.color[1]) * (1.0f / 3.0f),
+                (a.color[2] + b.color[2] + c.color[2]) * (1.0f / 3.0f)};
+        }
+        t.albedo = {albedoTint.x * vtxTint.x, albedoTint.y * vtxTint.y, albedoTint.z * vtxTint.z};
+        t.emission = emission;
+        t.roughness = roughness;
+        t.metallic = metallic;
         t.instanceId = instanceId;
         tris_.push_back(t);
     }
@@ -393,6 +515,8 @@ void SceneBVH::buildSAH() {
         root.bounds.expand(t.v1);
         root.bounds.expand(t.v2);
     }
+    root.bounds.min = root.bounds.min - Vec3{1.0e-4f, 1.0e-4f, 1.0e-4f};
+    root.bounds.max = root.bounds.max + Vec3{1.0e-4f, 1.0e-4f, 1.0e-4f};
     nodes_.push_back(root);
     subdivideNode(0u, 0);
 }
@@ -401,7 +525,6 @@ void SceneBVH::subdivideNode(std::uint32_t nodeIdx, int depth) {
     BVHNode node = nodes_[nodeIdx];
     if (node.triCount <= 4u || depth >= 22) return;
 
-    // 8-bin Surface Area Heuristic (SAH) split search across X, Y, Z
     int bestAxis = -1;
     float bestSplitPos = 0.0f;
     float bestCost = static_cast<float>(node.triCount) * node.bounds.surfaceArea();
@@ -412,7 +535,7 @@ void SceneBVH::subdivideNode(std::uint32_t nodeIdx, int depth) {
         centroidBounds.expand((t.v0 + t.v1 + t.v2) * (1.0f / 3.0f));
     }
 
-    constexpr int kBins = 8;
+    constexpr int kBins = 12;
     struct Bin { AABB bounds{}; std::uint32_t count{0}; };
 
     for (int axis = 0; axis < 3; ++axis) {
@@ -465,7 +588,6 @@ void SceneBVH::subdivideNode(std::uint32_t nodeIdx, int depth) {
 
     if (bestAxis == -1) return;
 
-    // Partition primitive indices in-place
     int i = static_cast<int>(node.leftFirst);
     int j = i + static_cast<int>(node.triCount) - 1;
     while (i <= j) {
@@ -494,10 +616,14 @@ void SceneBVH::subdivideNode(std::uint32_t nodeIdx, int depth) {
         const BVHTriangle& t = tris_[triIndices_[leftChild.leftFirst + k]];
         leftChild.bounds.expand(t.v0); leftChild.bounds.expand(t.v1); leftChild.bounds.expand(t.v2);
     }
+    leftChild.bounds.min = leftChild.bounds.min - Vec3{1.0e-4f, 1.0e-4f, 1.0e-4f};
+    leftChild.bounds.max = leftChild.bounds.max + Vec3{1.0e-4f, 1.0e-4f, 1.0e-4f};
     for (std::uint32_t k = 0u; k < rightChild.triCount; ++k) {
         const BVHTriangle& t = tris_[triIndices_[rightChild.leftFirst + k]];
         rightChild.bounds.expand(t.v0); rightChild.bounds.expand(t.v1); rightChild.bounds.expand(t.v2);
     }
+    rightChild.bounds.min = rightChild.bounds.min - Vec3{1.0e-4f, 1.0e-4f, 1.0e-4f};
+    rightChild.bounds.max = rightChild.bounds.max + Vec3{1.0e-4f, 1.0e-4f, 1.0e-4f};
 
     nodes_[nodeIdx].leftFirst = leftChildIdx;
     nodes_[nodeIdx].triCount = 0u;
@@ -528,14 +654,32 @@ RayHit SceneBVH::raycastClosest(const Ray& ray) const noexcept {
         if (nd.triCount > 0u) {
             for (std::uint32_t i = 0u; i < nd.triCount; ++i) {
                 const std::uint32_t tIdx = triIndices_[nd.leftFirst + i];
-                float hitT = best.t;
-                if (intersectMöllerTrumbore(ray, tris_[tIdx], best.t, hitT)) {
+                float hitT = best.t, hitU = 0.0f, hitV = 0.0f;
+                if (intersectMöllerTrumbore(ray, tris_[tIdx], best.t, hitT, hitU, hitV)) {
+                    const BVHTriangle& tri = tris_[tIdx];
+                    const float w0 = 1.0f - hitU - hitV;
+                    Vec3 sampledAlbedo = tri.albedo;
+                    if (tri.baseTexture != nullptr) {
+                        const float u = tri.uv0.x * w0 + tri.uv1.x * hitU + tri.uv2.x * hitV;
+                        const float v = tri.uv0.y * w0 + tri.uv1.y * hitU + tri.uv2.y * hitV;
+                        const Vec4 tex = sampleImageBilinearLinear(tri.baseTexture, u, v);
+                        if (tri.alphaCutoff > 0.0f && tex.w < tri.alphaCutoff) {
+                            continue;
+                        }
+                        sampledAlbedo = {tri.albedo.x * tex.x, tri.albedo.y * tex.y, tri.albedo.z * tex.z};
+                    }
                     best.hit = true;
                     best.t = hitT;
                     best.position = ray.origin + ray.direction * hitT;
-                    best.normal = tris_[tIdx].normal;
-                    best.baseColor = tris_[tIdx].albedo;
-                    best.entityOrInstanceId = tris_[tIdx].instanceId;
+                    best.normal = normalize(tri.n0 * w0 + tri.n1 * hitU + tri.n2 * hitV);
+                    if (dot(best.normal, ray.direction) > 0.0f) {
+                        best.normal = best.normal * -1.0f;
+                    }
+                    best.baseColor = sampledAlbedo;
+                    best.emission = tri.emission;
+                    best.roughness = tri.roughness;
+                    best.metallic = tri.metallic;
+                    best.entityOrInstanceId = tri.instanceId;
                     best.triangleIndex = tIdx;
                 }
             }
@@ -563,8 +707,17 @@ bool SceneBVH::raycastAny(const Ray& ray) const noexcept {
         if (!intersectRayAABB(ray, invDir, nd.bounds, ray.tMax)) continue;
         if (nd.triCount > 0u) {
             for (std::uint32_t i = 0u; i < nd.triCount; ++i) {
-                float hitT = ray.tMax;
-                if (intersectMöllerTrumbore(ray, tris_[triIndices_[nd.leftFirst + i]], ray.tMax, hitT)) {
+                float hitT = ray.tMax, u = 0.0f, v = 0.0f;
+                const BVHTriangle& tri = tris_[triIndices_[nd.leftFirst + i]];
+                if (intersectMöllerTrumbore(ray, tri, ray.tMax, hitT, u, v)) {
+                    if (tri.baseTexture != nullptr && tri.alphaCutoff > 0.0f) {
+                        const float w0 = 1.0f - u - v;
+                        const float tu = tri.uv0.x * w0 + tri.uv1.x * u + tri.uv2.x * v;
+                        const float tv = tri.uv0.y * w0 + tri.uv1.y * u + tri.uv2.y * v;
+                        if (sampleImageBilinearLinear(tri.baseTexture, tu, tv).w < tri.alphaCutoff) {
+                            continue;
+                        }
+                    }
                     return true;
                 }
             }
@@ -623,7 +776,7 @@ bool SceneBVH::traceGlossyReflection(Vec3 worldPos, Vec3 reflectDir, float maxDi
     Ray reflRay{worldPos + Vec3{0.0f, 0.015f, 0.0f}, reflectDir, 0.02f, maxDist};
     const RayHit h = raycastClosest(reflRay);
     if (!h.hit) return false;
-    outReflectedColor = h.baseColor;
+    outReflectedColor = h.baseColor + h.emission;
     outHitDist = h.t;
     return true;
 }
@@ -631,7 +784,6 @@ bool SceneBVH::traceGlossyReflection(Vec3 worldPos, Vec3 reflectDir, float maxDi
 Ray SceneBVH::unprojectScreenRay(float mouseX, float mouseY, float viewportW, float viewportH,
                                  const Mat4& invViewProj) noexcept {
     const float ndcX = (mouseX / std::max(viewportW, 1.0f)) * 2.0f - 1.0f;
-    // Vulkan projection already flips Y in clip space (proj(1,1) < 0), so screen Y [0..H] maps directly to [-1..+1]!
     const float ndcY = (mouseY / std::max(viewportH, 1.0f)) * 2.0f - 1.0f;
 
     const Vec4 nearClip = invViewProj * Vec4{ndcX, ndcY, 0.0f, 1.0f};

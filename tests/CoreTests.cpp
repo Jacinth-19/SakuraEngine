@@ -8,6 +8,7 @@
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/ECSAnimation.hpp"
+#include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
 #include "sakura/engine/NavMeshAI.hpp"
@@ -17,6 +18,7 @@
 #include "sakura/engine/VFXSystem.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
+#include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -493,6 +495,13 @@ void testPhase4ProductionEngineSuite() {
         const RayHit rHit = bvh.raycastClosest({{-2.15f, 1.5f, 0.0f}, {0.0f, 0.0f, -1.0f}, 1.0e-4f, 50.0f});
         require(rHit.hit && rHit.entityOrInstanceId == 42u && near(rHit.position.z, -2.80f, 0.10f),
                 "SAH BVH raycast against Torii pillar failed");
+        // Verify SAH AABB hierarchy hits both negative-X and positive-X pillars across Y heights!
+        for (float testX : {-2.15f, 2.15f}) {
+            for (float testY : {0.4f, 1.6f, 2.8f}) {
+                const RayHit ph = bvh.raycastClosest({{testX, testY, 1.5f}, {0.0f, 0.0f, -1.0f}, 1.0e-4f, 50.0f});
+                require(ph.hit && ph.entityOrInstanceId == 42u, "SAH BVH missed Torii pillar span");
+            }
+        }
         const float ao = bvh.traceAmbientOcclusion({-2.15f, 0.05f, -2.75f}, {0.0f, 1.0f, 0.0f}, 1.2f, 1337u, 4);
         require(ao >= 0.0f && ao < 0.99f, "SAH BVH RTAO near pillar base should report partial occlusion");
     }
@@ -635,6 +644,249 @@ void testPhase4ProductionEngineSuite() {
     }
 }
 
+void testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10() {
+    using namespace sakura;
+    JobSystem jobs(2u);
+
+    // 1. Vulkan 1.3 RHI Builders, Dedicated Async Compute Queue, BLAS/TLAS & HDR10 Swapchain Selection
+    {
+        vk13::BindlessDescriptorLayoutPlan bindless{};
+        bindless.configure();
+        require(bindless.bindings[0].descriptorCount == 4096u, "Bindless texture heap count != 4096");
+        require(bindless.bindings[1].descriptorCount == 2048u, "Bindless SSBO heap count != 2048");
+        require((bindless.bindingFlags[2] & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) != 0u,
+                "Bindless final binding missing VARIABLE_DESCRIPTOR_COUNT_BIT");
+
+        std::vector<VkQueueFamilyProperties> mockQueues(3);
+        mockQueues[0].queueFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+        mockQueues[0].queueCount = 16u;
+        mockQueues[1].queueFlags = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT; // Dedicated async compute!
+        mockQueues[1].queueCount = 8u;
+        mockQueues[2].queueFlags = VK_QUEUE_TRANSFER_BIT;                       // Dedicated DMA transfer!
+        mockQueues[2].queueCount = 2u;
+
+        const auto qSel = vk13::Vulkan13RHI::selectOptimalQueues(mockQueues);
+        require(qSel.graphicsFamily == 0u && qSel.asyncComputeFamily == 1u && qSel.hasDedicatedAsyncCompute,
+                "Vulkan13RHI failed to select dedicated async compute queue family");
+        require(qSel.transferFamily == 2u && qSel.hasDedicatedTransfer,
+                "Vulkan13RHI failed to select dedicated DMA transfer queue family");
+
+        vk13::HardwareBLASBuildPlan blas{};
+        blas.configureTriangles(0x100000ULL, sizeof(Vertex), 20720u, 0x200000ULL, 28928u, true);
+        require(blas.buildInfo.type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, "Invalid BLAS type");
+        require((blas.buildInfo.flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR) != 0u,
+                "Skinned VRM BLAS missing ALLOW_UPDATE_BIT_KHR");
+
+        const Mat4 tr = translation({3.5f, -1.25f, 7.0f});
+        const VkTransformMatrixKHR vkTr = vk13::Vulkan13RHI::packTransformMatrixKHR(tr);
+        require(near(vkTr.matrix[0][3], 3.5f) && near(vkTr.matrix[1][3], -1.25f) && near(vkTr.matrix[2][3], 7.0f),
+                "packTransformMatrixKHR failed 3x4 row-major translation packing");
+
+        const std::vector<VkSurfaceFormatKHR> surfaceFormats{
+            {VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+            {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT}};
+        bool isHdr10 = false;
+        const VkSurfaceFormatKHR chosen = vk13::Vulkan13RHI::selectSwapchainFormat(surfaceFormats, true, &isHdr10);
+        require(isHdr10 && chosen.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                chosen.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT,
+                "HDR10 ST.2084 swapchain negotiation failed");
+    }
+
+    // 2. PSO Binary Cache Serialization, Corruption/UUID Validation & Async Compute Timeline Scheduler
+    {
+        vk13::PipelineStateCache cacheA{};
+        const auto perms = vk13::PipelineStateCache::defaultSakuraEnginePermutations();
+        const std::uint32_t compiled = cacheA.prewarmPermutations(perms, jobs);
+        require(compiled == perms.size() && cacheA.cachedPermutationCount() == perms.size(),
+                "PipelineStateCache prewarmPermutations failed to compile all 13 Vulkan 1.3 PSOs");
+
+        const std::string psoPath = "/tmp/sakura_test_vk13_pso.cache";
+        cacheA.setDriverPipelineCacheBlob({0x56, 0x4B, 0x31, 0x33, 0xAA, 0xBB});
+        require(cacheA.saveToFile(psoPath), "PipelineStateCache::saveToFile failed");
+
+        vk13::PipelineStateCache cacheB{};
+        require(cacheB.loadFromFile(psoPath), "PipelineStateCache::loadFromFile failed on valid file");
+        require(cacheB.cachedPermutationCount() == perms.size() && cacheB.driverPipelineCacheBlob().size() == 6u,
+                "PipelineStateCache round-trip lost permutations or driver blob");
+
+        // Hardware UUID mismatch must cleanly reject stale GPU binary cache!
+        std::array<std::uint8_t, VK_UUID_SIZE> otherGpuUuid{};
+        otherGpuUuid.fill(0xFFu);
+        cacheB.setHardwareIdentity(0x1002u, 0x744Cu, otherGpuUuid);
+        require(!cacheB.loadFromFile(psoPath), "PipelineStateCache failed to reject mismatched GPU UUID");
+        std::filesystem::remove(psoPath);
+
+        vk13::AsyncComputeScheduler sched{};
+        int ranSteps = 0;
+        const std::uint64_t s1 = sched.enqueueComputePass("Skinning", 0u, [&]() { ++ranSteps; });
+        const std::uint64_t s2 = sched.enqueueComputePass("DDGIProbes", s1, [&]() { ++ranSteps; });
+        bool gfxRan = false;
+        sched.executeQueuedPasses(jobs, [&]() { gfxRan = true; });
+        require(s1 == 1u && s2 == 2u && ranSteps == 2 && gfxRan && sched.lastFrameStats().size() == 2u,
+                "AsyncComputeScheduler failed concurrent timeline pass execution");
+    }
+
+    // 3. VK_EXT_mesh_shader 64v / 124t Meshlet Builder & Normal-Cone Backface Culler
+    {
+        const MeshData sphere = makeUvSphere(24u, 32u);
+        const MeshletGeometry mg = MeshletClusterizer::buildMeshlets(sphere);
+        require(!mg.meshlets.empty(), "MeshletClusterizer produced 0 meshlets");
+        std::uint32_t totalTris = 0u;
+        for (const Meshlet& m : mg.meshlets) {
+            require(m.vertexCount <= MeshletGeometry::kMaxVertices &&
+                    m.triangleCount <= MeshletGeometry::kMaxTriangles,
+                    "Meshlet exceeded 64v / 124t hardware limit");
+            totalTris += m.triangleCount;
+        }
+        require(totalTris * 3u == sphere.indices.size(), "MeshletClusterizer lost or duplicated triangles");
+
+        const Mat4 vp = perspective(radians(50.0f), 16.0f / 9.0f, 0.1f, 50.0f) *
+                        lookAt({0.0f, 0.0f, 4.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        MeshletCullStats mStats{};
+        const auto vis = MeshletClusterizer::cullMeshletsTaskShader(mg, Mat4::identity(), vp, {0.0f, 0.0f, 4.0f}, nullptr, &mStats);
+        require(!vis.empty() && mStats.backfaceConeCulled > 0u,
+                "Task-shader normal-cone backface culling failed to cull rear sphere meshlets");
+    }
+
+    // 4. 4-Cascade Practical Split CSM + World-Texel Snapping + PCF Occlusion
+    {
+        CascadedShadowMap csm(512u);
+        const Vec3 sunDir = normalize(Vec3{0.35f, 0.85f, 0.40f});
+        const Mat4 viewA = lookAt({0.0f, 1.5f, 4.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        csm.updateCascades(viewA, radians(45.0f), 16.0f / 9.0f, 0.1f, 40.0f, sunDir, 0.72f);
+        const auto& splits = csm.splitFarDistances();
+        require(splits[0] < splits[1] && splits[1] < splits[2] && splits[2] < splits[3],
+                "CascadedShadowMap split distances are not strictly monotonic");
+
+        // Rasterize an occluder slab at y = 1.5m and verify shadow underneath (y = 0.0m) vs lit above (y = 2.5m)!
+        MeshData roof{};
+        const float hs = 1.5f;
+        for (int i = 0; i < 4; ++i) {
+            Vertex v{};
+            v.position[0] = (i & 1) ? hs : -hs;
+            v.position[1] = 1.5f;
+            v.position[2] = (i & 2) ? hs : -hs;
+            v.normal[1] = 1.0f;
+            roof.vertices.push_back(v);
+        }
+        roof.indices = {0, 2, 1, 1, 2, 3};
+        csm.clearDepth();
+        csm.rasterizeMesh(roof, Mat4::identity());
+
+        const float shadowedFloor = csm.sampleShadowVisibility({-0.6f, 0.0f, -0.7f}, {0.0f, 1.0f, 0.0f}, 4.5f);
+        const float litAboveRoof  = csm.sampleShadowVisibility({ 0.0f, 2.5f,  0.0f}, {0.0f, 1.0f, 0.0f}, 4.0f);
+        require(shadowedFloor < 0.25f && litAboveRoof > 0.95f,
+                "CascadedShadowMap failed PCF shadow occlusion / lit separation");
+    }
+
+    // 5. 4,096-Light Clustered Forward+ Froxel Culler
+    {
+        ClusteredLightGrid grid4k{};
+        const auto lights4k = ClusteredLightGrid::generateShrineLanternSwarm(4096u, 1.0f);
+        require(lights4k.size() == 4096u, "generateShrineLanternSwarm did not generate 4,096 lights");
+        const Mat4 view = lookAt({0.0f, 1.8f, 4.0f}, {0.0f, 1.0f, -2.0f}, {0.0f, 1.0f, 0.0f});
+        grid4k.assignLights(lights4k, view, radians(45.0f), 16.0f / 9.0f, 0.1f, 60.0f);
+        require(grid4k.activeLightCount() == 4096u && grid4k.nonEmptyClusterCount() > 50u &&
+                grid4k.totalLightIndexReferences() > 400u,
+                "4,096-light ClusteredLightGrid failed froxel assignment");
+    }
+
+    // 6. DDGI Octahedral Round-Trip & Ray-Traced Color-Bleeding Bounce Irradiance
+    {
+        for (Vec3 d : {normalize(Vec3{0.4f, 0.7f, 0.5f}), normalize(Vec3{-0.6f, -0.5f, -0.6f}), normalize(Vec3{0.8f, -0.2f, 0.5f})}) {
+            const Vec3 dec = DDGIVolume::octDecode(DDGIVolume::octEncode(d));
+            require(length(dec - d) < 1.0e-4f, "DDGIVolume octahedral encode/decode round-trip error");
+        }
+
+        // Emissive pure-red wall at x = -1.5m should cast strong red > blue indirect bounce onto nearby probes!
+        MeshData redWall{};
+        for (int i = 0; i < 4; ++i) {
+            Vertex v{};
+            v.position[0] = -1.2f;
+            v.position[1] = (i & 1) ? 3.0f : 0.0f;
+            v.position[2] = (i & 2) ? 2.0f : -2.0f;
+            v.normal[0] = 1.0f;
+            redWall.vertices.push_back(v);
+        }
+        redWall.indices = {0, 1, 2, 2, 1, 3};
+        SceneBVH wallBvh{};
+        wallBvh.appendMesh(redWall, Mat4::identity(), {0.95f, 0.05f, 0.05f}, 1u, {3.5f, 0.05f, 0.05f});
+        wallBvh.buildSAH();
+
+        DDGIVolumeDesc vd{};
+        vd.countX = 4; vd.countY = 2; vd.countZ = 4;
+        vd.origin = {-2.0f, 0.5f, -2.0f};
+        vd.spacing = {1.2f, 1.2f, 1.2f};
+        vd.hysteresis = 0.0f;
+        DDGIVolume ddgi(vd);
+        ddgi.updateProbes(wallBvh, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.02f, 0.02f, 0.02f}, {0.01f, 0.01f, 0.01f}, 0u, &jobs);
+        const Vec3 irr = ddgi.sampleIndirectIrradiance({-0.4f, 1.2f, 0.0f}, {-1.0f, 0.0f, 0.0f}, {1.0f, 1.2f, 2.0f});
+        require(irr.x > irr.z * 3.0f && irr.x > 0.15f, "DDGIVolume failed to propagate red wall bounce irradiance");
+    }
+
+    // 7. Progressive AnimePathTracer + 3-Pass A-Trous SVGF Denoiser
+    {
+        SceneBVH ptBvh{};
+        const MeshData orb = makeUvSphere(12u, 16u);
+        ptBvh.appendMesh(orb, translation({0.0f, 0.6f, 0.0f}) * scaling({0.6f, 0.6f, 0.6f}), {0.95f, 0.55f, 0.75f}, 10u);
+        ptBvh.buildSAH();
+
+        AnimePathTracer pt{};
+        PathTracerSettings pts{};
+        pts.width = 64u;
+        pts.height = 36u;
+        pts.samplesPerPixel = 2;
+        pts.maxBounces = 2;
+        pts.svfgAtrousIterations = 3;
+        pt.traceProgressiveSamples(ptBvh, {0.0f, 0.8f, 2.2f}, {0.0f, 0.6f, 0.0f}, 45.0f,
+                                   normalize(Vec3{0.4f, 0.8f, 0.4f}), {1.6f, 1.4f, 1.5f},
+                                   {0.5f, 0.4f, 0.7f}, {0.8f, 0.6f, 0.7f}, {0.3f, 0.2f, 0.3f}, {}, pts, &jobs);
+        pt.traceProgressiveSamples(ptBvh, {0.0f, 0.8f, 2.2f}, {0.0f, 0.6f, 0.0f}, 45.0f,
+                                   normalize(Vec3{0.4f, 0.8f, 0.4f}), {1.6f, 1.4f, 1.5f},
+                                   {0.5f, 0.4f, 0.7f}, {0.8f, 0.6f, 0.7f}, {0.3f, 0.2f, 0.3f}, {}, pts, &jobs);
+        require(pt.accumulatedSamples() == 4u, "AnimePathTracer failed progressive spp accumulation");
+        const auto denoised = pt.resolveDenoisedRGBA8(pts);
+        require(denoised.size() == 64u * 36u * 4u, "AnimePathTracer SVGF output size mismatch");
+    }
+
+    // 8. Variable-Rate Shading (VRS), Streaming Virtual Textures & HDR10 ST.2084 PQ Round-Trip
+    {
+        constexpr std::uint32_t vw = 128u, vh = 64u;
+        std::vector<std::uint8_t> img(vw * vh * 4u, 180u);
+        std::vector<float> linZ(vw * vh, 25.0f);
+        std::vector<std::uint8_t> heroMask(vw * vh, 0u);
+        // Mark center tile (4, 2) as hero character stencil -> must stay 1x1 while flat sky tiles become 4x4!
+        heroMask[(2u * 16u + 4u) * vw + (4u * 16u + 4u)] = 1u;
+        VariableRateShadingImage vrs{};
+        vrs.classifyFrame(img.data(), linZ.data(), heroMask.data(), vw, vh);
+        require(vrs.tileRate(4u, 2u) == ShadingRate::Rate1x1, "VRS failed to preserve 1x1 shading rate on hero character tile");
+        require(vrs.tileRate(0u, 0u) == ShadingRate::Rate4x4 && vrs.telemetry().savedFragmentPercent > 70.0f,
+                "VRS failed to assign 4x4 rate to uniform background tiles");
+
+        VirtualTextureSystem vt(6u); // Tight 6-page cache to test both streaming & LRU eviction!
+        std::uint8_t fallbackMip = 0u;
+        vt.sampleVirtualTexture(0.32f, 0.64f, 0u, &fallbackMip);
+        require(fallbackMip == VirtualTextureSystem::kMipCount - 1u, "VirtualTextureSystem failed root mip fallback before streaming");
+
+        for (int i = 0; i < 8; ++i) {
+            vt.recordFeedback(static_cast<float>(i) * 0.11f + 0.02f, 0.25f, 1.0f);
+        }
+        vt.updateStreaming(8u, jobs);
+        require(vt.telemetry().streamedPagesTotal >= 8u && vt.telemetry().evictedPagesTotal >= 3u,
+                "VirtualTextureSystem failed page streaming or LRU eviction");
+
+        const Vec3 testNits{18.5f, 203.0f, 845.0f};
+        const Vec3 decodedNits = HDR10OutputEncoder::decodeST2084PQ(HDR10OutputEncoder::encodeST2084PQ(testNits));
+        require(near(decodedNits.x, testNits.x, 0.25f) &&
+                near(decodedNits.y, testNits.y, 0.50f) &&
+                near(decodedNits.z, testNits.z, 1.50f),
+                "HDR10 ST.2084 PQ encode/decode round-trip failed");
+        const std::uint32_t pLow  = HDR10OutputEncoder::packHDR10_A2B10G10R10({0.1f, 0.1f, 0.1f});
+        const std::uint32_t pHigh = HDR10OutputEncoder::packHDR10_A2B10G10R10({3.5f, 3.5f, 3.5f});
+        require((pHigh & 0x3FFu) > (pLow & 0x3FFu), "HDR10 A2B10G10R10 packing is not monotonic");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -647,7 +899,8 @@ int main() {
         testVfxShaderGraphAudioLuaNetAndPackager();
         testPhase3AdvancedVrmAndAnimeSuite();
         testPhase4ProductionEngineSuite();
-        std::cout << "SakuraEngine Phase 1-4 ALL tests passed (VRM + SDF/Stencil/Kajiya + Bindless/Hi-Z/BVH-RT + Jolt v5 + Terrain/JobSystem + AnimFSM + NavMesh A* + miniaudio/Ogg + GGPO Rollback + RmlUi 6.2 + 3D Gizmo Undo)!\n";
+        testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10();
+        std::cout << "SakuraEngine v0.5.0 ALL tests passed (Phases 1-4 + Full Part-1 Vulkan 1.3 Bindless/AsyncCompute/PSO/BLAS-TLAS + 64v/124t Meshlets + 4-Cascade CSM + 4096-Light Clustered + DDGI + PathTracer/SVGF + VRS + VirtualTextures + HDR10 PQ)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

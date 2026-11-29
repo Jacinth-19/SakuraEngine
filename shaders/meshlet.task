@@ -1,0 +1,68 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+struct MeshletDesc {
+    uint vertexOffset;
+    uint vertexCount;
+    uint triangleOffset;
+    uint triangleCount;
+    vec4 boundingSphere; // xyz = center, w = radius
+    vec4 normalCone;     // xyz = coneAxis, w = sin(halfAngle) cutoff
+};
+
+layout(std430, set = 1, binding = 1) readonly buffer MeshletBuffer {
+    MeshletDesc meshlets[];
+};
+
+layout(push_constant) uniform MeshletTaskPush {
+    mat4 worldMatrix;
+    mat4 viewProj;
+    vec4 cameraPosAndScale; // xyz = camPos, w = maxAxisScale
+    vec4 frustumPlanes[6];
+    uint meshletCount;
+} pc;
+
+struct TaskPayload {
+    uint survivingMeshletIndices[32];
+};
+taskPayloadSharedEXT TaskPayload payload;
+
+bool passFrustumAndCone(MeshletDesc m) {
+    vec3 wCenter = (pc.worldMatrix * vec4(m.boundingSphere.xyz, 1.0)).xyz;
+    float wRadius = m.boundingSphere.w * pc.cameraPosAndScale.w;
+
+    for (int i = 0; i < 6; ++i) {
+        if (dot(pc.frustumPlanes[i].xyz, wCenter) + pc.frustumPlanes[i].w < -wRadius) {
+            return false;
+        }
+    }
+
+    if (m.normalCone.w < 0.999) {
+        vec3 wAxis = normalize(mat3(pc.worldMatrix) * m.normalCone.xyz);
+        vec3 camToCenter = wCenter - pc.cameraPosAndScale.xyz;
+        float dist = length(camToCenter);
+        if (dist > wRadius && dot(camToCenter, wAxis) >= m.normalCone.w * dist + wRadius) {
+            return false; // Backface cluster cone culled!
+        }
+    }
+    return true;
+}
+
+void main() {
+    uint mIdx = gl_GlobalInvocationID.x;
+    bool visible = (mIdx < pc.meshletCount) && passFrustumAndCone(meshlets[mIdx]);
+
+    uvec4 vote = subgroupBallot(visible);
+    uint slot = subgroupBallotExclusiveBitCount(vote);
+    if (visible) {
+        payload.survivingMeshletIndices[slot] = mIdx;
+    }
+
+    uint totalVisible = subgroupBallotBitCount(vote);
+    if (gl_LocalInvocationID.x == 0) {
+        EmitMeshTasksEXT(totalVisible, 1, 1);
+    }
+}

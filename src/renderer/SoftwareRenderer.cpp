@@ -855,7 +855,8 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
     worldNeutralMat.emissiveFactor = {0.0f, 0.0f, 0.0f, 0.05f};
     worldNeutralMat.flags = {2u, 0u, 1u, 0u};
 
-    auto shadeFragment = [&](const PreparedTriangle& tri, Vec3 worldPos, Vec3 N, Vec2 uv, Vec4 vCol,
+    auto shadeFragment = [&](const PreparedTriangle& tri, std::uint32_t fragX, std::uint32_t fragY,
+                             Vec3 worldPos, Vec3 N, Vec2 uv, Vec4 vCol,
                              Vec3& outShadeOnly, float& outAlpha, anime::VrmSurfaceCategory& outCat,
                              anime::VrmAlphaMode& outAlphaMode, float& outCutoff) -> Vec3 {
         const MaterialUniform& mat = (tri.materialIndex < rig.scene.materials.size())
@@ -912,6 +913,19 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
             mat.baseColorFactor.y * mainTexSample.y * vertTint.y,
             mat.baseColorFactor.z * mainTexSample.z * vertTint.z};
 
+        // Meshlet Cluster Visualization Mode (64v / 124t VK_EXT_mesh_shader debug tint)
+        if (settings.visualizeMeshletClusters) {
+            const float mHash = std::fmod(static_cast<float>((tri.materialIndex * 17u) +
+                static_cast<std::uint32_t>(std::abs(tri.world0.x * 5.0f + tri.world0.y * 7.0f + tri.world0.z * 3.0f))) * 0.6180339f, 1.0f);
+            const Vec3 mPalette{
+                0.55f + 0.42f * std::cos(6.28318f * (mHash + 0.00f)),
+                0.55f + 0.42f * std::cos(6.28318f * (mHash + 0.33f)),
+                0.55f + 0.42f * std::cos(6.28318f * (mHash + 0.67f))};
+            baseRgb = (vrmMat == nullptr && (vCol.x + vCol.y + vCol.z) > 0.2f)
+                ? Vec3{vCol.x, vCol.y, vCol.z}
+                : mix(baseRgb, mPalette, 0.82f);
+        }
+
         // Delicate anime cheek blush & manga hatch lines on FaceSkin!
         float blushOverlay = 0.0f;
         if (tri.isCharacter && rig.config.blushEnabled && outCat == anime::VrmSurfaceCategory::FaceSkin) {
@@ -935,6 +949,19 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                                              outCat == anime::VrmSurfaceCategory::FaceBrow ||
                                              outCat == anime::VrmSurfaceCategory::FaceLashLine);
         float shadow = isUnshadowedEyeFeature ? 1.0f : shadowMap.samplePcf(worldPos, true);
+        int activeCsmIndex = 0;
+        const float viewLinDepth = std::max(0.1f, -transformPoint(view, worldPos).z);
+        if (settings.cascadedShadows != nullptr && !isUnshadowedEyeFeature) {
+            const float csmVis = settings.cascadedShadows->sampleShadowVisibility(
+                worldPos, N, viewLinDepth, &activeCsmIndex);
+            shadow = std::min(shadow, csmVis);
+        }
+        if (settings.visualizeCSMCascades && !tri.isOutlinePass) {
+            if (settings.cascadedShadows != nullptr) {
+                settings.cascadedShadows->sampleShadowVisibility(worldPos, N, viewLinDepth, &activeCsmIndex);
+            }
+            baseRgb = mix(baseRgb, CascadedShadowMap::cascadeDebugTint(activeCsmIndex), 0.56f);
+        }
         float rtAmbientOcc = 1.0f;
         if (!isUnshadowedEyeFeature && !tri.isCharacter && settings.enableHybridRayTracing &&
             settings.hybridRayBvh != nullptr && !settings.hybridRayBvh->empty()) {
@@ -1061,11 +1088,18 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         const Vec3 rimCol{mat.rimColorFactor.x, mat.rimColorFactor.y, mat.rimColorFactor.z};
         finalRgb += rimCol * (rimInt * 0.34f * lerp(0.35f, 1.0f, shading));
 
-        // Emissive contribution (spirit katana blade core) + RTAO + Clustered Forward+ Point Lights
+        // Emissive contribution + RTAO + DDGI Octahedral Bounce GI + 4,096-Light Clustered Forward+
         finalRgb *= lerp(0.58f, 1.0f, rtAmbientOcc);
+        if (settings.ddgiVolume != nullptr) {
+            const Vec3 bounceGI = settings.ddgiVolume->sampleIndirectIrradiance(worldPos, N, settings.camera.position);
+            finalRgb += Vec3{
+                baseShaded.x * bounceGI.x,
+                baseShaded.y * bounceGI.y,
+                baseShaded.z * bounceGI.z} * settings.ddgiBounceIntensity;
+        }
         if (settings.clusteredLights != nullptr) {
             finalRgb += baseShaded * settings.clusteredLights->evaluateClusterLights(
-                worldPos, N, view, rw / 2u, rh / 2u, rw, rh, 0.1f, 80.0f) * 0.85f;
+                worldPos, N, view, fragX, fragY, rw, rh, 0.1f, 80.0f) * 0.85f;
         }
         finalRgb += Vec3{mat.emissiveFactor.x, mat.emissiveFactor.y, mat.emissiveFactor.z} * 1.35f;
 
@@ -1133,7 +1167,9 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                         anime::VrmSurfaceCategory cat = anime::VrmSurfaceCategory::Generic;
                         anime::VrmAlphaMode aMode = anime::VrmAlphaMode::Opaque;
                         float aCutoff = 0.5f;
-                        const Vec3 litFrag = shadeFragment(tri, worldPos, worldNorm, uv, vCol, shadeOnly, fragAlpha, cat, aMode, aCutoff);
+                        const Vec3 litFrag = shadeFragment(
+                            tri, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y),
+                            worldPos, worldNorm, uv, vCol, shadeOnly, fragAlpha, cat, aMode, aCutoff);
 
                         if (aMode == anime::VrmAlphaMode::Mask && fragAlpha < aCutoff) continue;
                         if (aMode == anime::VrmAlphaMode::Blend && fragAlpha < 0.02f) continue;
@@ -1594,6 +1630,14 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                 col = Vec3{stark, stark * 0.97f, stark * 0.99f};
             }
 
+            // Optional Split-Screen HDR10 ST.2084 PQ Nit Scope on Right Half (ITU-R BT.2408 Monitor Scope)
+            if (settings.visualizeHDR10NitScope && uvX >= 0.52f) {
+                const Vec3 hdr2020 = HDR10OutputEncoder::rec709ToRec2020(resolvedHdr[idx]);
+                const float nits = (0.2627f * hdr2020.x + 0.6780f * hdr2020.y + 0.0593f * hdr2020.z) * 203.0f;
+                col = HDR10OutputEncoder::falseColorNitHeatmap(nits);
+                if (std::abs(uvX - 0.52f) < 0.003f) col = {1.0f, 0.92f, 0.98f};
+            }
+
             // Linear -> sRGB gamma
             col = powVec3(clampVec3(col, 0.0f, 1.0f), 1.0f / 2.2f);
 
@@ -1602,6 +1646,74 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
             out.pixels[idx * 4 + 2] = static_cast<std::uint8_t>(saturate(col.z) * 255.0f);
         }
     });
+
+    // 8b. Optional VK_KHR_fragment_shading_rate 16x16 Adaptive VRS Classification & Heatmap Overlay!
+    if (settings.visualizeVRSHeatmap || settings.outVrsTelemetry != nullptr) {
+        std::vector<float> resolvedLinDepth(outCount);
+        std::vector<std::uint8_t> resolvedHeroMask(outCount, 0u);
+        for (std::uint32_t y = 0u; y < outH; ++y) {
+            for (std::uint32_t x = 0u; x < outW; ++x) {
+                const std::size_t oidx = static_cast<std::size_t>(y) * outW + x;
+                resolvedLinDepth[oidx] = resolvedGBuf[oidx].w;
+                const std::size_t ridx = (scale == 2u)
+                    ? (static_cast<std::size_t>(y * 2u) * rw + (x * 2u))
+                    : oidx;
+                if (stencilBuf[ridx] != 0u || matIdBuf[ridx] == 250u) {
+                    resolvedHeroMask[oidx] = 1u;
+                }
+            }
+        }
+        VariableRateShadingImage vrs{};
+        vrs.classifyFrame(out.pixels.data(), resolvedLinDepth.data(), resolvedHeroMask.data(), outW, outH);
+        if (settings.outVrsTelemetry != nullptr) {
+            *settings.outVrsTelemetry = vrs.telemetry();
+        }
+        if (settings.visualizeVRSHeatmap) {
+            const std::uint32_t vrsEndW = settings.visualizeHDR10NitScope ? (outW * 52u / 100u) : outW;
+            ImageRGBA8 subImg = out;
+            vrs.compositeHeatmapOverlay(subImg.pixels.data(), outW, outH, 0.34f);
+            for (std::uint32_t y = 0u; y < outH; ++y) {
+                std::memcpy(&out.pixels[(static_cast<std::size_t>(y) * outW) * 4u],
+                            &subImg.pixels[(static_cast<std::size_t>(y) * outW) * 4u],
+                            static_cast<std::size_t>(vrsEndW) * 4u);
+            }
+        }
+    }
+
+    // 8c. Optional DDGI 3D Irradiance Probe Grid Sphere Gizmos!
+    if (settings.drawDDGIProbeGizmos && settings.ddgiVolume != nullptr) {
+        const float fw = static_cast<float>(outW);
+        const float fh = static_cast<float>(outH);
+        const DDGIVolumeDesc& vd = settings.ddgiVolume->descriptor();
+        for (int pz = 0; pz < vd.countZ; ++pz) {
+            for (int py = 0; py < vd.countY; ++py) {
+                for (int px = 0; px < vd.countX; ++px) {
+                    const Vec3 pWorld = settings.ddgiVolume->probeWorldPosition(px, py, pz);
+                    if (length(pWorld - Vec3{0.0f, 1.0f, 0.0f}) > 4.8f) continue;
+                    Vec2 s2d{};
+                    if (!projectToScreen(viewProj, pWorld, fw, fh, s2d)) continue;
+                    const int cx = static_cast<int>(s2d.x);
+                    const int cy = static_cast<int>(s2d.y);
+                    if (cx < 6 || cy < 6 || cx >= static_cast<int>(outW) - 6 || cy >= static_cast<int>(outH) - 6) continue;
+                    const float pDist = length(settings.camera.position - pWorld);
+                    if (pDist > resolvedGBuf[static_cast<std::size_t>(cy) * outW + static_cast<std::size_t>(cx)].w + 0.05f) continue;
+                    const Vec3 irr = settings.ddgiVolume->sampleIndirectIrradiance(pWorld, normalize(settings.camera.position - pWorld), settings.camera.position);
+                    const Vec3 pRgb = powVec3(clampVec3(irr * 1.6f + Vec3{0.12f, 0.08f, 0.14f}, 0.0f, 1.0f), 1.0f / 2.2f);
+                    for (int dy = -5; dy <= 5; ++dy) {
+                        for (int dx = -5; dx <= 5; ++dx) {
+                            const int d2 = dx * dx + dy * dy;
+                            if (d2 > 25) continue;
+                            const bool ring = (d2 >= 16);
+                            const std::size_t idx = (static_cast<std::size_t>(cy + dy) * outW + static_cast<std::size_t>(cx + dx)) * 4u;
+                            out.pixels[idx + 0u] = static_cast<std::uint8_t>((ring ? 0.98f : pRgb.x) * 255.0f);
+                            out.pixels[idx + 1u] = static_cast<std::uint8_t>((ring ? 0.86f : pRgb.y) * 255.0f);
+                            out.pixels[idx + 2u] = static_cast<std::uint8_t>((ring ? 0.96f : pRgb.z) * 255.0f);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // 9. Optional Wicked Engine DummyVisualizer / Editor Debug Gizmo Overlay!
     if (rig.config.drawDebugGizmos || settings.debugView == RenderDebugView::WickedGizmoOverlay) {

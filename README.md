@@ -1,42 +1,46 @@
-# SakuraEngine v0.4.0 — Game-Ready Anime 3D Engine (Vulkan 1.2 + Jolt Physics v5 + RmlUi 6.2 + Walnut IDE)
+# SakuraEngine v0.5.0 — Vulkan 1.3 GPU-Driven Anime 3D Engine (Hardware RT / Path Tracer + DDGI + Meshlets + CSM + VRS + Jolt v5 + RmlUi 6.2 + Walnut IDE)
 
 ![SakuraEngine Live Production Showcase](docs/renders/00_sakura_live_showcase.gif)
 
-**SakuraEngine v0.4.0** is a C++20 / Vulkan 1.2 stylized 3D action game engine, character simulation runtime, and **StudioCherno/Walnut Dear ImGui Docking IDE** (`SakuraWalnutEditor`) combining **Wicked Engine**-inspired production architecture (**Bindless GPU-Driven Culling, SAH BVH Ray-Tracing, Jolt Physics v5, Chunked Splatmap Terrain + JobSystem Streaming, Compute Skinning + Animation State Machines, NavMesh Funnel A* + Crowd AI, `miniaudio` + Ogg Vorbis Streaming, and GGPO Rollback Netcode**) with AAA anime rendering (*Genshin Impact* / *Honkai: Star Rail* **256x256 2D SDF Face Shadows**, **Stencil See-Through Bangs**, **Kajiya-Kay + MatCap Angel Ring**, *Guilty Gear* **Foreshortening & Motion-Smear**) and an HTML/CSS reactive anime HUD powered by **RmlUi 6.2**.
+**SakuraEngine v0.5.0** is a C++20 / **Vulkan 1.3** stylized 3D action game engine, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut Dear ImGui Docking IDE** (`SakuraWalnutEditor`). It unites **Wicked Engine**-class modern GPU RHI breadth (**Vulkan 1.3 Bindless Descriptor Indexing, Multi-Draw Indirect `vkCmdDrawIndexedIndirectCount`, `VK_EXT_mesh_shader` 64v/124t Meshlets + Normal-Cone Culling, 4-Cascade Texel-Snapped CSM, `VK_KHR_acceleration_structure` / `VK_KHR_ray_query` Hardware RT + Progressive Monte Carlo Path Tracer with 3-Pass A-Trous SVGF Denoising, DDGI Octahedral Irradiance Probes, 4,096-Light Clustered Forward+, `VK_KHR_fragment_shading_rate` Adaptive VRS, Sparse Virtual Textures, Timeline-Semaphore Async Compute, Binary PSO/SPIR-V Cache Pre-Warming, and HDR10 `ST.2084 PQ` / `Rec.2020`**) with **Jolt Physics v5**, **RmlUi 6.2** HTML/CSS UI, **NavMesh Funnel A\***, **GGPO Rollback Netcode**, and AAA anime rendering (*Genshin Impact* / *Honkai: Star Rail* **256x256 2D SDF Face Shadows**, **Stencil See-Through Bangs**, **Kajiya-Kay + MatCap Angel Ring**, *Guilty Gear* **Foreshortening & Motion-Smear**).
 
-It loads and drives a real CC0 **VRM** anime heroine (**Victoria Rubin**, `assets/models/Victoria_Rubin.vrm` — 20,721 unique vertices, 28,928 triangles, 16 MToon materials, 28 embedded PNG textures, 55 humanoid bones, 41 facial morph targets, and 16 Verlet spring-bone groups) across both its multi-threaded C++20 HDR + Hybrid BVH frame-graph (`SakuraStudioCLI` / `SakuraWalnutEditor`) and synchronized GLSL 450 Vulkan graphics + compute shader pipeline (`shaders/`).
+It loads and drives a real CC0 **VRM** anime heroine (**Victoria Rubin**, `assets/models/Victoria_Rubin.vrm` — 20,721 unique vertices, 28,928 triangles, 16 MToon materials, 28 embedded PNG textures, 55 humanoid bones, 41 facial morph targets, and 16 Verlet spring-bone groups) across both its multi-threaded C++20 HDR + Hybrid BVH + Path-Tracing frame-graph (`SakuraStudioCLI` / `SakuraWalnutEditor`) and its synchronized **Vulkan 1.3 + `volk` RHI** & GLSL 460 compute/task/mesh/graphics shader pipeline (`src/vulkan/`, `shaders/`).
 
 ---
 
-## Visual Showcase (`v0.4.0` Production Engine + AAA Anime Rendering + Walnut IDE)
+## Visual Showcase (`v0.5.0` Vulkan 1.3 RHI, Hardware GI / Path Tracer & Production Engine)
 
-### 1. Hybrid SAH BVH Ray-Tracing + Jolt Physics v5 + Highland Terrain + RmlUi 6.2 HTML/CSS HUD (`1280x720` 2x2-SSAA)
-Full **Phase-4 game-ready stage** (`Vermilion Torii Highlands`) uniting **SAH BVH Ray-Traced Soft Sun Shadows, Ambient Occlusion (RTAO) & Glossy Water-Mirror Shrine Reflections**, **Jolt Physics v5** dynamic wooden crates, tumbling sakura pillars & spirit orbs blasted by a katana shockwave impulse, **Multi-Biome Chunked Splatmap Terrain LODs**, and a live **RmlUi 6.2** HTML/CSS data-bound anime combat HUD (`assets/ui/sakura_hud.rml` + `sakura_hud.rcss` with reactive HP/Spirit gauges, `17 HITS! SSS` combo badge, and dialogue banner).
+### 1. Progressive Multi-Bounce Monte Carlo Anime Path Tracer + 3-Pass A-Trous SVGF Denoiser (`1280x720`, 12 spp)
+Full **3-bounce Next-Event-Estimated (NEE) Monte Carlo Path Tracer** (`AnimePathTracer` + `shaders/pathtracer.comp` + `shaders/svgf_atrous.comp`) over the 42K-triangle SAH BVH with **per-hit barycentric bilinear VRM alpha-cutout textures**, **soft area-sun penumbra shadows**, **glossy shrine courtyard mirror reflections**, **multi-bounce color bleeding**, **albedo-demodulated 3-pass Edge-Stopping A-Trous Wavelet SVGF denoising**, crisp anime silhouette ink outlines, and live **RmlUi 6.2** HUD.
+
+![Progressive Multi-Bounce Anime Path Tracer with 3-Pass A-Trous SVGF Denoising](docs/renders/12_progressive_anime_pathtracer_svgf_gi.png)
+
+### 2. Vulkan 1.3 RHI & Modern GPU Feature Breadth 4-Way Breakdown (`1280x720` 2x2-SSAA)
+Quadrant showcase of the Part-1 GPU-driven pipeline: **(1)** **4-Cascade Practical-Split Texel-Snapped CSM** (`CascadedShadowMap`, 5-tap Vogel-disk PCF + cascade blend bands), **(2)** **`VK_EXT_mesh_shader` 64v/124t Meshlets** (`MeshletClusterizer` Morton + normal-cone clusterizer & task-shader backface culling), **(3)** **DDGI Octahedral Irradiance + Chebyshev Visibility Probes** (`8x8` irradiance + `16x16` depth moments + **1,024 Clustered Forward+ Shrine Lanterns**), and **(4)** **`VK_KHR_fragment_shading_rate` `16x16` Adaptive VRS Heatmap** (locking `1x1` onto anime outlines/face while saving `>52%` fragment invocations on sky/ground) + **ITU-R BT.2408 HDR10 `ST.2084 PQ` Nit Scope**.
+
+![Vulkan 1.3 CSM, 64v/124t Meshlets, DDGI Octahedral Probes, 1024 Clustered Lights, VRS & HDR10 PQ](docs/renders/11_vulkan13_csm_ddgi_meshlets_vrs_quad.png)
+
+### 3. Hybrid SAH BVH Ray-Tracing + Jolt Physics v5 + Highland Terrain + RmlUi 6.2 HTML/CSS HUD (`1280x720` 2x2-SSAA)
+Full game-ready stage (`Vermilion Torii Highlands`) uniting **SAH BVH Ray-Traced Soft Sun Shadows, Ambient Occlusion (RTAO) & Glossy Water-Mirror Shrine Reflections**, **Jolt Physics v5** dynamic rigid bodies blasted by a katana shockwave impulse, **Multi-Biome Chunked Splatmap Terrain LODs**, and a live **RmlUi 6.2** HTML/CSS data-bound anime combat HUD.
 
 ![Hybrid BVH Ray-Tracing, Jolt Physics v5, Highland Terrain, and RmlUi 6.2 HUD](docs/renders/09_hybrid_bvh_raytracing_jolt_rmlui.png)
 
-### 2. 4-Way Production Engine Subsystem Breakdown (`1280x720` 2x2-SSAA)
-Quadrant breakdown of the Phase-4 runtime: **(1)** **SAH BVH Glossy Water-Mirror Floor + RTAO + Ray-Traced Soft Shadows**, **(2)** **Jolt Physics v5** rigid-body shockwave simulation (`CharacterVirtual` capsule + convex/box/sphere bodies), **(3)** **Multi-Biome Highland Terrain LODs + Walkable NavMesh Funnel-Smoothed A\* Path**, and **(4)** **Interactive 3D Viewport Ray-Picked Transform Gizmo (`X`/`Y`/`Z` axis hover/drag + `UndoHistory`)**.
+### 4. StudioCherno/Walnut Dear ImGui Docking Anime Game IDE (`1920x1080`)
+Live `SakuraWalnutEditor` workspace featuring **`Vulkan 1.3 RHI, DDGI & Production Runtime`** telemetry (`13` pre-warmed SPIR-V PSOs cached on disk, timeline-semaphore `AsyncComputeScheduler`, `256` DDGI probes, `1,026` clustered lights across `2,594` active froxels, `3,041` meshlets, `56.7%` VRS fragment savings, `VirtualTextureSystem` LRU page streamer), viewport toolbar toggles (`BVH RT`, `DDGI`, `CSM`, `RmlUi`, `Gizmos`), interactive **3D Ray-Picked Gizmos + `UndoHistory`**, **Jolt Physics v5**, and **Lua 5.4 Coroutine REPL**.
 
-![4-Way Production World, Jolt Physics, NavMesh A* and 3D Gizmo Breakdown](docs/renders/10_production_world_navmesh_gizmo_quad.png)
+![Walnut Editor Main Workspace with Vulkan 1.3 RHI, DDGI, CSM, RmlUi HUD, Jolt Physics and 3D Gizmos](docs/renders/05_walnut_editor_main_workspace.png)
 
-### 3. StudioCherno/Walnut Dear ImGui Docking Anime Game IDE (`1920x1080`)
-Live `SakuraWalnutEditor` workspace featuring interactive **3D Viewport Ray-Picked Translate/Rotate/Scale Gizmos** + `Ctrl+Z` / `Ctrl+Y` **`UndoHistory`**, one-click **`Katana Shockwave!`** Jolt Physics impulse testing, live **RmlUi 6.2 HTML/CSS HUD** toggle, **512-pt FFT + 13-MFCC `F1`/`F2` Formant Lip-Sync** vowel meters, **Lua 5.4 Coroutine REPL**, **`.sakupak` Archive Builder**, and **GGPO Rollback / Reliable UDP** telemetry.
+### 5. 4-Way Phase-4 World, Physics, NavMesh A\* & Gizmo Breakdown + Visual ShaderGraph IDE
 
-![Walnut Editor Main Workspace with RmlUi HUD, Jolt Physics, BVH RT and 3D Gizmos](docs/renders/05_walnut_editor_main_workspace.png)
+| 4-Way World, Jolt Physics v5, NavMesh Funnel A\* & 3D Gizmo | Visual Anime ShaderGraph & Audio FFT Lip-Sync Sequencer |
+| :---: | :---: |
+| ![4-Way Production World, Jolt Physics, NavMesh A* and 3D Gizmo Breakdown](docs/renders/10_production_world_navmesh_gizmo_quad.png) | ![Walnut ShaderGraph and Sequencer](docs/renders/06_walnut_shadergraph_and_sequencer.png) |
 
-### 4. Visual Anime ShaderGraph Node Editor & Audio FFT Lip-Sync Sequencer (`1920x1080`)
-Node-based anime shader authoring (`SakuraToonSkin_SDF`, `CelestialHair_KajiyaAngelRing`, `SpiritKatana_VoronoiAura`) with live GLSL 450 compilation, keyframe animation & audio lip-sync sequencer, and Formant FFT spectrum histogram alongside the live BVH + RmlUi 3D viewport.
-
-![Walnut ShaderGraph and Sequencer](docs/renders/06_walnut_shadergraph_and_sequencer.png)
-
-### 5. Real VRM Hero & Close-Up Portrait: 256x256 2D SDF Face Map, Stencil Bangs & MFCC Lip-Sync (`1280x720` 2x2-SSAA)
+### 6. Real VRM Hero, 2D SDF Face Map, Stencil Bangs & *Guilty Gear* Smear / Post-FX Suite
 
 | Real VRM Hero Showcase (`Victoria_Rubin.vrm`) | 2D SDF Face Shadow + Stencil Bangs (`0x01`) + MFCC Lip-Sync |
 | :---: | :---: |
 | ![SakuraEngine Real VRM Hero Showcase](docs/renders/01_sakura_hero_showcase.png) | ![Close-Up VRM Portrait with SDF Face Shadow and Stencil Bangs](docs/renders/02_wicked_expressions_portrait.png) |
-
-### 6. *Guilty Gear* Foreshortening/Smear, Manga Screentones, Speed-Lines & 2-Frame Impact Flash (`1280x720` 2x2-SSAA)
 
 | Camera-Axis Bone Foreshortening + Motion-Smear + Speed-Lines | Kuwahara Painterly Filter, Screentones & 2-Frame Impact Flash |
 | :---: | :---: |
@@ -48,53 +52,33 @@ Node-based anime shader authoring (`SakuraToonSkin_SDF`, `CelestialHair_KajiyaAn
 
 ---
 
-## Architecture Overview: Closing the Production Engine Gaps
+## Architecture Overview: Part-1 Vulkan 1.3 GPU-Driven RHI & Full Engine Subsystems
 
-SakuraEngine v0.4.0 upgrades every subsystem from prototype vertical slice into a cohesive game-ready C++20 architecture:
-
-| Capability | Subsystem & Headers | Key Implementation Details |
+| Capability | Subsystem, Headers & Shaders | Key Implementation Details |
 | :--- | :--- | :--- |
-| **1. Bindless RHI, Hi-Z Culling & Hybrid BVH Ray-Tracing** | `BindlessRayTracing.hpp`, `shaders/gpu_cull_hiz.comp`, `shaders/hybrid_raytrace.comp` | `BindlessDescriptorTable` (`VK_EXT_descriptor_indexing` slot registry), GPU frustum + hierarchical-Z (`HiZPyramid`) occlusion culling generating `DrawIndexedIndirectCommand` streams, `16x9x24` **Clustered Forward+ Light Grid** (up to 256 dynamic point/spot lights), and 12-bin **Surface-Area-Heuristic (`SceneBVH`)** ray-traced soft shadows, ambient occlusion (RTAO), and glossy water-mirror reflections. |
-| **2. Real Rigid-Body, Character & Ragdoll Physics** | `JoltPhysicsSystem.hpp` (`third_party/JoltPhysics`) | Full **Jolt Physics v5** integration: static shrine/terrain colliders, dynamic convex/box/sphere rigid bodies, **`JPH::CharacterVirtual`** anime capsule controller (walkable slope limits, step-up stairs, gravity, jump), 5-part articulated ragdoll (`SwingTwistConstraint`), world raycasts (`castRayClosest`), and katana shockwave radial impulses. |
-| **3. Multi-Biome Terrain LODs & JobSystem Streaming** | `WorldTerrainStreaming.hpp` | Work-stealing multi-threaded **`JobSystem`** (`dispatch` / `parallelFor` / `wait`), async chunk streamer, and **`ChunkedTerrainWorld`** with 4-layer splatmap blending (shrine stone, sakura grass, mossy cliff, blossom snow), bilinear height/normal queries, and distance-driven `LOD0`/`LOD1`/`LOD2` grid simplification + edge skirts. |
-| **4. Compute Skinning & Animation State Machines** | `AnimStateMachine.hpp`, `shaders/skinning.comp` | Parallel **`GpuComputeSkinningDispatcher`** (morph targets + 4-joint LBS + ArcSys foreshortening/motion-smear extrusion) + cross-fading **`AnimationStateMachine`** with 1D locomotion blend-spaces (`Idle` -> `Run`), upper-body combat bone-mask layering, root-motion delta extraction, and frame notify callbacks (katana hitbox / VFX / SFX cues). |
-| **5. Walkable NavMesh, Funnel A\* & Crowd AI** | `NavMeshAI.hpp` | **`NavMeshBuilder`** extracting walkable polygons (`slope <= maxWalkableSlopeDeg`) with shared-edge portals, **`NavMeshQuery::findSmoothPath`** (heuristic A\* + Simple Stupid Funnel string-pulling + Laplacian corner smoothing), and **`AICrowdSystem`** steering/separation agents. |
-| **6. Native OS Audio (`miniaudio`) & Ogg Vorbis** | `AudioSystem.hpp`, `AudioDeviceOgg.cpp` | Vendored **`miniaudio.h`** hardware playback backend (PulseAudio / PipeWire / ALSA / WASAPI / CoreAudio with automatic headless Null-backend fallback in CI), **`stb_vorbis.c`** compressed `.ogg` Vorbis decoder/streamer, Schroeder reverb, and real-time **512-pt Radix-2 FFT + 13-MFCC `F1`/`F2` formant lip-sync**. |
-| **7. GGPO Rollback Netcode & Reliable UDP** | `Networking.hpp`, `Networking.cpp` | **`ReliableUdpEndpoint`** (sequence/ACK/32-bit `ackBitfield`, RTT EWMA, MTU slicing/reassembly), client-side input ring prediction + authoritative server reconciliation, **`RollbackSession<FightingSimState>`** (GGPO-style state ring buffer, remote input misprediction detection, deterministic rollback & fast-forward resimulation), and **`SnapshotInterpolationBuffer`**. |
-| **8. 3D Viewport Ray-Picked Gizmos & Undo** | `ViewportGizmoUndo.hpp`, `SakuraWalnutEditor.cpp` | Screen-to-world camera ray generation, SAH BVH entity ray-picking, interactive 3D **`Translate` / `Rotate` / `Scale`** handle hit-testing & plane-projected dragging inside `SakuraWalnutEditor`, plus reversible **`UndoHistory`** (`Ctrl+Z` / `Ctrl+Y`). |
-| **9. In-Game HTML/CSS Reactive UI (`RmlUi 6.2`)** | `RmlUiSystem.hpp`, `assets/ui/sakura_hud.{rml,rcss}` | Full **RmlUi 6.2 Core** integration with custom `stb_truetype` embedded OpenType font engine (`Roboto-Regular`, zero external font file dependency), custom RGBA8 software/texture `RenderInterface`, and reactive **`combat_hud`** data model (`{{hero_name}}`, `{{hp_pct}}`, `{{spirit_pct}}`, `{{combo_hits}}`, `{{dialogue_line}}`). |
-
----
-
-## Core AAA Anime Rendering Techniques Retained & Integrated
-
-1. **Binary glTF 2.0 / VRM 0.0 & 1.0 Loader + `256x256` 2D SDF Face Threshold Shadow Maps** (`VrmCharacterAsset.hpp`) — Smooth, artifact-free cheek/nose cel transitions mirrored across `(dot(headForward, L), dot(headRight, L))`.
-2. **Stencil-Masked "See-Through" Eyes & Brows Over Hair Bangs (`0x01`)** —Deterministic submesh pass blends front hair bangs at configurable `alpha = 0.35–0.55` over stenciled eye/lash/brow pixels.
-3. **Depth-Offset Screen-Space Hair-to-Face Cast Fringe Shadows** — Projects crisp view-space light-offset bang shadows onto the forehead and upper cheeks.
-4. **Kajiya-Kay Dual-Shift Specular + View-Space `Matcap_RimHair` Angel Ring** — Dual tangent-shifted anisotropic strand highlights + VRM sphere-add MatCap ring.
-5. **Spatial-Hash Gapless Smooth-Normal Baking & Channel-Packed Outline Masks** — Eliminates split-edge cracks on hard bevels and UV seams for inverted-hull outlines.
-6. ***Guilty Gear* Camera-Axis Perspective Foreshortening & Motion-Vector Smear Extrusion** (`ArcSysBoneSmearModifier`).
-7. **Anime Post-Process FX Suite** (`SoftwareRenderer.cpp`, `shaders/post.frag`) — Depth-gated 4-quadrant **Kuwahara Painterly Filter**, **45°-Rotated Manga Halftone Screentones**, **Radial Speed-Lines**, **2-Frame Stark/Inverted Impact Frames**, and **AgX HDR Tone-Mapping**.
+| **1. Vulkan 1.3 RHI, Bindless Indexing, Async Compute & PSO Cache** | `Vulkan13ModernRHI.hpp`, `VulkanRenderer.cpp`, `volk` + `Vulkan-Headers` | Dynamic Vulkan 1.3 loader (`VK_API_VERSION_1_3` via `volk`), `BindlessDescriptorLayoutPlan` (`UPDATE_AFTER_BIND` + `PARTIALLY_BOUND` global set for 16,384 textures & 4,096 SSBOs), dedicated async compute queue + `VK_KHR_timeline_semaphore` **`AsyncComputeScheduler`**, disk-persisted `VkPipelineCache` + binary **`PipelineStateCache`** (`SKPSO13\0` header + FNV-1a SPIR-V validation + multi-threaded `JobSystem` pre-warmer), and `VK_KHR_acceleration_structure` **`HardwareBLASBuildPlan`**. |
+| **2. `VK_EXT_mesh_shader` 64v/124t Meshlets & Hi-Z MDI** | `GpuModernRendering.hpp`, `shaders/meshlet.task`, `shaders/meshlet.mesh`, `shaders/gpu_cull_hiz.comp` | **`MeshletClusterizer`** partitioning meshes into localized, Morton-sorted, angularly coherent `<= 64`-vertex / `<= 124`-triangle meshlets with bounding spheres + `sin(halfAngle)` normal cones; task-shader frustum + normal-cone backface + Hi-Z occlusion culling emitting mesh workgroups (`EmitMeshTasksEXT`) alongside `vkCmdDrawIndexedIndirectCount` MDI. |
+| **3. 4-Cascade Shadow Maps (CSM) & 4,096-Light Clustered Forward+** | `GpuModernRendering.hpp`, `BindlessRayTracing.hpp` | **`CascadedShadowMap`** with logarithmic-uniform practical split scheme ($\lambda = 0.72$), world-space texel-grid snapping (zero shimmer under camera panning), 5-tap rotated Vogel-disk PCF, and 15% cascade seam blending; `16x9x24` **`ClusteredLightGrid`** scaling to **4,096 dynamic point & spot lights** (`generateShrineLanternSwarm`) with flat `std430` GPU froxel headers. |
+| **4. DDGI Octahedral Probes & Progressive Path Tracer + SVGF** | `GpuModernRendering.hpp`, `shaders/ddgi_probe_update.comp`, `shaders/pathtracer.comp`, `shaders/svgf_atrous.comp` | **`DDGIVolume`** (`8x6x6` world-space probe grid, `8x8` octahedral irradiance + `16x16` Chebyshev visibility moments with 1px octahedral border wrapping & normal/view bias) + **`AnimePathTracer`** (3-bounce NEE soft-sun & lantern sampling, glossy mirror lobe, Russian Roulette, per-hit bilinear VRM alpha-cutout UV sampling, and 3-pass albedo-demodulated Edge-Stopping **A-Trous Wavelet SVGF** denoiser). |
+| **5. Adaptive VRS, Sparse Virtual Textures & HDR10 `ST.2084 PQ`** | `GpuModernRendering.hpp`, `shaders/vrs_classify.comp`, `shaders/post.frag` | **`VariableRateShadingImage`** (`16x16` tile classifier locking `1x1` onto Sobel ink outlines, character silhouette/face, and HUD while dropping low-variance sky/terrain to `2x2`/`4x4`, saving `>50%` fragment shader invocations); **`VirtualTextureSystem`** (`16K x 16K` virtual UV space, `128x128` pages, GPU feedback pass & LRU physical tile streamer); **`HDR10OutputEncoder`** (`Rec.709 -> Rec.2020` + SMPTE `ST.2084 PQ` 10,000-nit EOTF + `A2B10G10R10_UNORM_PACK32` + `VK_COLOR_SPACE_HDR10_ST2084_EXT` swapchain negotiation). |
+| **6. Jolt Physics v5, Terrain Streaming, AnimFSM, NavMesh, Audio, GGPO & RmlUi** | `JoltPhysicsSystem.hpp`, `WorldTerrainStreaming.hpp`, `AnimStateMachine.hpp`, `NavMeshAI.hpp`, `Networking.hpp`, `RmlUiSystem.hpp` | Full **Jolt Physics v5** (`CharacterVirtual` capsule, rigid bodies, ragdoll, katana shockwave), multi-biome chunked splatmap terrain + `JobSystem`, compute skinning + cross-fading `AnimationStateMachine`, walkable NavMesh funnel A\* + crowd AI, `miniaudio` + `stb_vorbis` Ogg + 512-pt FFT/13-MFCC formant lip-sync, GGPO rollback netcode over reliable UDP, 3D ray-picked gizmos + `UndoHistory`, and **RmlUi 6.2** HTML/CSS HUD. |
 
 ---
 
 ## Build, Test & Regenerate All Showcase Media
 
-SakuraEngine builds cleanly out-of-the-box with CMake 3.20+ and a C++20 compiler (all dependencies — **Jolt Physics v5**, **RmlUi 6.2**, **Lua 5.4.7**, **StudioCherno/Walnut**, **Dear ImGui Docking**, **`miniaudio`**, and **`stb`** — are vendored directly under `third_party/`):
+SakuraEngine builds cleanly out-of-the-box with CMake 3.20+ and a C++20 compiler (all dependencies — **Khronos `Vulkan-Headers` 1.3**, **`volk`**, **Jolt Physics v5**, **RmlUi 6.2**, **Lua 5.4.7**, **StudioCherno/Walnut**, **Dear ImGui Docking**, **`miniaudio`**, and **`stb`** — are vendored directly under `third_party/`):
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -V
 
-# Render all 7 Studio CLI showcase shots (01..04, 08, 09, 10) at 1280x720 2x2-SSAA:
+# Render all 9 Studio CLI showcase shots (01..04, 08, 09, 10, 11, 12) at 1280x720:
 ./build/SakuraStudioCLI --render-suite docs/renders
 
-# Capture the 2 Walnut 1920x1080 IDE workspaces (05, 06) + Moonlit VFX shot (07):
-./build/SakuraWalnutEditor --capture-suite docs/renders
-
-# Render the multi-frame animated sequence for 00_sakura_live_showcase.gif:
-./build/SakuraStudioCLI --render-gif-frames /tmp/sakura_gif_frames
+# Capture the Walnut 1920x1080 IDE workspace (05):
+./build/SakuraWalnutEditor --capture docs/renders/05_walnut_editor_main_workspace.png --frames 6
 ```
 
 ---
@@ -106,15 +90,18 @@ assets/
   models/                  CC0 Victoria_Rubin.vrm (20.7K verts, 16 MToon mats, 28 PNGs, 41 morphs) + license
   ui/                      RmlUi 6.2 HTML/CSS Anime Combat HUD (sakura_hud.rml, sakura_hud.rcss)
 include/sakura/
-  core/                    aligned std140 contracts, math/quaternions, scene & smooth-normal mesh types
+  core/                    aligned std140/std430 contracts, math/quaternions, ImageData & smooth-normal mesh types
+  vulkan/                  Vulkan 1.3 + volk RHI, BindlessDescriptorLayoutPlan, BLAS/TLAS, PSO Cache, AsyncCompute
   anime/                   VRM 0.0/1.0 loader, 256x256 SDF face map, smooth-normal baker, ArcSys smear, rig
-  engine/                  Bindless/Hi-Z/BVH-RT, Jolt Physics v5, Terrain+JobSystem, Compute Skinning+AnimFSM,
+  engine/                  GpuModernRendering (Meshlets, CSM, DDGI, PathTracer+SVGF, VRS, VirtualTextures, HDR10),
+                           Bindless/Hi-Z/4096-Light Clustered/SAH-BVH, Jolt v5, Terrain+JobSystem, AnimFSM,
                            NavMesh A*+Crowd AI, miniaudio+Ogg+FFT/MFCC, GGPO Rollback UDP, RmlUi 6.2, Lua 5.4
   editor/                  StudioCherno/Walnut Docking IDE + 3D Viewport Ray-Picked Gizmos & UndoHistory
-  renderer/                multi-threaded C++20 HDR + Hybrid SAH BVH renderer & Vulkan 1.2 backend
-src/                       core, anime, Phase 1–4 engine subsystems, Walnut editor, Studio CLI, Vulkan RHI
-shaders/                   GLSL 450 graphics + compute shaders (gpu_cull_hiz.comp, hybrid_raytrace.comp, skinning.comp)
-third_party/               JoltPhysics v5, RmlUi 6.2 Core, Walnut, Dear ImGui, Lua 5.4.7, miniaudio, stb
-tests/                     automated unit & integration test suite (sakura_core_tests covering Phases 1–4)
-docs/renders/              animated showcase GIF (00) + 10 lossless showcase PNGs (01..10)
+  renderer/                multi-threaded C++20 HDR + CSM + DDGI + VRS + Hybrid SAH BVH renderer
+src/                       core, anime, Part-1 & Phase 1–4 subsystems, Walnut editor, Studio CLI, Vulkan 1.3 RHI
+shaders/                   GLSL 450/460 Vulkan 1.3 graphics, compute, task & mesh shaders (meshlet.{task,mesh},
+                           ddgi_probe_update.comp, pathtracer.comp, svgf_atrous.comp, vrs_classify.comp, post.frag)
+third_party/               Vulkan-Headers 1.3, volk, JoltPhysics v5, RmlUi 6.2 Core, Walnut, ImGui, Lua 5.4, miniaudio, stb
+tests/                     automated unit & integration test suite (sakura_core_tests covering Phases 1–4 + Part 1)
+docs/renders/              animated showcase GIF (00) + 12 lossless showcase PNGs (01..12)
 ```

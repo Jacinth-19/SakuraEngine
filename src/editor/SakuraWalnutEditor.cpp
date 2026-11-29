@@ -162,6 +162,26 @@ void SakuraEditorLayer::OnAttach() {
     hudInit.animState = animStateName(animFsm_.currentState());
     rmlHud_.updateDataModel(hudInit, simTime_);
 
+    // 4b. Initialize Part-1 Vulkan 1.3 RHI, PSO Cache Pre-Warmer, Meshlets, Virtual Textures & DDGI
+    vk13Rhi_.probeSystemCapabilities();
+    const std::uint32_t prewarmed = psoCache_.prewarmPermutations(
+        vk13::PipelineStateCache::defaultSakuraEnginePermutations(), jobSystem_);
+    psoCache_.saveToFile("build/cache/sakura_vk13_pso.cache");
+    lua_.backlog().post(BackLogLevel::Info,
+        "Vulkan 1.3 PSO Pre-Warmer compiled & cached " + std::to_string(prewarmed) + " SPIR-V pipelines.", 0.0f);
+
+    totalBuiltMeshlets_ = 0u;
+    for (const MeshData& sm : rig_.scene.meshes) {
+        totalBuiltMeshlets_ += static_cast<std::uint32_t>(MeshletClusterizer::buildMeshlets(sm).meshlets.size());
+    }
+    totalBuiltMeshlets_ += static_cast<std::uint32_t>(MeshletClusterizer::buildMeshlets(cachedToriiMesh_).meshlets.size());
+
+    for (int p = 0; p < 16; ++p) {
+        virtualTextures_.recordFeedback(static_cast<float>(p % 4) * 0.25f + 0.1f,
+                                        static_cast<float>(p / 4) * 0.25f + 0.1f, 2.0f);
+    }
+    virtualTextures_.updateStreaming(16u, jobSystem_);
+
     // 5. Initialize ShaderGraph Presets + Compile GLSL 450
     shaderGraphs_.push_back(ShaderGraph::makeAnimeSkinSdfPreset());
     shaderGraphs_.push_back(ShaderGraph::makeCelestialHairAngelRingPreset());
@@ -296,15 +316,37 @@ void SakuraEditorLayer::RefreshViewportRender() {
     }
     sceneBvh_.buildSAH();
 
-    // Build Clustered Forward+ Light Grid from Jolt glowing Spirit Orbs!
+    // Build 1,024-Light Clustered Forward+ Froxel Grid + Async Compute Schedule (CSM || DDGI + Meshlet Cull)
     const float aspect = static_cast<float>(viewportSettings_.width) / std::max(1.0f, static_cast<float>(viewportSettings_.height));
     const Mat4 viewMat = lookAt(viewportSettings_.camera.position, viewportSettings_.camera.target, {0.0f, 1.0f, 0.0f});
     const Mat4 projMat = perspective(radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
-    std::vector<DynamicPointLight> lights{
-        {{-0.58f, 1.35f, 0.68f}, 3.2f, {0.38f, 0.86f, 1.00f}, 1.35f},
-        {{ 0.66f, 1.48f, 0.62f}, 3.2f, {1.00f, 0.52f, 0.78f}, 1.35f},
-    };
-    clusteredLights_.assignLights(lights, viewMat, radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
+    const Vec3 sunDir = normalize(Vec3{0.42f, 0.78f, 0.46f});
+
+    asyncCompute_.resetFrame();
+    const std::uint64_t tCluster = asyncCompute_.enqueueComputePass("ClusteredForwardPlus_1024", 0u, [&]() {
+        auto swarm = ClusteredLightGrid::generateShrineLanternSwarm(activeLanternLightCount_, simTime_);
+        swarm.push_back({{-0.58f, 1.35f, 0.68f}, 3.2f, {0.38f, 0.86f, 1.00f}, 1.25f});
+        swarm.push_back({{ 0.66f, 1.48f, 0.62f}, 3.2f, {1.00f, 0.52f, 0.78f}, 1.25f});
+        clusteredLights_.assignLights(swarm, viewMat, radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
+    });
+    asyncCompute_.enqueueComputePass("DDGI_OctahedralProbeUpdate", tCluster, [&]() {
+        if (enableDDGIBounce_) {
+            ddgiVolume_.updateProbes(sceneBvh_, sunDir, {1.45f, 1.28f, 1.36f},
+                                     {0.56f, 0.48f, 0.78f}, {0.36f, 0.30f, 0.44f}, frameCounter_);
+        }
+        const MeshletGeometry toriiM = MeshletClusterizer::buildMeshlets(cachedToriiMesh_);
+        MeshletClusterizer::cullMeshletsTaskShader(toriiM, Mat4::identity(), projMat * viewMat,
+                                                   viewportSettings_.camera.position, nullptr, &latestMeshletStats_);
+    });
+    asyncCompute_.executeQueuedPasses(jobSystem_, [&]() {
+        if (enable4CascadeCSM_) {
+            csmShadows_.updateCascades(viewMat, radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 45.0f, sunDir);
+            csmShadows_.clearDepth();
+            if (showTerrainAndShrine_) {
+                csmShadows_.rasterizeMesh(cachedToriiMesh_, Mat4::identity());
+            }
+        }
+    });
 
     viewportSettings_.elapsedSeconds = simTime_;
     viewportSettings_.extraAdditiveVfxMeshes = &vfxMeshes;
@@ -312,6 +354,9 @@ void SakuraEditorLayer::RefreshViewportRender() {
     viewportSettings_.extraOpaqueWorldMeshes = showTerrainAndShrine_ ? &worldOpaqueMeshes : nullptr;
     viewportSettings_.hybridRayBvh = viewportSettings_.enableHybridRayTracing ? &sceneBvh_ : nullptr;
     viewportSettings_.clusteredLights = &clusteredLights_;
+    viewportSettings_.cascadedShadows = enable4CascadeCSM_ ? &csmShadows_ : nullptr;
+    viewportSettings_.ddgiVolume = enableDDGIBounce_ ? &ddgiVolume_ : nullptr;
+    viewportSettings_.outVrsTelemetry = &latestVrsStats_;
     viewportSettings_.navPathDebug = showNavPathOverlay_ ? &activeNavPath_ : nullptr;
 
     renderer::ImageRGBA8 frame = swRenderer_.renderFrame(rig_, viewportSettings_);
@@ -335,6 +380,9 @@ void SakuraEditorLayer::RefreshViewportRender() {
     viewportSettings_.extraOpaqueWorldMeshes = nullptr;
     viewportSettings_.hybridRayBvh = nullptr;
     viewportSettings_.clusteredLights = nullptr;
+    viewportSettings_.cascadedShadows = nullptr;
+    viewportSettings_.ddgiVolume = nullptr;
+    viewportSettings_.outVrsTelemetry = nullptr;
     viewportSettings_.navPathDebug = nullptr;
 }
 
@@ -638,7 +686,15 @@ void SakuraEditorLayer::DrawViewportPanel() {
         RefreshViewportRender();
     }
     ImGui::SameLine();
-    if (ImGui::Checkbox("RmlUi HUD", &showRmlHudOverlay_)) {
+    if (ImGui::Checkbox("DDGI", &enableDDGIBounce_)) {
+        RefreshViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("CSM", &enable4CascadeCSM_)) {
+        RefreshViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("RmlUi", &showRmlHudOverlay_)) {
         RefreshViewportRender();
     }
     ImGui::SameLine();
@@ -1025,20 +1081,22 @@ void SakuraEditorLayer::DrawProjectAndNetworkPanel() {
         ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.48f, 1.0f), "%s", net.recentRpcLog.back().c_str());
     }
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.62f, 0.96f, 0.78f, 1.0f), "Phase-4 Production Runtime");
-    ImGui::Text("Jolt v5: %u bodies (%u active) | BVH: %zu tris",
+    ImGui::TextColored(ImVec4(0.62f, 0.96f, 0.78f, 1.0f), "Vulkan 1.3 RHI, DDGI & Production Runtime");
+    ImGui::Text("PSOs Cached: %zu | Async Timeline: #%llu",
+                psoCache_.cachedPermutationCount(),
+                static_cast<unsigned long long>(asyncCompute_.currentTimelineValue()));
+    ImGui::Text("DDGI Probes: %d | Clustered Lights: %u (%u froxels)",
+                ddgiVolume_.probeCount(),
+                clusteredLights_.activeLightCount(),
+                clusteredLights_.nonEmptyClusterCount());
+    ImGui::Text("Meshlets: %u | VRS Saved: %.1f%% | VT Pages: %u",
+                totalBuiltMeshlets_,
+                latestVrsStats_.savedFragmentPercent,
+                virtualTextures_.telemetry().residentPages);
+    ImGui::Text("Jolt v5: %u bodies | BVH: %zu tris | RmlUi: %u draws",
                 joltPhysics_.telemetry().totalBodies,
-                joltPhysics_.telemetry().activeDynamicBodies,
-                sceneBvh_.triangleCount());
-    ImGui::Text("Terrain LODs: %u/%u/%u | NavMesh: %zu polys",
-                terrainWorld_.telemetry().lod0Count,
-                terrainWorld_.telemetry().lod1Count,
-                terrainWorld_.telemetry().lod2Count,
-                navMesh_.polygonCount());
-    ImGui::Text("RmlUi 6.2: %u draws (%u tris) | Undo: %zu",
-                rmlHud_.stats().drawCalls,
-                rmlHud_.stats().trianglesSubmitted,
-                undoHistory_.count());
+                sceneBvh_.triangleCount(),
+                rmlHud_.stats().drawCalls);
     ImGui::End();
 }
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.4.0 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.5.0 LANGUAGES C CXX)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
 option(SAKURA_BUILD_STUDIO_CLI "Build the multi-threaded C++20 reference renderer & showcase CLI" ON)
@@ -60,6 +60,7 @@ add_library(sakura_core
     src/engine/Networking.cpp
     src/engine/AssetPackaging.cpp
     src/engine/BindlessRayTracing.cpp
+    src/engine/GpuModernRendering.cpp
     src/engine/JoltPhysicsSystem.cpp
     src/engine/WorldTerrainStreaming.cpp
     src/engine/AnimStateMachine.cpp
@@ -67,9 +68,12 @@ add_library(sakura_core
     src/engine/RmlUiSystem.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp
+    src/vulkan/Vulkan13ModernRHI.cpp
 )
 target_include_directories(sakura_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/Vulkan-Headers/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/volk"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio"
 )
@@ -137,22 +141,19 @@ if(SAKURA_BUILD_TESTS)
 endif()
 
 if(SAKURA_BUILD_VULKAN_DEMO)
-    find_package(Vulkan QUIET)
     find_package(glfw3 3.3 CONFIG QUIET)
+    find_program(SAKURA_GLSLC NAMES glslc
+        HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+    find_program(SAKURA_GLSLANG NAMES glslangValidator
+        HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
 
-    if(Vulkan_FOUND AND (TARGET glfw OR TARGET glfw3::glfw))
-        find_program(SAKURA_GLSLC NAMES glslc
-            HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
-        find_program(SAKURA_GLSLANG NAMES glslangValidator
-            HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
-        if(NOT SAKURA_GLSLC AND NOT SAKURA_GLSLANG)
-            message(FATAL_ERROR "Vulkan and GLFW were found, but neither glslc nor glslangValidator is available.")
-        endif()
-
+    if((TARGET glfw OR TARGET glfw3::glfw) AND (SAKURA_GLSLC OR SAKURA_GLSLANG))
         file(GLOB SAKURA_SHADER_FILES CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.vert"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.frag"
-            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.comp")
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.comp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.task"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.mesh")
         set(SAKURA_SPIRV_FILES)
         foreach(SHADER ${SAKURA_SHADER_FILES})
             get_filename_component(SHADER_NAME ${SHADER} NAME)
@@ -160,13 +161,13 @@ if(SAKURA_BUILD_VULKAN_DEMO)
             if(SAKURA_GLSLC)
                 add_custom_command(OUTPUT "${SPIRV}"
                     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
-                    COMMAND "${SAKURA_GLSLC}" --target-env=vulkan1.2 -O "${SHADER}" -o "${SPIRV}"
+                    COMMAND "${SAKURA_GLSLC}" --target-env=vulkan1.3 -O "${SHADER}" -o "${SPIRV}"
                     DEPENDS "${SHADER}"
                     VERBATIM)
             else()
                 add_custom_command(OUTPUT "${SPIRV}"
                     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
-                    COMMAND "${SAKURA_GLSLANG}" -V --target-env vulkan1.2 "${SHADER}" -o "${SPIRV}"
+                    COMMAND "${SAKURA_GLSLANG}" -V --target-env vulkan1.3 "${SHADER}" -o "${SPIRV}"
                     DEPENDS "${SHADER}"
                     VERBATIM)
             endif()
@@ -179,7 +180,7 @@ if(SAKURA_BUILD_VULKAN_DEMO)
             src/vulkan/VulkanRenderer.cpp
         )
         target_include_directories(SakuraEngine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-        target_link_libraries(SakuraEngine PRIVATE sakura_core Vulkan::Vulkan)
+        target_link_libraries(SakuraEngine PRIVATE sakura_core)
         if(TARGET glfw)
             target_link_libraries(SakuraEngine PRIVATE glfw)
         else()
@@ -187,7 +188,7 @@ if(SAKURA_BUILD_VULKAN_DEMO)
         endif()
         target_compile_definitions(SakuraEngine PRIVATE
             "SAKURA_SHADER_DIR=\"${CMAKE_CURRENT_BINARY_DIR}/shaders\""
-            "SAKURA_WINDOW_TITLE=\"SakuraEngine Anime Rendering Lab\"")
+            "SAKURA_WINDOW_TITLE=\"SakuraEngine Vulkan 1.3 Anime Rendering Lab\"")
         if(MSVC)
             target_compile_options(SakuraEngine PRIVATE /W4 /permissive-)
         else()
@@ -195,6 +196,18 @@ if(SAKURA_BUILD_VULKAN_DEMO)
         endif()
         add_dependencies(SakuraEngine sakura_shaders)
     else()
-        message(WARNING "Vulkan SDK and/or GLFW 3.3 was not found. The interactive Vulkan demo is skipped; sakura_core, SakuraWalnutEditor, SakuraStudioCLI, and tests remain available.")
+        # Headless CI / sandbox path: still compile VulkanRenderer.cpp as an OBJECT library against
+        # vendored Khronos Vulkan-Headers 1.3 + volk to guarantee strict C++20 RHI type-safety.
+        add_library(sakura_vulkan13_rhi_obj OBJECT src/vulkan/VulkanRenderer.cpp)
+        target_include_directories(sakura_vulkan13_rhi_obj PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw_stub)
+        target_link_libraries(sakura_vulkan13_rhi_obj PRIVATE sakura_core)
+        if(MSVC)
+            target_compile_options(sakura_vulkan13_rhi_obj PRIVATE /W4 /permissive-)
+        else()
+            target_compile_options(sakura_vulkan13_rhi_obj PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+        endif()
+        message(STATUS "GLFW 3.3 / glslc not found: compiling VulkanRenderer.cpp via sakura_vulkan13_rhi_obj + volk 1.3; SakuraWalnutEditor, SakuraStudioCLI, and tests remain active.")
     endif()
 endif()

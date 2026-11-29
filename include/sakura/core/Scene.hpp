@@ -102,6 +102,13 @@ struct Vertex {
     float weights[4]{1.0f, 0.0f, 0.0f, 0.0f};
 };
 
+struct ImageData {
+    std::uint32_t width{0};
+    std::uint32_t height{0};
+    bool srgb{true};
+    std::vector<std::uint8_t> pixels; // RGBA8
+};
+
 struct MeshData {
     std::string name;
     std::vector<Vertex> vertices;

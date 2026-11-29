@@ -20,8 +20,8 @@ struct AABB {
         max.x = std::max(max.x, p.x); max.y = std::max(max.y, p.y); max.z = std::max(max.z, p.z);
     }
     void expand(const AABB& b) noexcept {
-        expand(b.min);
-        expand(b.max);
+        min.x = std::min(min.x, b.min.x); min.y = std::min(min.y, b.min.y); min.z = std::min(min.z, b.min.z);
+        max.x = std::max(max.x, b.max.x); max.y = std::max(max.y, b.max.y); max.z = std::max(max.z, b.max.z);
     }
     Vec3 center() const noexcept { return (min + max) * 0.5f; }
     Vec3 extent() const noexcept { return (max - min) * 0.5f; }
@@ -44,6 +44,9 @@ struct RayHit {
     Vec3 position{};
     Vec3 normal{0.0f, 1.0f, 0.0f};
     Vec3 baseColor{0.8f, 0.8f, 0.8f};
+    Vec3 emission{0.0f, 0.0f, 0.0f};
+    float roughness{0.65f};
+    float metallic{0.0f};
     std::uint32_t entityOrInstanceId{0xFFFFFFFFu};
     std::uint32_t triangleIndex{0};
 };
@@ -139,13 +142,23 @@ private:
 };
 
 // ============================================================================
-// 3. Clustered Forward+ 3D Froxel Light Grid (16 x 9 x 24)
+// 3. Clustered Forward+ 3D Froxel Light Grid (16 x 9 x 24, up to 4,096+ Lights)
+//    Compact std430-compatible (offset, count) headers + flat uint32 index pool
 // ============================================================================
 struct DynamicPointLight {
     Vec3 position{0.0f, 1.5f, 0.0f};
     float radius{3.5f};
     Vec3 color{1.0f, 0.6f, 0.8f};
     float intensity{1.2f};
+    // Optional spot-light cone (cosOuter <= -0.999f means omnidirectional point light)
+    Vec3 spotDirection{0.0f, -1.0f, 0.0f};
+    float spotCosOuter{-1.0f};
+    float spotCosInner{-0.85f};
+};
+
+struct alignas(8) ClusterFroxelHeader {
+    std::uint32_t offset{0};
+    std::uint32_t count{0};
 };
 
 class ClusteredLightGrid {
@@ -154,6 +167,8 @@ public:
     static constexpr std::uint32_t kGridY = 9u;
     static constexpr std::uint32_t kGridZ = 24u;
     static constexpr std::uint32_t kTotalClusters = kGridX * kGridY * kGridZ;
+    static constexpr std::uint32_t kMaxDynamicLights = 4096u;
+    static constexpr std::uint32_t kMaxLightsPerCluster = 128u;
 
     void assignLights(const std::vector<DynamicPointLight>& lights,
                       const Mat4& view, float verticalFovRad, float aspect,
@@ -165,21 +180,35 @@ public:
                                float zNear, float zFar) const noexcept;
 
     std::uint32_t nonEmptyClusterCount() const noexcept { return nonEmptyClusters_; }
+    std::uint32_t activeLightCount() const noexcept { return static_cast<std::uint32_t>(lights_.size()); }
+    std::size_t totalLightIndexReferences() const noexcept { return compactLightIndices_.size(); }
+    const std::array<ClusterFroxelHeader, kTotalClusters>& froxelHeaders() const noexcept { return headers_; }
+    const std::vector<std::uint32_t>& compactLightIndices() const noexcept { return compactLightIndices_; }
+
+    static std::vector<DynamicPointLight> generateShrineLanternSwarm(std::uint32_t lightCount, float elapsedSeconds);
 
 private:
     std::vector<DynamicPointLight> lights_;
-    std::array<std::vector<std::uint16_t>, kTotalClusters> clusterLightLists_{};
+    std::array<ClusterFroxelHeader, kTotalClusters> headers_{};
+    std::vector<std::uint32_t> compactLightIndices_;
     std::uint32_t nonEmptyClusters_{0};
 };
 
 // ============================================================================
 // 4. Surface-Area-Heuristic (SAH) Scene BVH + Hybrid Ray-Tracing
-//    (Ray-Traced Soft Sun Shadows, RTAO, Glossy Floor Reflections & Viewport Picking)
+//    (Ray-Traced Soft Sun Shadows, RTAO, Glossy Reflections, DDGI & Path Tracer)
 // ============================================================================
 struct BVHTriangle {
     Vec3 v0{}, v1{}, v2{};
+    Vec3 n0{0.0f, 1.0f, 0.0f}, n1{0.0f, 1.0f, 0.0f}, n2{0.0f, 1.0f, 0.0f};
+    Vec2 uv0{}, uv1{}, uv2{};
     Vec3 normal{0.0f, 1.0f, 0.0f};
     Vec3 albedo{0.8f, 0.8f, 0.8f};
+    Vec3 emission{0.0f, 0.0f, 0.0f};
+    float roughness{0.65f};
+    float metallic{0.0f};
+    float alphaCutoff{0.0f};
+    const ImageData* baseTexture{nullptr};
     std::uint32_t instanceId{0xFFFFFFFFu};
 };
 
@@ -192,7 +221,10 @@ struct BVHNode {
 class SceneBVH {
 public:
     void clear();
-    void appendMesh(const MeshData& mesh, const Mat4& worldMatrix, Vec3 albedoTint, std::uint32_t instanceId);
+    void appendMesh(const MeshData& mesh, const Mat4& worldMatrix, Vec3 albedoTint, std::uint32_t instanceId,
+                    Vec3 emission = {0.0f, 0.0f, 0.0f}, float roughness = 0.65f, float metallic = 0.0f,
+                    const ImageData* baseTexture = nullptr, bool useVertexColorAlbedo = false,
+                    float alphaCutoff = 0.0f);
     void buildSAH();
 
     RayHit raycastClosest(const Ray& ray) const noexcept;
@@ -209,6 +241,8 @@ public:
     std::size_t nodeCount() const noexcept { return nodes_.size(); }
     std::size_t triangleCount() const noexcept { return tris_.size(); }
     bool empty() const noexcept { return nodes_.empty() || tris_.empty(); }
+    const std::vector<BVHNode>& nodes() const noexcept { return nodes_; }
+    const std::vector<BVHTriangle>& triangles() const noexcept { return tris_; }
 
     static Ray unprojectScreenRay(float mouseX, float mouseY, float viewportW, float viewportH,
                                   const Mat4& invViewProj) noexcept;

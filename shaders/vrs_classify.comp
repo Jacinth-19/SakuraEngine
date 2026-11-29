@@ -1,0 +1,55 @@
+#version 460
+// VK_KHR_fragment_shading_rate 16x16 Adaptive Tile Classifier (Preserves 1x1 on Anime Hero & Outlines)
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uHdrColor;
+layout(set = 0, binding = 1) uniform sampler2D uLinearDepth;
+layout(r8ui, set = 0, binding = 2) writeonly uniform uimage2D uShadingRateImage;
+
+layout(push_constant) uniform VrsPush {
+    uvec2 screenSize;
+    float edgeThreshold1x1;
+    float edgeThreshold2x2;
+} pc;
+
+// Vulkan VK_KHR_fragment_shading_rate encoded byte: (log2(height) << 2) | log2(width)
+const uint kRate1x1 = 0u;           // (0 << 2) | 0
+const uint kRate1x2 = (1u << 2u);   // 1x2
+const uint kRate2x1 = 1u;           // 2x1
+const uint kRate2x2 = (1u << 2u) | 1u;
+const uint kRate4x4 = (2u << 2u) | 2u;
+
+float sampleLuma(ivec2 px) {
+    vec2 uv = (vec2(clamp(px, ivec2(0), ivec2(pc.screenSize) - ivec2(1))) + 0.5) / vec2(pc.screenSize);
+    vec3 c = textureLod(uHdrColor, uv, 0.0).rgb;
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    uvec2 tile = gl_GlobalInvocationID.xy;
+    uvec2 tileCount = (pc.screenSize + uvec2(15u)) / uvec2(16u);
+    if (tile.x >= tileCount.x || tile.y >= tileCount.y) return;
+
+    ivec2 basePx = ivec2(tile * 16u);
+    float gx = 0.0, gy = 0.0;
+    for (int y = 0; y < 16; y += 2) {
+        for (int x = 0; x < 16; x += 2) {
+            ivec2 p = basePx + ivec2(x, y);
+            float lc = sampleLuma(p);
+            gx += abs(sampleLuma(p + ivec2(1, 0)) - lc);
+            gy += abs(sampleLuma(p + ivec2(0, 1)) - lc);
+        }
+    }
+    gx /= 64.0;
+    gy /= 64.0;
+    float g = gx + gy;
+
+    uint rate = kRate4x4;
+    if (g > pc.edgeThreshold1x1) rate = kRate1x1;
+    else if (gx > gy * 1.65 && gx > pc.edgeThreshold2x2) rate = kRate1x2;
+    else if (gy > gx * 1.65 && gy > pc.edgeThreshold2x2) rate = kRate2x1;
+    else if (g > pc.edgeThreshold2x2) rate = kRate2x2;
+
+    imageStore(uShadingRateImage, ivec2(tile), uvec4(rate, 0u, 0u, 0u));
+}

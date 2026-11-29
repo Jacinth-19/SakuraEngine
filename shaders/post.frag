@@ -517,6 +517,15 @@ void main() {
         col = uncharted2ToneMap(col);
     } else if (pp.flags.x == 4u) {
         col = col / (col + vec3(1.0));
+    } else if (pp.flags.x == 6u) {
+        // HDR10 Output: Linear Rec.709 -> ITU-R BT.2020 + 203-nit Paper White + SMPTE ST.2084 PQ EOTF^-1
+        vec3 rec2020 = vec3(
+            0.6274040 * col.r + 0.3292820 * col.g + 0.0433136 * col.b,
+            0.0690970 * col.r + 0.9195400 * col.g + 0.0113612 * col.b,
+            0.0163916 * col.r + 0.0880132 * col.g + 0.8955950 * col.b);
+        vec3 nits = clamp(rec2020 * 203.0 / 10000.0, vec3(0.0), vec3(1.0));
+        vec3 ym1 = pow(nits, vec3(0.1593017578125));
+        col = pow((vec3(0.8359375) + 18.8515625 * ym1) / (vec3(1.0) + 18.6875 * ym1), vec3(78.84375));
     } else {
         col = clamp(col, 0.0, 1.0);
     }

@@ -1,0 +1,67 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 64, max_primitives = 124) out;
+
+struct VertexPacked {
+    float px, py, pz;
+    float nx, ny, nz;
+    float u, v;
+    float cr, cg, cb, ca;
+    uint j0, j1, j2, j3;
+    float w0, w1, w2, w3;
+};
+
+struct MeshletDesc {
+    uint vertexOffset;
+    uint vertexCount;
+    uint triangleOffset;
+    uint triangleCount;
+    vec4 boundingSphere;
+    vec4 normalCone;
+};
+
+layout(std430, set = 1, binding = 1) readonly buffer MeshletBuffer      { MeshletDesc meshlets[]; };
+layout(std430, set = 1, binding = 2) readonly buffer VertexBuffer       { VertexPacked verts[]; };
+layout(std430, set = 1, binding = 3) readonly buffer MeshletVertexTable { uint meshletVertices[]; };
+layout(std430, set = 1, binding = 4) readonly buffer MeshletPrimTable   { uint packedTriangles[]; };
+
+struct TaskPayload {
+    uint survivingMeshletIndices[32];
+};
+taskPayloadSharedEXT TaskPayload payload;
+
+layout(push_constant) uniform MeshletDrawPush {
+    mat4 worldMatrix;
+    mat4 viewProj;
+} pc;
+
+layout(location = 0) out vec2 vUV[];
+layout(location = 1) out vec3 vWorldNormal[];
+layout(location = 2) out vec4 vColor[];
+
+void main() {
+    uint mIdx = payload.survivingMeshletIndices[gl_WorkGroupID.x];
+    MeshletDesc m = meshlets[mIdx];
+    SetMeshOutputsEXT(m.vertexCount, m.triangleCount);
+
+    uint tid = gl_LocalInvocationID.x;
+    if (tid < m.vertexCount) {
+        uint gIdx = meshletVertices[m.vertexOffset + tid];
+        VertexPacked vx = verts[gIdx];
+        vec4 wPos = pc.worldMatrix * vec4(vx.px, vx.py, vx.pz, 1.0);
+        gl_MeshVerticesEXT[tid].gl_Position = pc.viewProj * wPos;
+        vUV[tid] = vec2(vx.u, vx.v);
+        vWorldNormal[tid] = normalize(mat3(pc.worldMatrix) * vec3(vx.nx, vx.ny, vx.nz));
+        vColor[tid] = vec4(vx.cr, vx.cg, vx.cb, vx.ca);
+    }
+
+    for (uint t = tid; t < m.triangleCount; t += 64u) {
+        uint byteBase = (m.triangleOffset + t) * 3u;
+        uint i0 = (packedTriangles[byteBase >> 2u] >> ((byteBase & 3u) * 8u)) & 0xFFu;
+        uint i1 = (packedTriangles[(byteBase + 1u) >> 2u] >> (((byteBase + 1u) & 3u) * 8u)) & 0xFFu;
+        uint i2 = (packedTriangles[(byteBase + 2u) >> 2u] >> (((byteBase + 2u) & 3u) * 8u)) & 0xFFu;
+        gl_PrimitiveTriangleIndicesEXT[t] = uvec3(i0, i1, i2);
+    }
+}

@@ -1,0 +1,54 @@
+#version 460
+// Edge-Stopping 5x5 A-Trous Wavelet SVGF Denoiser Compute Shader
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(rgba16f, set = 0, binding = 0) readonly  uniform image2D uInputIllum;
+layout(rgba16f, set = 0, binding = 1) writeonly uniform image2D uOutputIllum;
+layout(rgba16f, set = 0, binding = 2) readonly  uniform image2D uNormalDepth; // xyz = normal, w = linearDepth
+
+layout(push_constant) uniform ATrousPush {
+    ivec2 resolution;
+    int stepSize;
+    float phiLuminance;
+} pc;
+
+const float kWeights[5] = float[5](1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.resolution.x || p.y >= pc.resolution.y) return;
+
+    vec4 ndCenter = imageLoad(uNormalDepth, p);
+    vec3 cCenter = imageLoad(uInputIllum, p).rgb;
+    if (ndCenter.w >= 9999.0) {
+        imageStore(uOutputIllum, p, vec4(cCenter, 1.0));
+        return;
+    }
+
+    float lCenter = dot(cCenter, vec3(0.2126, 0.7152, 0.0722));
+    vec3 sum = vec3(0.0);
+    float wSum = 0.0;
+
+    for (int ky = -2; ky <= 2; ++ky) {
+        for (int kx = -2; kx <= 2; ++kx) {
+            ivec2 q = clamp(p + ivec2(kx, ky) * pc.stepSize, ivec2(0), pc.resolution - ivec2(1));
+            vec4 ndQ = imageLoad(uNormalDepth, q);
+            if (ndQ.w >= 9999.0) continue;
+
+            vec3 cQ = imageLoad(uInputIllum, q).rgb;
+            float lQ = dot(cQ, vec3(0.2126, 0.7152, 0.0722));
+
+            float kw = kWeights[kx + 2] * kWeights[ky + 2];
+            float wN = pow(max(0.0, dot(ndCenter.xyz, ndQ.xyz)), 48.0);
+            float wZ = exp(-abs(ndCenter.w - ndQ.w) / max(0.15, ndCenter.w * 0.06));
+            float wL = exp(-abs(lCenter - lQ) / max(0.05, pc.phiLuminance));
+
+            float w = kw * wN * wZ * wL;
+            sum += cQ * w;
+            wSum += w;
+        }
+    }
+
+    imageStore(uOutputIllum, p, vec4((wSum > 1e-6) ? (sum / wSum) : cCenter, 1.0));
+}

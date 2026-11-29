@@ -3,6 +3,7 @@
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Scene.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
+#include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/VFXSystem.hpp"
 
 #include <cstdint>
@@ -43,13 +44,24 @@ struct RenderFrameSettings {
     const std::vector<MeshData>* extraAdditiveVfxMeshes{nullptr};
     const MeshData* hairMeadowMesh{nullptr};
 
-    // Phase-4 Production World, Hybrid BVH Ray-Tracing, Clustered Forward+ & NavMesh Debug
-    const std::vector<MeshData>* extraOpaqueWorldMeshes{nullptr}; // Multi-biome Terrain, Torii Gate, Jolt Rigid Bodies
-    const SceneBVH* hybridRayBvh{nullptr};                        // SAH BVH for ray-traced soft shadows, RTAO & glossy reflections
+    // Phase-4 & Part-1 GPU-Driven Rendering, CSM, DDGI, Clustered 4096-Light Forward+, Meshlets, VRS & HDR10
+    const std::vector<MeshData>* extraOpaqueWorldMeshes{nullptr};
+    const SceneBVH* hybridRayBvh{nullptr};
     bool enableHybridRayTracing{false};
     float reflectionRoughness{0.035f};
-    const ClusteredLightGrid* clusteredLights{nullptr};           // 16x9x24 Forward+ clustered point lights
-    const std::vector<Vec3>* navPathDebug{nullptr};               // Funnel-smoothed NavMesh A* path overlay
+    const ClusteredLightGrid* clusteredLights{nullptr};
+    const std::vector<Vec3>* navPathDebug{nullptr};
+
+    // Part-1 Hardware Rendering Breadth Extensions
+    const CascadedShadowMap* cascadedShadows{nullptr};
+    bool visualizeCSMCascades{false};
+    const DDGIVolume* ddgiVolume{nullptr};
+    float ddgiBounceIntensity{0.62f};
+    bool drawDDGIProbeGizmos{false};
+    bool visualizeMeshletClusters{false};
+    bool visualizeVRSHeatmap{false};
+    VrsTelemetry* outVrsTelemetry{nullptr};
+    bool visualizeHDR10NitScope{false}; // Split-screen HDR10 ST.2084 PQ nit scope on right half
 };
 
 struct ImageRGBA8 {

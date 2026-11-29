@@ -16,6 +16,7 @@
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/ECSAnimation.hpp"
+#include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
 #include "sakura/engine/NavMeshAI.hpp"
@@ -25,6 +26,7 @@
 #include "sakura/engine/VFXSystem.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
+#include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
 namespace sakura::editor {
 
@@ -113,8 +115,21 @@ private:
     RollbackFighterSession rollbackNet_;
     ClientPredictionReconciler netPredictor_;
 
-    // Phase-4 Production Engine Subsystems
+    // Phase-4 & Part-1 Vulkan 1.3 GPU-Driven Rendering, CSM, DDGI, Meshlets, VRS, VT & HDR10 Subsystems
     JobSystem jobSystem_{2u};
+    vk13::Vulkan13RHI vk13Rhi_;
+    vk13::PipelineStateCache psoCache_;
+    vk13::AsyncComputeScheduler asyncCompute_;
+    CascadedShadowMap csmShadows_{512u};
+    DDGIVolume ddgiVolume_;
+    VirtualTextureSystem virtualTextures_{96u};
+    VrsTelemetry latestVrsStats_{};
+    MeshletCullStats latestMeshletStats_{};
+    std::uint32_t totalBuiltMeshlets_{0};
+    bool enableDDGIBounce_{true};
+    bool enable4CascadeCSM_{true};
+    std::uint32_t activeLanternLightCount_{1024u};
+
     TerrainWorld terrainWorld_;
     MeshData cachedTerrainMesh_;
     MeshData cachedToriiMesh_;

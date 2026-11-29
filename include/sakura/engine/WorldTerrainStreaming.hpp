@@ -35,6 +35,12 @@ public:
     void dispatch(JobContext& ctx, std::uint32_t jobCount, std::uint32_t groupSize,
                   std::function<void(std::uint32_t jobIndex)> kernel);
     void wait(const JobContext& ctx);
+    void parallelFor(std::uint32_t jobCount, std::uint32_t groupSize,
+                     std::function<void(std::uint32_t jobIndex)> kernel) {
+        JobContext ctx{};
+        dispatch(ctx, jobCount, groupSize, std::move(kernel));
+        wait(ctx);
+    }
     bool isBusy(const JobContext& ctx) const noexcept { return ctx.counter.load(std::memory_order_acquire) > 0; }
     std::uint32_t workerCount() const noexcept { return static_cast<std::uint32_t>(workers_.size()); }
 

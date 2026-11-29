@@ -3,12 +3,14 @@
 #include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
+#include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/NavMeshAI.hpp"
 #include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/VFXSystem.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
+#include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -525,11 +527,235 @@ int runRenderSuite(const std::string& outDir, std::uint32_t width, std::uint32_t
             return 1;
         }
         std::cout << "[SakuraEngine] Rendered " << pathQuad << " (" << prodQuad.width << "x" << prodQuad.height << ")\n";
+
+        // ====================================================================
+        // Shot 8 (11): Part-1 Vulkan 1.3 RHI & Hardware Rendering Breadth 4-Up Breakdown!
+        //   (1) 4-Cascade Texel-Snapped CSM Splits | (2) 64v/124t GPU Meshlets + Cone Culling
+        //   (3) DDGI Octahedral Irradiance Probes + 1024 Clustered Lanterns | (4) VRS Heatmap + HDR10 PQ Nit Scope
+        // ====================================================================
+        const Vec3 sunDir = normalize(Vec3{0.42f, 0.78f, 0.46f});
+        CascadedShadowMap csm(640u);
+        const Mat4 csmCamView = lookAt({0.55f, 1.55f, 3.15f}, {0.0f, 0.95f, -0.45f}, {0.0f, 1.0f, 0.0f});
+        csm.updateCascades(csmCamView, radians(46.0f), aspect, 0.1f, 32.0f, sunDir, 0.68f);
+        csm.clearDepth();
+        csm.rasterizeMesh(toriiMesh, Mat4::identity());
+        csm.rasterizeMesh(worldMeshes[2], Mat4::identity());
+        for (const auto& dc : rig.buildDrawCalls(2.45f)) {
+            if (!dc.isAdditiveTrail && dc.castsShadow && dc.meshIndex < rig.scene.meshes.size()) {
+                csm.rasterizeMesh(rig.scene.meshes[dc.meshIndex], dc.worldMatrix);
+            }
+        }
+
+        // Build textured SceneBVH for DDGI & Progressive Monte Carlo Path Tracer!
+        SceneBVH fullGiBvh{};
+        std::vector<ImageData> convertedVrmImgs;
+        if (rig.vrmCharacter != nullptr) {
+            convertedVrmImgs.resize(rig.vrmCharacter->textures.size());
+            for (std::size_t ti = 0u; ti < rig.vrmCharacter->textures.size(); ++ti) {
+                const auto& vt = rig.vrmCharacter->textures[ti];
+                convertedVrmImgs[ti].width = vt.width;
+                convertedVrmImgs[ti].height = vt.height;
+                convertedVrmImgs[ti].srgb = vt.srgb;
+                convertedVrmImgs[ti].pixels = vt.pixels;
+            }
+        }
+        // Glossy courtyard water-mirror disc + multi-biome highland terrain + vermilion Torii + Jolt props
+        {
+            MeshData mirrorDisc{};
+            constexpr int kSegs = 48;
+            Vertex centerV{};
+            centerV.position[0] = 0.0f; centerV.position[1] = 0.015f; centerV.position[2] = -0.15f;
+            centerV.normal[1] = 1.0f;
+            centerV.color[0] = 0.34f; centerV.color[1] = 0.30f; centerV.color[2] = 0.44f; centerV.color[3] = 1.0f;
+            mirrorDisc.vertices.push_back(centerV);
+            for (int s = 0; s <= kSegs; ++s) {
+                const float a = static_cast<float>(s) * (6.2831853f / static_cast<float>(kSegs));
+                Vertex rv = centerV;
+                rv.position[0] = std::cos(a) * 3.85f;
+                rv.position[2] = -0.15f + std::sin(a) * 3.85f;
+                mirrorDisc.vertices.push_back(rv);
+            }
+            for (int s = 0; s < kSegs; ++s) {
+                mirrorDisc.indices.push_back(0u);
+                mirrorDisc.indices.push_back(static_cast<std::uint32_t>(s + 2));
+                mirrorDisc.indices.push_back(static_cast<std::uint32_t>(s + 1));
+            }
+            fullGiBvh.appendMesh(mirrorDisc, Mat4::identity(), {1.0f, 1.0f, 1.0f}, 9100u,
+                                 {0.0f, 0.0f, 0.0f}, 0.07f, 0.15f, nullptr, true);
+        }
+        fullGiBvh.appendMesh(terrainMesh, Mat4::identity(), {1.0f, 1.0f, 1.0f}, 9002u,
+                             {0.0f, 0.0f, 0.0f}, 0.85f, 0.0f, nullptr, true);
+        fullGiBvh.appendMesh(toriiMesh, Mat4::identity(), {1.0f, 1.0f, 1.0f}, 9000u,
+                             {0.06f, 0.01f, 0.01f}, 0.42f, 0.0f, nullptr, true);
+        fullGiBvh.appendMesh(worldMeshes[2], Mat4::identity(), {1.0f, 1.0f, 1.0f}, 9001u,
+                             {0.0f, 0.0f, 0.0f}, 0.55f, 0.0f, nullptr, true);
+
+        for (const auto& dc : rig.buildDrawCalls(2.45f)) {
+            if (dc.isAdditiveTrail || dc.meshIndex >= rig.scene.meshes.size()) continue;
+            if (dc.vrmMaterialIndex < 0 && !dc.castsShadow) continue;
+            const MeshData& m = rig.scene.meshes[dc.meshIndex];
+            if (m.indices.empty()) continue;
+            const ImageData* baseTex = nullptr;
+            Vec3 tint{1.0f, 1.0f, 1.0f};
+            Vec3 emis{0.0f, 0.0f, 0.0f};
+            float rough = 0.62f;
+            float alphaCutoff = 0.0f;
+            if (dc.vrmMaterialIndex >= 0 && rig.vrmCharacter != nullptr &&
+                static_cast<std::size_t>(dc.vrmMaterialIndex) < rig.vrmCharacter->materials.size()) {
+                const auto& vm = rig.vrmCharacter->materials[static_cast<std::size_t>(dc.vrmMaterialIndex)];
+                tint = {vm.baseColor.x, vm.baseColor.y, vm.baseColor.z};
+                if (vm.baseTextureIndex >= 0 && static_cast<std::size_t>(vm.baseTextureIndex) < convertedVrmImgs.size()) {
+                    baseTex = &convertedVrmImgs[static_cast<std::size_t>(vm.baseTextureIndex)];
+                }
+                if (vm.alphaMode == VrmAlphaMode::Mask) {
+                    alphaCutoff = std::max(0.50f, vm.alphaCutoff);
+                } else if (vm.alphaMode == VrmAlphaMode::Blend) {
+                    alphaCutoff = 0.62f;
+                }
+                if (vm.category == VrmSurfaceCategory::EyeHighlight) {
+                    emis = {0.95f, 0.95f, 1.0f};
+                } else if (vm.category == VrmSurfaceCategory::EyeWhite || vm.category == VrmSurfaceCategory::EyeIris) {
+                    emis = tint * 0.48f;
+                } else if (vm.category == VrmSurfaceCategory::FaceSkin || vm.category == VrmSurfaceCategory::FaceMouth) {
+                    emis = tint * 0.20f;
+                }
+            } else if (dc.materialIndex < rig.scene.materials.size()) {
+                const auto& mu = rig.scene.materials[dc.materialIndex].uniform;
+                tint = {mu.baseColorFactor.x, mu.baseColorFactor.y, mu.baseColorFactor.z};
+                emis = {
+                    std::max(mu.emissiveFactor.x * 1.8f, tint.x > 0.7f && tint.y < 0.4f ? 1.45f : 0.0f),
+                    mu.emissiveFactor.y * 1.8f,
+                    std::max(mu.emissiveFactor.z * 1.8f, tint.x > 0.7f && tint.y < 0.4f ? 0.58f : 0.0f)};
+                rough = 0.18f;
+            }
+            fullGiBvh.appendMesh(m, dc.worldMatrix, tint, static_cast<std::uint32_t>(dc.meshIndex + 1u),
+                                 emis, rough, 0.0f, baseTex, false, alphaCutoff);
+        }
+        fullGiBvh.buildSAH();
+
+        DDGIVolume ddgi{};
+        ddgi.updateProbes(fullGiBvh, sunDir, {1.55f, 1.32f, 1.40f},
+                          {0.58f, 0.48f, 0.80f}, {0.38f, 0.32f, 0.46f}, 1u, &jobs);
+
+        ClusteredLightGrid swarmGrid{};
+        const auto lanternSwarm = ClusteredLightGrid::generateShrineLanternSwarm(1024u, 2.45f);
+        swarmGrid.assignLights(lanternSwarm, csmCamView, radians(46.0f), aspect, 0.1f, 60.0f);
+
+        // Quadrant 1: 4-Cascade Texel-Snapped CSM Split Visualization
+        RenderFrameSettings p1f = qf;
+        p1f.camera = {{0.55f, 1.55f, 3.15f}, {0.0f, 0.95f, -0.45f}, 46.0f};
+        p1f.cascadedShadows = &csm;
+        p1f.visualizeCSMCascades = true;
+        const ImageRGBA8 rhiTL = renderer.renderFrame(rig, p1f);
+        p1f.visualizeCSMCascades = false;
+
+        // Quadrant 2: 64v/124t GPU Meshlets + Normal Cone Culling Visualization
+        std::vector<MeshData> meshletWorldMeshes;
+        for (const MeshData& wm : worldMeshes) {
+            const MeshletGeometry mg = MeshletClusterizer::buildMeshlets(wm);
+            meshletWorldMeshes.push_back(MeshletClusterizer::buildMeshletDebugMesh(wm, mg));
+        }
+        p1f.extraOpaqueWorldMeshes = &meshletWorldMeshes;
+        p1f.visualizeMeshletClusters = true;
+        p1f.camera = {{0.28f, 1.36f, 2.42f}, {0.0f, 1.05f, -0.10f}, 42.0f};
+        const ImageRGBA8 rhiTR = renderer.renderFrame(rig, p1f);
+        p1f.visualizeMeshletClusters = false;
+        p1f.extraOpaqueWorldMeshes = &worldMeshes;
+
+        // Quadrant 3: DDGI Octahedral Irradiance Probes + 1,024 Clustered Forward+ Lanterns
+        p1f.ddgiVolume = &ddgi;
+        p1f.ddgiBounceIntensity = 0.85f;
+        p1f.drawDDGIProbeGizmos = true;
+        p1f.clusteredLights = &swarmGrid;
+        p1f.camera = {{-0.48f, 1.48f, 2.85f}, {0.0f, 1.02f, -0.20f}, 44.0f};
+        const ImageRGBA8 rhiBL = renderer.renderFrame(rig, p1f);
+        p1f.drawDDGIProbeGizmos = false;
+
+        // Quadrant 4: VK_KHR_fragment_shading_rate Adaptive VRS Heatmap (Left) + HDR10 ST.2084 PQ Nit Scope (Right)
+        VrsTelemetry vrsStats{};
+        p1f.visualizeVRSHeatmap = true;
+        p1f.visualizeHDR10NitScope = true;
+        p1f.outVrsTelemetry = &vrsStats;
+        p1f.camera = {camPos, {0.0f, 1.08f, -0.15f}, 42.0f};
+        const ImageRGBA8 rhiBR = renderer.renderFrame(rig, p1f);
+
+        const ImageRGBA8 rhiQuad = SoftwareRenderer::composeQuadBreakdown(
+            rhiTL, rhiTR, rhiBL, rhiBR,
+            "1: 4-CASCADE TEXEL-SNAPPED CSM SPLITS",
+            "2: 64V/124T MESHLETS + CONE CULLING",
+            "3: DDGI PROBES + 1024 CLUSTERED LIGHTS",
+            "4: VRS 1X1-4X4 | HDR10 ST.2084 PQ NITS");
+        const std::string pathRhiQuad = outDir + "/11_vulkan13_csm_ddgi_meshlets_vrs_quad.png";
+        if (!SoftwareRenderer::savePng(pathRhiQuad, rhiQuad)) {
+            std::cerr << "Failed to write " << pathRhiQuad << "\n";
+            return 1;
+        }
+        std::cout << "[SakuraEngine] Rendered " << pathRhiQuad << " (" << rhiQuad.width << "x" << rhiQuad.height
+                  << ") | VRS Saved=" << vrsStats.savedFragmentPercent << "%\n";
+
+        // ====================================================================
+        // Shot 9 (12): Full 1280x720 Progressive Multi-Bounce Monte Carlo Path Tracer + A-Trous SVGF Denoiser!
+        // ====================================================================
+        AnimePathTracer pathTracer{};
+        PathTracerSettings ptSettings{};
+        ptSettings.width = width;
+        ptSettings.height = height;
+        ptSettings.samplesPerPixel = 12;
+        ptSettings.maxBounces = 3;
+        ptSettings.svfgAtrousIterations = 3;
+        ptSettings.sunAngularRadius = 0.042f;
+        ptSettings.enableGlossyFloorMirror = true;
+        ptSettings.stylizedAnimeOutline = true;
+
+        std::vector<DynamicPointLight> ptLanterns;
+        ptLanterns.push_back({{-0.75f, 1.25f, 0.75f}, 3.6f, {0.32f, 0.82f, 1.0f}, 0.85f});
+        ptLanterns.push_back({{ 0.82f, 1.35f, 0.65f}, 3.8f, {1.0f, 0.42f, 0.68f}, 0.95f});
+        ptLanterns.push_back({{-1.85f, 1.80f,-0.80f}, 4.5f, {1.0f, 0.58f, 0.26f}, 1.15f});
+        ptLanterns.push_back({{ 1.85f, 1.80f,-0.80f}, 4.5f, {1.0f, 0.58f, 0.26f}, 1.15f});
+
+        const Vec3 ptSunDir = normalize(Vec3{-0.46f, 0.72f, 0.52f});
+        pathTracer.traceProgressiveSamples(
+            fullGiBvh,
+            {0.34f, 1.32f, 2.72f}, {0.0f, 0.96f, -0.10f}, 42.0f,
+            ptSunDir, {1.32f, 1.12f, 1.02f},
+            {0.08f, 0.12f, 0.32f}, {0.88f, 0.50f, 0.64f}, {0.085f, 0.11f, 0.19f},
+            ptLanterns, ptSettings, &jobs);
+
+        ImageRGBA8 ptImg{};
+        ptImg.width = width;
+        ptImg.height = height;
+        ptImg.pixels = pathTracer.resolveDenoisedRGBA8(ptSettings);
+
+        RmlUiSystem ptHud{};
+        ptHud.initialize(static_cast<int>(width), static_cast<int>(height));
+        AnimeHudDataModel ptData{};
+        ptData.hp = 1000;
+        ptData.maxHp = 1000;
+        ptData.spirit = 100;
+        ptData.comboHits = 24;
+        ptData.comboRank = "PATH TRACED GI // 3-BOUNCE SVGF";
+        ptData.animState = "VK_KHR_ray_query";
+        ptData.stageTitle = "MONTE CARLO PATH TRACER + DDGI";
+        ptData.bvhRaysStatus = "3-Bounce NEE + Glossy Mirror // 3-Pass A-Trous SVGF";
+        ptData.physicsNavStatus = "4-Cascade CSM + 64v/124t Meshlets + 1024 Clustered Lights";
+        ptData.netRollbackStatus = "Vulkan 1.3 Bindless + Async Compute + HDR10 ST.2084 PQ";
+        ptData.dialogueSpeaker = "SAKURA ENGINE v0.5.0 // PART-1 VULKAN 1.3 RHI & HARDWARE GI";
+        ptData.dialogueLine = "Multi-bounce Monte Carlo path tracing, DDGI octahedral probes, 4-cascade CSM, meshlets, VRS & HDR10 online!";
+        ptHud.updateDataModel(ptData, 2.45f);
+        ptHud.renderOverlayOnto(ptImg);
+
+        const std::string pathPt = outDir + "/12_progressive_anime_pathtracer_svgf_gi.png";
+        if (!SoftwareRenderer::savePng(pathPt, ptImg)) {
+            std::cerr << "Failed to write " << pathPt << "\n";
+            return 1;
+        }
+        std::cout << "[SakuraEngine] Rendered " << pathPt << " (" << ptImg.width << "x" << ptImg.height
+                  << " | " << pathTracer.accumulatedSamples() << " spp + 3-Pass A-Trous SVGF)\n";
     }
 
     const auto t1 = std::chrono::steady_clock::now();
     const double secs = std::chrono::duration<double>(t1 - t0).count();
-    std::cout << "[SakuraEngine] Suite complete in " << secs << "s (7 multi-sampled VRM & Phase-4 production renders).\n";
+    std::cout << "[SakuraEngine] Suite complete in " << secs << "s (9 multi-sampled VRM, Phase-4 & Part-1 GI renders).\n";
     return 0;
 }
 

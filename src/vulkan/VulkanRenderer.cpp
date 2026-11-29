@@ -2,8 +2,8 @@
 
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Scene.hpp"
+#include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
-#include <vulkan/vulkan.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -61,6 +61,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBits
 struct QueueFamilies {
     std::optional<std::uint32_t> graphics;
     std::optional<std::uint32_t> present;
+    std::optional<std::uint32_t> asyncCompute;
     bool complete() const noexcept { return graphics.has_value() && present.has_value(); }
 };
 
@@ -133,6 +134,14 @@ private:
     VkDevice device_{VK_NULL_HANDLE};
     VkQueue graphicsQueue_{VK_NULL_HANDLE};
     VkQueue presentQueue_{VK_NULL_HANDLE};
+    VkQueue asyncComputeQueue_{VK_NULL_HANDLE};
+    VkSemaphore asyncComputeTimeline_{VK_NULL_HANDLE};
+    VkPipelineCache pipelineCache_{VK_NULL_HANDLE};
+    VkDescriptorSetLayout bindlessSetLayout_{VK_NULL_HANDLE};
+    bool bindlessIndexingActive_{false};
+    bool timelineSemaphoreActive_{false};
+    bool hdr10SwapchainRequested_{false};
+    bool hdr10SwapchainActive_{false};
     QueueFamilies queueFamilies_{};
 
     VkSwapchainKHR swapchain_{VK_NULL_HANDLE};
@@ -275,12 +284,16 @@ private:
     }
 
     void createInstance() {
+        checkVk(volkInitialize(), "volkInitialize");
+        std::uint32_t loaderApi = VK_API_VERSION_1_2;
+        if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&loaderApi);
+
         VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         appInfo.pApplicationName = "SakuraEngine";
-        appInfo.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+        appInfo.applicationVersion = VK_MAKE_API_VERSION(0, 0, 5, 0);
         appInfo.pEngineName = "SakuraEngine";
-        appInfo.engineVersion = VK_MAKE_VERSION(0, 1, 0);
-        appInfo.apiVersion = VK_API_VERSION_1_2;
+        appInfo.engineVersion = VK_MAKE_API_VERSION(0, 0, 5, 0);
+        appInfo.apiVersion = (loaderApi >= VK_API_VERSION_1_3) ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
 
         std::uint32_t glfwExtensionCount = 0;
         const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
@@ -321,6 +334,7 @@ private:
             std::cout << "Validation layer: unavailable (continuing without it)\n";
         }
         checkVk(vkCreateInstance(&createInfo, nullptr, &instance_), "vkCreateInstance");
+        volkLoadInstance(instance_);
 
         if (validationEnabled_ && debugUtilsAvailable) {
             const auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
@@ -336,11 +350,15 @@ private:
         vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
         for (std::uint32_t i = 0; i < count; ++i) {
             if (families[i].queueCount > 0 && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) result.graphics = i;
+            if (families[i].queueCount > 0 && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
+                !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && !result.asyncCompute.has_value()) {
+                result.asyncCompute = i;
+            }
             VkBool32 presentSupport = VK_FALSE;
             vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_, &presentSupport);
             if (families[i].queueCount > 0 && presentSupport) result.present = i;
-            if (result.complete()) break;
         }
+        if (!result.asyncCompute.has_value()) result.asyncCompute = result.graphics;
         return result;
     }
 
@@ -415,6 +433,7 @@ private:
 
     void createLogicalDevice() {
         std::set<std::uint32_t> uniqueFamilies{queueFamilies_.graphics.value(), queueFamilies_.present.value()};
+        if (queueFamilies_.asyncCompute.has_value()) uniqueFamilies.insert(queueFamilies_.asyncCompute.value());
         const float priority = 1.0f;
         std::vector<VkDeviceQueueCreateInfo> queueInfos;
         for (std::uint32_t family : uniqueFamilies) {
@@ -424,31 +443,94 @@ private:
             queueInfo.pQueuePriorities = &priority;
             queueInfos.push_back(queueInfo);
         }
+
+        VkPhysicalDeviceProperties devProps{};
+        vkGetPhysicalDeviceProperties(physicalDevice_, &devProps);
+        const bool gpuIs13 = (devProps.apiVersion >= VK_API_VERSION_1_3);
+
+        VkPhysicalDeviceVulkan13Features avail13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceVulkan12Features avail12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        avail12.pNext = gpuIs13 ? &avail13 : nullptr;
+        VkPhysicalDeviceFeatures2 availFeat2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        availFeat2.pNext = &avail12;
+        if (vkGetPhysicalDeviceFeatures2) vkGetPhysicalDeviceFeatures2(physicalDevice_, &availFeat2);
+
+        VkPhysicalDeviceVulkan13Features enable13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        enable13.dynamicRendering = avail13.dynamicRendering;
+        enable13.synchronization2 = avail13.synchronization2;
+
+        VkPhysicalDeviceVulkan12Features enable12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        enable12.pNext = gpuIs13 ? &enable13 : nullptr;
+        enable12.descriptorIndexing = avail12.descriptorIndexing;
+        enable12.shaderSampledImageArrayNonUniformIndexing = avail12.shaderSampledImageArrayNonUniformIndexing;
+        enable12.descriptorBindingPartiallyBound = avail12.descriptorBindingPartiallyBound;
+        enable12.descriptorBindingSampledImageUpdateAfterBind = avail12.descriptorBindingSampledImageUpdateAfterBind;
+        enable12.descriptorBindingStorageImageUpdateAfterBind = avail12.descriptorBindingStorageImageUpdateAfterBind;
+        enable12.descriptorBindingStorageBufferUpdateAfterBind = avail12.descriptorBindingStorageBufferUpdateAfterBind;
+        enable12.descriptorBindingVariableDescriptorCount = avail12.descriptorBindingVariableDescriptorCount;
+        enable12.runtimeDescriptorArray = avail12.runtimeDescriptorArray;
+        enable12.drawIndirectCount = avail12.drawIndirectCount;
+        enable12.bufferDeviceAddress = avail12.bufferDeviceAddress;
+        enable12.timelineSemaphore = avail12.timelineSemaphore;
+
+        bindlessIndexingActive_ = (enable12.descriptorIndexing == VK_TRUE) &&
+                                  (enable12.descriptorBindingPartiallyBound == VK_TRUE) &&
+                                  (enable12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE);
+        timelineSemaphoreActive_ = (enable12.timelineSemaphore == VK_TRUE);
+
         VkPhysicalDeviceFeatures features{};
         const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+        createInfo.pNext = &enable12;
         createInfo.queueCreateInfoCount = static_cast<std::uint32_t>(queueInfos.size());
         createInfo.pQueueCreateInfos = queueInfos.data();
         createInfo.pEnabledFeatures = &features;
         createInfo.enabledExtensionCount = 1;
         createInfo.ppEnabledExtensionNames = extensions;
         checkVk(vkCreateDevice(physicalDevice_, &createInfo, nullptr, &device_), "vkCreateDevice");
+        volkLoadDevice(device_);
+
         vkGetDeviceQueue(device_, queueFamilies_.graphics.value(), 0, &graphicsQueue_);
         vkGetDeviceQueue(device_, queueFamilies_.present.value(), 0, &presentQueue_);
+        if (queueFamilies_.asyncCompute.has_value()) {
+            vkGetDeviceQueue(device_, queueFamilies_.asyncCompute.value(), 0, &asyncComputeQueue_);
+        }
+
+        if (timelineSemaphoreActive_) {
+            VkSemaphoreTypeCreateInfo timelineType{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+            timelineType.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+            timelineType.initialValue = 0;
+            VkSemaphoreCreateInfo semInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+            semInfo.pNext = &timelineType;
+            checkVk(vkCreateSemaphore(device_, &semInfo, nullptr, &asyncComputeTimeline_), "vkCreateSemaphore(timeline)");
+        }
+
+        if (bindlessIndexingActive_) {
+            vk13::BindlessDescriptorLayoutPlan bindlessPlan{};
+            bindlessPlan.configure();
+            checkVk(vkCreateDescriptorSetLayout(device_, &bindlessPlan.layoutInfo, nullptr, &bindlessSetLayout_),
+                    "vkCreateDescriptorSetLayout(bindless)");
+        }
+
+        // Load or create persistent VkPipelineCache via PipelineStateCache
+        std::array<std::uint8_t, VK_UUID_SIZE> devUuid{};
+        std::memcpy(devUuid.data(), devProps.pipelineCacheUUID, VK_UUID_SIZE);
+        vk13::PipelineStateCache diskPsoCache{};
+        diskPsoCache.setHardwareIdentity(devProps.vendorID, devProps.deviceID, devUuid);
+        diskPsoCache.loadFromFile("build/cache/sakura_vk13_pipeline.cache");
+
+        VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        cacheInfo.initialDataSize = diskPsoCache.driverPipelineCacheBlob().size();
+        cacheInfo.pInitialData = cacheInfo.initialDataSize > 0 ? diskPsoCache.driverPipelineCacheBlob().data() : nullptr;
+        checkVk(vkCreatePipelineCache(device_, &cacheInfo, nullptr, &pipelineCache_), "vkCreatePipelineCache");
     }
 
-    VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR>& formats) const {
+    VkSurfaceFormatKHR chooseSurfaceFormat(const std::vector<VkSurfaceFormatKHR>& formats) {
         if (formats.size() == 1 && formats.front().format == VK_FORMAT_UNDEFINED) {
+            hdr10SwapchainActive_ = false;
             return {VK_FORMAT_B8G8R8A8_SRGB, formats.front().colorSpace};
         }
-        for (const auto& format : formats) {
-            if (format.format == VK_FORMAT_B8G8R8A8_SRGB && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return format;
-            if (format.format == VK_FORMAT_R8G8B8A8_SRGB && format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return format;
-        }
-        for (const auto& format : formats) {
-            if (format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return format;
-        }
-        return formats.front();
+        return vk13::Vulkan13RHI::selectSwapchainFormat(formats, hdr10SwapchainRequested_, &hdr10SwapchainActive_);
     }
 
     VkPresentModeKHR choosePresentMode(const std::vector<VkPresentModeKHR>& modes) const {
@@ -1486,7 +1568,7 @@ private:
             pipelineInfo.subpass = 0;
 
             VkPipeline pipeline = VK_NULL_HANDLE;
-            checkVk(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
+            checkVk(vkCreateGraphicsPipelines(device_, pipelineCache_, 1, &pipelineInfo, nullptr, &pipeline), "vkCreateGraphicsPipelines");
             vkDestroyShaderModule(device_, fragmentModule, nullptr);
             vkDestroyShaderModule(device_, vertexModule, nullptr);
             return pipeline;
@@ -1594,7 +1676,10 @@ private:
         for (int key = GLFW_KEY_1; key <= GLFW_KEY_6; ++key) {
             if (keyPressed(key)) vfxType_ = key - GLFW_KEY_0;
         }
-        if (keyPressed(GLFW_KEY_T)) toneMapMode_ = (toneMapMode_ + 1) % 6;
+        if (keyPressed(GLFW_KEY_T)) {
+            toneMapMode_ = (toneMapMode_ + 1) % 7;
+            hdr10SwapchainRequested_ = (toneMapMode_ == 6);
+        }
         if (keyPressed(GLFW_KEY_M)) matcapEnabled_ = !matcapEnabled_;
         if (keyPressed(GLFW_KEY_B)) blushEnabled_ = !blushEnabled_;
         if (keyPressed(GLFW_KEY_G)) dofEnabled_ = !dofEnabled_;
@@ -1979,7 +2064,8 @@ private:
                 fps = static_cast<float>(frames) / std::max(std::chrono::duration<float>(now - titleUpdate).count(), 0.01f);
                 frames = 0;
                 titleUpdate = now;
-                static constexpr std::array<const char*, 6> toneNames{"ACES", "AgX", "Uchimura", "Uncharted2", "Reinhard", "Neutral"};
+                static constexpr std::array<const char*, 7> toneNames{
+                    "ACES", "AgX", "Uchimura", "Uncharted2", "Reinhard", "Neutral", "HDR10 ST.2084 PQ"};
                 static constexpr std::array<const char*, 3> tierNames{"Mobile", "Laptop", "High-end"};
                 const std::string title = std::string(SAKURA_WINDOW_TITLE) + " | " + toneNames[static_cast<std::size_t>(toneMapMode_)] +
                     " | " + tierNames[static_cast<std::size_t>(rtxTier_)] + " | FX " + std::to_string(vfxType_) +
@@ -2077,6 +2163,33 @@ private:
         destroyPipelines();
         destroyFramebuffers();
         destroyRenderPasses();
+
+        if (device_ != VK_NULL_HANDLE && pipelineCache_ != VK_NULL_HANDLE) {
+            std::size_t blobBytes = 0;
+            if (vkGetPipelineCacheData(device_, pipelineCache_, &blobBytes, nullptr) == VK_SUCCESS && blobBytes > 0) {
+                std::vector<std::uint8_t> blob(blobBytes);
+                if (vkGetPipelineCacheData(device_, pipelineCache_, &blobBytes, blob.data()) == VK_SUCCESS) {
+                    VkPhysicalDeviceProperties devProps{};
+                    vkGetPhysicalDeviceProperties(physicalDevice_, &devProps);
+                    std::array<std::uint8_t, VK_UUID_SIZE> devUuid{};
+                    std::memcpy(devUuid.data(), devProps.pipelineCacheUUID, VK_UUID_SIZE);
+                    vk13::PipelineStateCache diskPsoCache{};
+                    diskPsoCache.setHardwareIdentity(devProps.vendorID, devProps.deviceID, devUuid);
+                    diskPsoCache.setDriverPipelineCacheBlob(blob);
+                    diskPsoCache.saveToFile("build/cache/sakura_vk13_pipeline.cache");
+                }
+            }
+            vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
+            pipelineCache_ = VK_NULL_HANDLE;
+        }
+        if (device_ != VK_NULL_HANDLE && bindlessSetLayout_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(device_, bindlessSetLayout_, nullptr);
+            bindlessSetLayout_ = VK_NULL_HANDLE;
+        }
+        if (device_ != VK_NULL_HANDLE && asyncComputeTimeline_ != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device_, asyncComputeTimeline_, nullptr);
+            asyncComputeTimeline_ = VK_NULL_HANDLE;
+        }
 
         if (device_ != VK_NULL_HANDLE && modelPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, modelPipelineLayout_, nullptr);
         if (device_ != VK_NULL_HANDLE && scenePipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, scenePipelineLayout_, nullptr);

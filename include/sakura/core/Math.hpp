@@ -95,6 +95,9 @@ Vec3 normalize(Vec3 v) noexcept;
 Vec3 mix(Vec3 a, Vec3 b, float t) noexcept;
 Vec4 mix(Vec4 a, Vec4 b, float t) noexcept;
 float lerp(float a, float b, float t) noexcept;
+inline Vec3 lerp(Vec3 a, Vec3 b, float t) noexcept { return mix(a, b, t); }
+inline Vec4 lerp(Vec4 a, Vec4 b, float t) noexcept { return mix(a, b, t); }
+constexpr Vec3 reflect(Vec3 i, Vec3 n) noexcept { return i - n * (2.0f * dot(n, i)); }
 float clamp(float value, float low, float high) noexcept;
 float saturate(float value) noexcept;
 float smoothstep(float edge0, float edge1, float x) noexcept;
