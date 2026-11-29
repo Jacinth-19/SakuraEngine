@@ -1,0 +1,70 @@
+shader_graph: SpiritKatana_VoronoiAura
+version: 0.6.0
+nodes:
+  - id: 1
+    type: 0
+    title: UV Coordinates
+    pos: [26, 36]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 3
+    type: 1
+    title: World Normal
+    pos: [26, 156]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 5
+    type: 2
+    title: View Dir (V)
+    pos: [26, 276]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 7
+    type: 11
+    title: Spirit Voronoi Cells
+    pos: [284, 22]
+    param0: [6, 1, 0, 0]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 10
+    type: 6
+    title: Sakura Spirit Core
+    pos: [284, 150]
+    param0: [1, 0.449999988, 0.779999971, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 12
+    type: 16
+    title: Anime Rim Light
+    pos: [284, 286]
+    param0: [0.959999979, 0.620000005, 0.839999974, 2.79999995]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 16
+    type: 18
+    title: Anime Toon Master
+    pos: [598, 118]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+links:
+  - from_node: 1
+    from_pin: 0
+    to_node: 7
+    to_pin: 0
+  - from_node: 3
+    from_pin: 0
+    to_node: 12
+    to_pin: 0
+  - from_node: 5
+    from_pin: 0
+    to_node: 12
+    to_pin: 1
+  - from_node: 10
+    from_pin: 0
+    to_node: 16
+    to_pin: 0
+  - from_node: 7
+    from_pin: 0
+    to_node: 16
+    to_pin: 1
+  - from_node: 12
+    from_pin: 0
+    to_node: 16
+    to_pin: 2

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.5.0 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.6.0 LANGUAGES C CXX)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
 option(SAKURA_BUILD_STUDIO_CLI "Build the multi-threaded C++20 reference renderer & showcase CLI" ON)
@@ -44,6 +44,21 @@ set(RMLUI_THIRDPARTY_CONTAINERS OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/RmlUi EXCLUDE_FROM_ALL)
 set_target_properties(rmlui_core PROPERTIES UNITY_BUILD OFF)
 
+# 3b. Vendored yaml-cpp 0.8.0 (YAML Serialization for Dialogue Graphs, ShaderGraphs, Timelines & Configs)
+file(GLOB_RECURSE SAKURA_YAML_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yaml-cpp/src/*.cpp")
+add_library(sakura_yaml STATIC ${SAKURA_YAML_SOURCES})
+target_include_directories(sakura_yaml PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/yaml-cpp/include")
+target_compile_definitions(sakura_yaml PUBLIC YAML_CPP_STATIC_DEFINE)
+set_target_properties(sakura_yaml PROPERTIES UNITY_BUILD ON)
+
+# 3c. Vendored Tracy Profiler v0.11.1 (On-Demand Socket Telemetry + Scoped Frame Zones)
+add_library(sakura_tracy STATIC third_party/tracy/public/TracyClient.cpp)
+target_include_directories(sakura_tracy PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tracy/public")
+target_compile_definitions(sakura_tracy PUBLIC TRACY_ENABLE TRACY_ON_DEMAND TRACY_NO_BROADCAST)
+if(UNIX)
+    target_link_libraries(sakura_tracy PUBLIC Threads::Threads dl)
+endif()
+
 # 4. Core Production Anime Engine Library
 add_library(sakura_core
     src/core/Math.cpp
@@ -51,9 +66,12 @@ add_library(sakura_core
     src/anime/VrmCharacterAsset.cpp
     src/anime/WickedAnimeSystems.cpp
     src/anime/WickedAnimeRig.cpp
+    src/anime/AnimeDeepPipeline.cpp
     src/engine/ECSAnimation.cpp
     src/engine/VFXSystem.cpp
     src/engine/ShaderGraph.cpp
+    src/engine/ProfilerYaml.cpp
+    src/engine/DialogueSystem.cpp
     src/engine/AudioSystem.cpp
     src/engine/AudioDeviceOgg.cpp
     src/engine/LuaScripting.cpp
@@ -66,6 +84,7 @@ add_library(sakura_core
     src/engine/AnimStateMachine.cpp
     src/engine/NavMeshAI.cpp
     src/engine/RmlUiSystem.cpp
+    src/engine/RmlGameUiSuite.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp
     src/vulkan/Vulkan13ModernRHI.cpp
@@ -80,6 +99,8 @@ target_include_directories(sakura_core PUBLIC
 target_link_libraries(sakura_core PUBLIC
     Threads::Threads
     sakura_lua
+    sakura_yaml
+    sakura_tracy
     Jolt
     RmlUi::Core
 )
@@ -94,17 +115,19 @@ else()
     set_source_files_properties(
         src/engine/AudioDeviceOgg.cpp
         src/engine/RmlUiSystem.cpp
+        src/engine/RmlGameUiSuite.cpp
         PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Wno-missing-field-initializers -Wno-pedantic"
     )
 endif()
 
-# 5. StudioCherno/Walnut + Dear ImGui Docking Library & SakuraEditor
+# 5. StudioCherno/Walnut + Dear ImGui Docking + ImNodes Library & SakuraEditor
 add_library(sakura_walnut STATIC
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp
     third_party/imgui/imgui_widgets.cpp
     third_party/imgui/imgui_demo.cpp
+    third_party/imnodes/imnodes.cpp
     third_party/walnut/Walnut/Application.cpp
     third_party/walnut/Walnut/Image.cpp
     third_party/walnut/Walnut/Random.cpp
@@ -114,6 +137,7 @@ add_library(sakura_walnut STATIC
 target_include_directories(sakura_walnut PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imnodes"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/walnut"
 )
 target_link_libraries(sakura_walnut PUBLIC sakura_core)

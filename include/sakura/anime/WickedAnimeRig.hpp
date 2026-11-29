@@ -45,6 +45,11 @@ public:
     bool swordSlashActionMode{false};
     float actionSlashPhase{0.95f};
 
+    // Multi-Character VRM Party Instancing Transform & Stage Flag
+    Vec3 rootWorldPosition{0.0f, 0.0f, 0.0f};
+    float rootYawRadians{0.0f};
+    bool renderEnvironment{true};
+
     // Indexed handles for katana & trail instances
     int hiltInstance{-1};
     int tsubaInstance{-1};

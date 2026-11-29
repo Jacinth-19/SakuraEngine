@@ -1,18 +1,23 @@
+#include "sakura/anime/AnimeDeepPipeline.hpp"
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/anime/WickedAnimeSystems.hpp"
 #include "sakura/core/Scene.hpp"
+#include "sakura/editor/PhosphorIcons.hpp"
 #include "sakura/editor/SakuraWalnutEditor.hpp"
 #include "sakura/editor/ViewportGizmoUndo.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AssetPackaging.hpp"
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
+#include "sakura/engine/DialogueSystem.hpp"
 #include "sakura/engine/ECSAnimation.hpp"
 #include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
 #include "sakura/engine/NavMeshAI.hpp"
 #include "sakura/engine/Networking.hpp"
+#include "sakura/engine/ProfilerYaml.hpp"
+#include "sakura/engine/RmlGameUiSuite.hpp"
 #include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/VFXSystem.hpp"
@@ -887,6 +892,231 @@ void testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10() {
     }
 }
 
+void testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline() {
+    using namespace sakura;
+
+    // 1. Tracy Frame Profiler Scoped Zones & Flamegraph Snapshot
+    {
+        SAKURA_PROFILE_FRAME_BEGIN();
+        {
+            SAKURA_PROFILE_SCOPE("UnitTest::SubStepA", 0xEB7AA6u);
+            double acc = 0.0;
+            for (int i = 0; i < 5000; ++i) acc += std::sin(static_cast<double>(i));
+            require(acc > -1.0e9, "math sanity");
+        }
+        SAKURA_PROFILE_FRAME_END();
+        require(SakuraFrameProfiler::instance().tracySocketCompiled(),
+                "Tracy Profiler socket telemetry should be compiled in");
+        const auto snap = SakuraFrameProfiler::instance().latestCompletedFrame();
+        require(!snap.zones.empty(), "SakuraFrameProfiler failed to capture scoped zone");
+        require(SakuraFrameProfiler::instance().smoothedFps() > 0.0,
+                "SakuraFrameProfiler smoothedFps must be > 0");
+    }
+
+    // 2. yaml-cpp ShaderGraph Serialization Round-Trip & Pin Fidelity
+    {
+        const ShaderGraph orig = ShaderGraph::makeCelestialHairAngelRingPreset();
+        const std::string yamlStr = YamlAssetSerializer::shaderGraphToYaml(orig);
+        require(yamlStr.find("shader_graph") != std::string::npos,
+                "shaderGraphToYaml missing root header");
+
+        ShaderGraph loaded{};
+        require(YamlAssetSerializer::shaderGraphFromYaml(yamlStr, loaded),
+                "shaderGraphFromYaml failed");
+        require(loaded.nodes().size() == orig.nodes().size() &&
+                loaded.links().size() == orig.links().size(),
+                "ShaderGraph YAML round-trip lost nodes or links");
+        const std::string compiledOrig = orig.compileToGLSL();
+        const std::string compiledLoad = loaded.compileToGLSL();
+        require(!compiledOrig.empty() && compiledLoad == compiledOrig,
+                "ShaderGraph YAML round-trip altered generated GLSL");
+    }
+
+    // 3. Branching DialogueGraphSystem + yaml-cpp Persistence + Lua Action Execution
+    {
+        DialogueGraphSystem dlg = DialogueGraphSystem::createShrineChroniclesPreset();
+        const std::string dlgPath = "/tmp/sakura_test_dialogue.yaml";
+        require(dlg.saveToFile(dlgPath), "DialogueGraphSystem::saveToFile failed");
+
+        DialogueGraphSystem loadedDlg{};
+        require(loadedDlg.loadFromFile(dlgPath), "DialogueGraphSystem::loadFromFile failed");
+        std::filesystem::remove(dlgPath);
+        require(loadedDlg.nodes().size() == dlg.nodes().size() &&
+                loadedDlg.links().size() == dlg.links().size(),
+                "DialogueGraphSystem YAML round-trip lost nodes or links");
+
+        anime::WickedAnimeRig rig = anime::WickedAnimeRig::createShowcase();
+        LuaScriptEngine lua{};
+        LuaEngineBindings binds{};
+        binds.animeRig = &rig;
+        binds.dialogue = &loadedDlg;
+        lua.setBindings(binds);
+        lua.runText(LuaScriptEngine::makeDefaultSakuraStartupScript());
+
+        loadedDlg.startFromBeginning(&lua);
+        auto view = loadedDlg.currentView();
+        require(view.active && !view.speaker.empty(),
+                "DialogueGraphSystem::startFromBeginning failed to reach first speech node");
+
+        // Advance through Speech nodes until we reach the branching Choice node
+        for (int step = 0; step < 5 && !loadedDlg.currentView().waitingForChoice; ++step) {
+            loadedDlg.tickTypewriter(10.0f);
+            loadedDlg.advance(&lua);
+        }
+        view = loadedDlg.currentView();
+        require(view.waitingForChoice && view.availableChoices.size() >= 2u,
+                "DialogueGraphSystem failed to reach branching Choice node");
+
+        const int affBefore = loadedDlg.getVariable("affection_victoria", 0);
+        require(loadedDlg.selectChoice(0u, &lua),
+                "DialogueGraphSystem::selectChoice(0) failed");
+        require(loadedDlg.getVariable("affection_victoria", 0) != affBefore ||
+                !loadedDlg.currentView().speaker.empty(),
+                "DialogueGraphSystem Choice branch failed to advance state");
+    }
+
+    // 4. RmlUi 6.2 8-Screen Game UI Suite + Phosphor Icons + Two-Way Lua Dispatch + YAML Save
+    {
+        require(std::string(ICON_PH_SWORD).size() == 3u, "Phosphor PUA UTF-8 icon macro invalid");
+
+        const std::string uiYaml = "/tmp/sakura_test_ui_suite.yaml";
+        std::filesystem::remove(uiYaml);
+
+        RmlGameUiSuite suite{};
+        require(suite.initialize(640, 360, "assets/ui/sakura_suite.rml", uiYaml),
+                "RmlGameUiSuite failed to initialize 8-screen RML document");
+
+        DialogueGraphSystem dlg = DialogueGraphSystem::createShrineChroniclesPreset();
+        anime::WickedAnimeRig rig = anime::WickedAnimeRig::createShowcase();
+        LuaScriptEngine lua{};
+        LuaEngineBindings binds{};
+        binds.animeRig = &rig;
+        binds.rmlSuite = &suite;
+        binds.dialogue = &dlg;
+        lua.setBindings(binds);
+        lua.runText(LuaScriptEngine::makeDefaultSakuraStartupScript());
+        suite.attachSystems(&lua, &dlg, &rig);
+        dlg.startFromBeginning(&lua);
+
+        // Render all 8 screens onto a 640x360 canvas and verify every screen submits rich geometry!
+        const GameUiScreen allScreens[8] = {
+            GameUiScreen::CombatHud, GameUiScreen::TitleStart, GameUiScreen::ChaptersBriefs,
+            GameUiScreen::PauseSettings, GameUiScreen::CharacterInventory, GameUiScreen::DialogueVN,
+            GameUiScreen::Credits, GameUiScreen::ExitConfirm};
+        for (GameUiScreen scr : allScreens) {
+            suite.setScreen(scr);
+            suite.tickAndSync(1.0f / 60.0f, 1.2f);
+            renderer::ImageRGBA8 canvas{};
+            canvas.width = 640u;
+            canvas.height = 360u;
+            canvas.pixels.assign(640u * 360u * 4u, 20u);
+            suite.renderOnto(canvas);
+            require(suite.stats().trianglesSubmitted > 12u,
+                    "RmlGameUiSuite failed to generate geometry for one of the 8 screens");
+        }
+
+        // Verify two-way UI -> Lua event dispatch & inventory toggle!
+        const std::uint32_t luaEventsBefore = suite.luaDispatchedEventsCount();
+        const std::string firstItemId = suite.database().inventory.front().id;
+        const bool wasEquipped = suite.database().inventory.front().equipped;
+        require(suite.dispatchAction("equip:" + firstItemId),
+                "RmlGameUiSuite dispatchAction(equip:...) failed");
+        require(suite.database().inventory.front().equipped != wasEquipped,
+                "RmlGameUiSuite equip action failed to toggle item equipped state");
+        require(suite.luaDispatchedEventsCount() > luaEventsBefore,
+                "RmlGameUiSuite failed to dispatch two-way callback to Lua 5.4");
+
+        // Verify Lua -> RmlUi reverse call!
+        require(lua.runText("RmlSetScreen('Credits'); RmlSetToast('Lua Bridge Active!')"),
+                "Lua -> RmlSetScreen / RmlSetToast bindings failed");
+        require(suite.currentScreen() == GameUiScreen::Credits,
+                "Lua RmlSetScreen('Credits') failed to switch RmlGameUiSuite screen");
+
+        require(suite.saveDatabaseYaml(uiYaml), "RmlGameUiSuite::saveDatabaseYaml failed");
+        GameSuiteDatabase loadedDb{};
+        require(YamlAssetSerializer::loadGameDatabaseFile(uiYaml, loadedDb) &&
+                loadedDb.chapters.size() == suite.database().chapters.size(),
+                "GameSuiteDatabase YAML round-trip failed");
+        std::filesystem::remove(uiYaml);
+    }
+
+    // 5. Deep Anime Pipeline: TopologyFaceSdfBaker, JoltSpringBoneBridge, ArcSysTimelineClip & 3-Heroine VrmPartyDirector
+    {
+        anime::WickedAnimeRig leader = anime::WickedAnimeRig::createShowcase();
+        leader.stepSimulation(1.0f / 60.0f, 0.5f, {0.0f, 1.3f, 3.0f});
+        require(leader.vrmCharacter != nullptr,
+                "Leader WickedAnimeRig missing VrmCharacterAsset");
+
+        anime::TopologySdfBakeStats sdfStats{};
+        const auto sdfMap = anime::TopologyFaceSdfBaker::bakeFromVrmTopology(
+            *leader.vrmCharacter, 64u, 16u, &sdfStats);
+        require(sdfMap.width == 64u && sdfMap.height == 64u && sdfMap.texels.size() == 64u * 64u,
+                "TopologyFaceSdfBaker failed to bake 64x64 face SDF");
+        require(sdfStats.maxThreshold - sdfStats.minThreshold > 0.35f,
+                "TopologyFaceSdfBaker produced flat/degenerate face SDF");
+        const auto diag = anime::TopologyFaceSdfBaker::renderDiagnosticPreview(sdfMap);
+        require(diag.width == 128u && diag.height == 64u && diag.pixels.size() == 128u * 64u * 4u,
+                "TopologyFaceSdfBaker diagnostic preview size mismatch");
+
+        // Jolt Physics -> VRM SpringBone Collider Bridge
+        JoltPhysicsWorld jolt{};
+        jolt.addDynamicSphere("TestWindOrb", {0.0f, 1.35f, 0.15f}, 0.22f, 2.0f);
+        jolt.stepSimulation(1.0f / 60.0f);
+        const std::size_t syncedCols = anime::JoltSpringBoneBridge::syncCollidersToVrm(
+            jolt, *leader.vrmCharacter, {0.0f, 0.0f, 0.0f}, 4.5f);
+        require(syncedCols >= 1u && !leader.vrmCharacter->externalWorldColliders.empty(),
+                "JoltSpringBoneBridge failed to push Jolt dynamic rigid body colliders into VRM SpringBone solver");
+
+        // ArcSys Timeline YAML Keyframes
+        const anime::ArcSysTimelineClip clip = anime::ArcSysTimelineClip::createCrimsonFinisherPreset();
+        const std::string clipPath = "/tmp/sakura_test_arcsys_clip.yaml";
+        require(clip.saveToFile(clipPath), "ArcSysTimelineClip::saveToFile failed");
+        anime::ArcSysTimelineClip loadedClip{};
+        require(loadedClip.loadFromFile(clipPath), "ArcSysTimelineClip::loadFromFile failed");
+        std::filesystem::remove(clipPath);
+        require(loadedClip.keyframes.size() == clip.keyframes.size(),
+                "ArcSysTimelineClip YAML round-trip lost keyframes");
+        const auto evalImpact = loadedClip.evaluate(0.85f);
+        require(evalImpact.foregroundLimbScale > 1.02f || evalImpact.smearVelocityScale > 0.05f,
+                "ArcSysTimelineClip::evaluate failed foreshortening/smear interpolation");
+
+        // 3-Heroine VRM 1.0 Party Squad + Multi-Rig SoftwareRenderer Verification
+        anime::VrmPartyDirector party{};
+        party.initializeThreeHeroineParty(leader);
+        require(party.companions().size() == 2u, "VrmPartyDirector failed to spawn 2 companion heroines");
+        party.stepParty(leader, &jolt, 1.0f / 60.0f, 1.0f, {0.0f, 1.35f, 3.6f});
+        require(party.companionRigPointers().size() == 2u,
+                "VrmPartyDirector companion rig pointer array mismatch");
+
+        renderer::SoftwareRenderer sr{};
+        renderer::RenderFrameSettings rs{};
+        rs.width = 160u;
+        rs.height = 90u;
+        rs.supersample2x = false;
+        rs.companionPartyRigs = &party.companionRigPointers();
+        const auto img = sr.renderFrame(leader, rs);
+        require(img.pixels.size() == 160u * 90u * 4u, "Multi-character party render failed");
+    }
+
+    // 6. Headless SakuraWalnutEditor v0.6.0 (ImNodes Workspaces + Tracy Flamegraph + 3-Heroine Toggle)
+    {
+        Walnut::ApplicationSpecification spec{};
+        spec.Name = "SakuraHeadlessTest";
+        spec.Width = 1280u;
+        spec.Height = 720u;
+        spec.HeadlessFrames = 3u;
+        Walnut::Application app(spec);
+        auto layer = std::make_shared<editor::SakuraEditorLayer>(
+            editor::EditorWorkspaceLayout::ShaderGraphAndSequencer);
+        layer->setEnableThreeHeroineParty(true);
+        app.SetMenubarCallback([layer]() { layer->RenderMainMenuBar(); });
+        app.PushLayer(layer);
+        app.Run();
+        require(app.GetFramebufferRGBA().size() == 1280u * 720u * 4u,
+                "Headless SakuraEditorLayer v0.6.0 failed software framebuffer capture");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -900,7 +1130,8 @@ int main() {
         testPhase3AdvancedVrmAndAnimeSuite();
         testPhase4ProductionEngineSuite();
         testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10();
-        std::cout << "SakuraEngine v0.5.0 ALL tests passed (Phases 1-4 + Full Part-1 Vulkan 1.3 Bindless/AsyncCompute/PSO/BLAS-TLAS + 64v/124t Meshlets + 4-Cascade CSM + 4096-Light Clustered + DDGI + PathTracer/SVGF + VRS + VirtualTextures + HDR10 PQ)!\n";
+        testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline();
+        std::cout << "SakuraEngine v0.6.0 ALL tests passed (Phases 1-4 + Vulkan 1.3 RHI/DDGI/PathTracer/Meshlets/CSM/VRS/HDR10 + ImNodes ShaderGraph/Dialogue + Tracy Profiler + yaml-cpp + RmlUi 8-Screen JRPG/VN Suite + Phosphor Icons + Topology Face SDF Baker + Jolt<->SpringBone + 3-Heroine VRM 1.0 Party)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

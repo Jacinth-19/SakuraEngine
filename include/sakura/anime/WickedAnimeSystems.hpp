@@ -110,6 +110,15 @@ struct ExpressionComponent {
 
     static ExpressionComponent makeDefaultVrmSet();
     void setPresetWeight(ExpressionPreset preset, float weight, bool binary = false);
+    void setWeight(ExpressionPreset preset, float weight) { setPresetWeight(preset, weight, false); }
+    void clearEmotionWeights() {
+        setPresetWeight(ExpressionPreset::Happy, 0.0f, false);
+        setPresetWeight(ExpressionPreset::Angry, 0.0f, false);
+        setPresetWeight(ExpressionPreset::Sad, 0.0f, false);
+        setPresetWeight(ExpressionPreset::Relaxed, 0.0f, false);
+        setPresetWeight(ExpressionPreset::Surprised, 0.0f, false);
+        setPresetWeight(ExpressionPreset::Neutral, 0.0f, false);
+    }
     float getPresetWeight(ExpressionPreset preset) const noexcept;
     void update(float dtSeconds) noexcept;
     EvaluatedFacialPose evaluatePose() const noexcept;

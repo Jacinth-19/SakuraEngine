@@ -76,6 +76,19 @@ struct VrmMaterialInfo {
     float outlineWidthMeters = 0.0016f;
     float shadeShift = -0.15f;
     float shadeToony = 0.90f;
+
+    // Full MToon 1.0 Parity Parameters
+    float giEqualization = 0.86f; // flattens curved normal indirect GI variation on anime skin/cloth
+    Vec3 parametricRimColor{0.96f, 0.76f, 0.88f};
+    float parametricRimFresnelPower = 4.2f;
+    float parametricRimLift = 0.03f;
+    float rimLightingMix = 0.65f; // 0 = unlit rim, 1 = sun-lit masked rim
+    Vec3 matcapTint{1.0f, 1.0f, 1.0f};
+    float uvScrollSpeedX = 0.0f;
+    float uvScrollSpeedY = 0.0f;
+    float uvRotationSpeed = 0.0f;
+    std::uint8_t outlineWidthMode = 1u; // 0=None, 1=WorldCoordinates, 2=ScreenCoordinates
+    float outlineLightingMix = 0.85f;
 };
 
 struct VrmMorphTargetDelta {
@@ -169,6 +182,11 @@ void bakeSmoothOutlineNormalsAndMasks(const std::vector<Vertex>& vertices,
                                       std::vector<Vec3>& outOutlineMasks,
                                       const VrmTextureRGBA* outlineWidthMaskTex = nullptr);
 
+struct VrmWorldColliderSphere {
+    Vec3 center{0.0f, 0.0f, 0.0f};
+    float radius = 0.10f;
+};
+
 class VrmCharacterAsset {
 public:
     std::string title = "Victoria Rubin";
@@ -184,6 +202,7 @@ public:
     std::vector<VrmSourceMesh> meshes;
     std::vector<VrmExpressionMorphBinding> morphBindings;
     std::vector<VrmSpringBoneChain> springChains;
+    std::vector<VrmWorldColliderSphere> externalWorldColliders; // Live Jolt Physics v5 coupled colliders!
     std::unordered_map<std::string, int> humanoidNodeMap; // e.g. "hips", "head", "rightUpperArm", "rightHand"
 
     SdfFaceThresholdMap sdfFaceMap;

@@ -86,6 +86,20 @@ public:
     std::uint32_t addNode(ShaderNodeType type, float x, float y, const std::string& customTitle = {});
     bool connect(std::uint32_t fromNode, std::uint32_t fromPinIdx, std::uint32_t toNode, std::uint32_t toPinIdx);
     bool disconnectTo(std::uint32_t toNode, std::uint32_t toPinIdx);
+    void clear() noexcept {
+        nodes_.clear();
+        links_.clear();
+        nextId_ = 1u;
+    }
+    bool removeLinkById(std::uint32_t linkId) {
+        for (auto it = links_.begin(); it != links_.end(); ++it) {
+            if (it->id == linkId) {
+                links_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
 
     bool topologicalSort(std::vector<std::uint32_t>& sortedNodeIds) const;
     Vec4 evaluateSurface(const ShaderEvalContext& ctx) const;

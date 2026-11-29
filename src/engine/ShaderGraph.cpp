@@ -621,13 +621,13 @@ std::vector<std::uint8_t> ShaderGraph::renderPreviewSphereRGBA(std::uint32_t siz
 ShaderGraph ShaderGraph::makeAnimeSkinSdfPreset() {
     ShaderGraph g;
     g.name = "SakuraToonSkin_SDF";
-    const auto nN = g.addNode(ShaderNodeType::NormalVector, 24.0f, 28.0f);
-    const auto nL = g.addNode(ShaderNodeType::LightDirection, 24.0f, 108.0f);
-    const auto nV = g.addNode(ShaderNodeType::ViewDirection, 24.0f, 188.0f);
-    const auto nCol = g.addNode(ShaderNodeType::ColorConst, 210.0f, 18.0f, "Porcelain Skin Base");
-    const auto nSSS = g.addNode(ShaderNodeType::WickedCartoonSSS, 210.0f, 104.0f);
-    const auto nRim = g.addNode(ShaderNodeType::FresnelRim, 210.0f, 204.0f);
-    const auto nMaster = g.addNode(ShaderNodeType::AnimeToonMaster, 455.0f, 92.0f);
+    const auto nN = g.addNode(ShaderNodeType::NormalVector, 26.0f, 34.0f);
+    const auto nL = g.addNode(ShaderNodeType::LightDirection, 26.0f, 152.0f);
+    const auto nV = g.addNode(ShaderNodeType::ViewDirection, 26.0f, 270.0f);
+    const auto nCol = g.addNode(ShaderNodeType::ColorConst, 286.0f, 20.0f, "Porcelain Skin Base");
+    const auto nSSS = g.addNode(ShaderNodeType::WickedCartoonSSS, 286.0f, 148.0f);
+    const auto nRim = g.addNode(ShaderNodeType::FresnelRim, 286.0f, 300.0f);
+    const auto nMaster = g.addNode(ShaderNodeType::AnimeToonMaster, 600.0f, 118.0f);
 
     g.connect(nN, 0, nSSS, 0);
     g.connect(nL, 0, nSSS, 1);
@@ -642,14 +642,14 @@ ShaderGraph ShaderGraph::makeAnimeSkinSdfPreset() {
 ShaderGraph ShaderGraph::makeCelestialHairAngelRingPreset() {
     ShaderGraph g;
     g.name = "CelestialHair_KajiyaAngelRing";
-    const auto nN = g.addNode(ShaderNodeType::NormalVector, 24.0f, 24.0f);
-    const auto nV = g.addNode(ShaderNodeType::ViewDirection, 24.0f, 104.0f);
-    const auto nL = g.addNode(ShaderNodeType::LightDirection, 24.0f, 184.0f);
-    const auto nCol = g.addNode(ShaderNodeType::ColorConst, 210.0f, 16.0f, "Twilight Indigo Hair");
+    const auto nN = g.addNode(ShaderNodeType::NormalVector, 26.0f, 30.0f);
+    const auto nV = g.addNode(ShaderNodeType::ViewDirection, 26.0f, 150.0f);
+    const auto nL = g.addNode(ShaderNodeType::LightDirection, 26.0f, 270.0f);
+    const auto nCol = g.addNode(ShaderNodeType::ColorConst, 284.0f, 18.0f, "Twilight Indigo Hair");
     g.nodesMut().back().param0 = {0.14f, 0.18f, 0.44f, 1.0f};
-    const auto nSSS = g.addNode(ShaderNodeType::WickedCartoonSSS, 210.0f, 98.0f);
-    const auto nHair = g.addNode(ShaderNodeType::KajiyaHairSpecular, 210.0f, 192.0f);
-    const auto nMaster = g.addNode(ShaderNodeType::AnimeToonMaster, 460.0f, 88.0f);
+    const auto nSSS = g.addNode(ShaderNodeType::WickedCartoonSSS, 284.0f, 146.0f);
+    const auto nHair = g.addNode(ShaderNodeType::KajiyaHairSpecular, 284.0f, 294.0f);
+    const auto nMaster = g.addNode(ShaderNodeType::AnimeToonMaster, 598.0f, 114.0f);
 
     g.connect(nN, 0, nSSS, 0);
     g.connect(nL, 0, nSSS, 1);
@@ -665,14 +665,14 @@ ShaderGraph ShaderGraph::makeCelestialHairAngelRingPreset() {
 ShaderGraph ShaderGraph::makeSpiritBladeAuraPreset() {
     ShaderGraph g;
     g.name = "SpiritKatana_VoronoiAura";
-    const auto nUv = g.addNode(ShaderNodeType::UV, 24.0f, 36.0f);
-    const auto nN = g.addNode(ShaderNodeType::NormalVector, 24.0f, 124.0f);
-    const auto nV = g.addNode(ShaderNodeType::ViewDirection, 24.0f, 200.0f);
-    const auto nVor = g.addNode(ShaderNodeType::VoronoiNoise, 205.0f, 36.0f);
-    const auto nCol = g.addNode(ShaderNodeType::ColorConst, 205.0f, 118.0f, "Sakura Spirit Core");
+    const auto nUv = g.addNode(ShaderNodeType::UV, 26.0f, 36.0f);
+    const auto nN = g.addNode(ShaderNodeType::NormalVector, 26.0f, 156.0f);
+    const auto nV = g.addNode(ShaderNodeType::ViewDirection, 26.0f, 276.0f);
+    const auto nVor = g.addNode(ShaderNodeType::VoronoiNoise, 284.0f, 22.0f);
+    const auto nCol = g.addNode(ShaderNodeType::ColorConst, 284.0f, 150.0f, "Sakura Spirit Core");
     g.nodesMut().back().param0 = {1.0f, 0.45f, 0.78f, 1.0f};
-    const auto nRim = g.addNode(ShaderNodeType::FresnelRim, 205.0f, 200.0f);
-    const auto nMaster = g.addNode(ShaderNodeType::AnimeToonMaster, 450.0f, 98.0f);
+    const auto nRim = g.addNode(ShaderNodeType::FresnelRim, 284.0f, 286.0f);
+    const auto nMaster = g.addNode(ShaderNodeType::AnimeToonMaster, 598.0f, 118.0f);
 
     g.connect(nUv, 0, nVor, 0);
     g.connect(nN, 0, nRim, 0);

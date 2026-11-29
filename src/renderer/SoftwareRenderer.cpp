@@ -242,6 +242,7 @@ struct PreparedTriangle {
     float invArea{0.0f};
     std::size_t materialIndex{0};
     int vrmMaterialIndex{-1};
+    const anime::WickedAnimeRig* ownerRig{nullptr};
     bool isCharacter{true};
     bool isOutlinePass{false};
     bool isAdditive{false};
@@ -431,9 +432,29 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
     const Vec3 fillDir = normalize(Vec3{0.56f, 0.38f, 0.72f});
     const Vec3 backDir = normalize(Vec3{-0.36f, 0.52f, -0.76f});
 
-    // 1. Build draw list & rasterize Directional Shadow Map (1536x1536)
-    const auto draws = rig.buildDrawCalls(settings.elapsedSeconds);
-    const auto capsules = rig.buildCapsuleOccluders();
+    // 1. Build draw list (lead heroine + optional VRM party companions) & rasterize Directional Shadow Map
+    std::vector<const anime::WickedAnimeRig*> partyRigs;
+    partyRigs.push_back(&rig);
+    if (settings.companionPartyRigs != nullptr) {
+        for (const auto* comp : *settings.companionPartyRigs) {
+            if (comp != nullptr) partyRigs.push_back(comp);
+        }
+    }
+
+    struct OwnedDrawCall {
+        const anime::WickedAnimeRig* owner{nullptr};
+        anime::ComputedDrawCall call{};
+    };
+    std::vector<OwnedDrawCall> allDraws;
+    std::vector<anime::CapsuleOccluder> capsules;
+    for (const auto* rPtr : partyRigs) {
+        for (const auto& dc : rPtr->buildDrawCalls(settings.elapsedSeconds)) {
+            allDraws.push_back({rPtr, dc});
+        }
+        for (const auto& cap : rPtr->buildCapsuleOccluders()) {
+            capsules.push_back(cap);
+        }
+    }
 
     ShadowMapBuffer shadowMap;
     shadowMap.size = 1280;
@@ -442,18 +463,20 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         orthographic(-3.8f, 3.8f, -3.8f, 3.8f, 0.1f, 22.0f) *
         lookAt(mood.lightPosition, lightTarget, {0.0f, 1.0f, 0.0f});
 
-    for (const anime::ComputedDrawCall& call : draws) {
+    for (const OwnedDrawCall& odc : allDraws) {
+        const anime::WickedAnimeRig& curRig = *odc.owner;
+        const anime::ComputedDrawCall& call = odc.call;
         if (!call.castsShadow || call.isAdditiveTrail) continue;
-        const MeshData& mesh = rig.scene.meshes[call.meshIndex];
+        const MeshData& mesh = curRig.scene.meshes[call.meshIndex];
         const anime::VrmTextureRGBA* shadowMaskTex = nullptr;
         float shadowCutoff = 0.5f;
-        if (call.vrmMaterialIndex >= 0 && rig.vrmCharacter != nullptr &&
-            static_cast<std::size_t>(call.vrmMaterialIndex) < rig.vrmCharacter->materials.size()) {
-            const auto& vm = rig.vrmCharacter->materials[static_cast<std::size_t>(call.vrmMaterialIndex)];
+        if (call.vrmMaterialIndex >= 0 && curRig.vrmCharacter != nullptr &&
+            static_cast<std::size_t>(call.vrmMaterialIndex) < curRig.vrmCharacter->materials.size()) {
+            const auto& vm = curRig.vrmCharacter->materials[static_cast<std::size_t>(call.vrmMaterialIndex)];
             if (vm.alphaMode == anime::VrmAlphaMode::Blend) continue;
             if (vm.alphaMode == anime::VrmAlphaMode::Mask && vm.baseTextureIndex >= 0 &&
-                static_cast<std::size_t>(vm.baseTextureIndex) < rig.vrmCharacter->textures.size()) {
-                shadowMaskTex = &rig.vrmCharacter->textures[static_cast<std::size_t>(vm.baseTextureIndex)];
+                static_cast<std::size_t>(vm.baseTextureIndex) < curRig.vrmCharacter->textures.size()) {
+                shadowMaskTex = &curRig.vrmCharacter->textures[static_cast<std::size_t>(vm.baseTextureIndex)];
                 shadowCutoff = vm.alphaCutoff;
             }
         }
@@ -510,12 +533,18 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
     std::vector<PreparedTriangle> additiveTris;
     opaqueTris.reserve(36000);
 
-    auto appendMeshTriangles = [&](const anime::ComputedDrawCall& call, bool outlinePass) {
-        const MeshData& mesh = rig.scene.meshes[call.meshIndex];
-        const MaterialUniform& matU = rig.scene.materials[call.materialIndex].uniform;
+    auto appendMeshTriangles = [&](const anime::WickedAnimeRig& curRig, const anime::ComputedDrawCall& call, bool outlinePass) {
+        const MeshData& mesh = curRig.scene.meshes[call.meshIndex];
+        const MaterialUniform& matU = curRig.scene.materials[call.materialIndex].uniform;
         const bool doubleSided = (matU.flags.z & 1u) != 0u || call.isAdditiveTrail;
         const Mat4 normalMatrix = transpose(inverse(call.worldMatrix));
-        const float outlineWidth = matU.outlineColorFactor.w * 1.15f;
+        float outlineWidth = matU.outlineColorFactor.w * 1.15f;
+        std::uint8_t outlineMode = 1u;
+        if (call.vrmMaterialIndex >= 0 && curRig.vrmCharacter != nullptr &&
+            static_cast<std::size_t>(call.vrmMaterialIndex) < curRig.vrmCharacter->materials.size()) {
+            outlineMode = curRig.vrmCharacter->materials[static_cast<std::size_t>(call.vrmMaterialIndex)].outlineWidthMode;
+            if (outlineMode == 0u) outlineWidth = 0.0f;
+        }
         if (outlinePass && outlineWidth <= 1.0e-5f) return;
 
         for (std::size_t idx = 0; idx + 2 < mesh.indices.size(); idx += 3) {
@@ -551,9 +580,15 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                 zBias1 = (i1 < mesh.outlineMasks.size()) ? mesh.outlineMasks[i1].y : 0.00055f;
                 zBias2 = (i2 < mesh.outlineMasks.size()) ? mesh.outlineMasks[i2].y : 0.00055f;
 
-                const float scale0 = clamp(length(settings.camera.position - w0) * 0.34f, 0.45f, 1.45f) * maskR0;
-                const float scale1 = clamp(length(settings.camera.position - w1) * 0.34f, 0.45f, 1.45f) * maskR1;
-                const float scale2 = clamp(length(settings.camera.position - w2) * 0.34f, 0.45f, 1.45f) * maskR2;
+                const float distFactor0 = (outlineMode == 2u) ? (length(settings.camera.position - w0) * 0.42f)
+                                                              : clamp(length(settings.camera.position - w0) * 0.34f, 0.45f, 1.45f);
+                const float distFactor1 = (outlineMode == 2u) ? (length(settings.camera.position - w1) * 0.42f)
+                                                              : clamp(length(settings.camera.position - w1) * 0.34f, 0.45f, 1.45f);
+                const float distFactor2 = (outlineMode == 2u) ? (length(settings.camera.position - w2) * 0.42f)
+                                                              : clamp(length(settings.camera.position - w2) * 0.34f, 0.45f, 1.45f);
+                const float scale0 = distFactor0 * maskR0;
+                const float scale1 = distFactor1 * maskR1;
+                const float scale2 = distFactor2 * maskR2;
                 w0 += sm0 * (outlineWidth * scale0);
                 w1 += sm1 * (outlineWidth * scale1);
                 w2 += sm2 * (outlineWidth * scale2);
@@ -603,6 +638,7 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
 
             tri.materialIndex = call.materialIndex;
             tri.vrmMaterialIndex = call.vrmMaterialIndex;
+            tri.ownerRig = &curRig;
             tri.isCharacter = call.isCharacter;
             tri.isOutlinePass = outlinePass;
             tri.isAdditive = call.isAdditiveTrail;
@@ -615,10 +651,10 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         }
     };
 
-    for (const anime::ComputedDrawCall& call : draws) {
-        appendMeshTriangles(call, false);
-        if (call.drawOutline && !call.isAdditiveTrail) {
-            appendMeshTriangles(call, true);
+    for (const OwnedDrawCall& odc : allDraws) {
+        appendMeshTriangles(*odc.owner, odc.call, false);
+        if (odc.call.drawOutline && !odc.call.isAdditiveTrail) {
+            appendMeshTriangles(*odc.owner, odc.call, true);
         }
     }
 
@@ -859,8 +895,9 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                              Vec3 worldPos, Vec3 N, Vec2 uv, Vec4 vCol,
                              Vec3& outShadeOnly, float& outAlpha, anime::VrmSurfaceCategory& outCat,
                              anime::VrmAlphaMode& outAlphaMode, float& outCutoff) -> Vec3 {
-        const MaterialUniform& mat = (tri.materialIndex < rig.scene.materials.size())
-            ? rig.scene.materials[tri.materialIndex].uniform
+        const anime::WickedAnimeRig& curRig = *(tri.ownerRig != nullptr ? tri.ownerRig : &rig);
+        const MaterialUniform& mat = (tri.materialIndex < curRig.scene.materials.size())
+            ? curRig.scene.materials[tri.materialIndex].uniform
             : worldNeutralMat;
         outAlpha = 1.0f;
         outCat = anime::VrmSurfaceCategory::Generic;
@@ -868,20 +905,29 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         outCutoff = 0.5f;
 
         const anime::VrmMaterialInfo* vrmMat = nullptr;
-        if (tri.vrmMaterialIndex >= 0 && rig.vrmCharacter != nullptr &&
-            static_cast<std::size_t>(tri.vrmMaterialIndex) < rig.vrmCharacter->materials.size()) {
-            vrmMat = &rig.vrmCharacter->materials[static_cast<std::size_t>(tri.vrmMaterialIndex)];
+        if (tri.vrmMaterialIndex >= 0 && curRig.vrmCharacter != nullptr &&
+            static_cast<std::size_t>(tri.vrmMaterialIndex) < curRig.vrmCharacter->materials.size()) {
+            vrmMat = &curRig.vrmCharacter->materials[static_cast<std::size_t>(tri.vrmMaterialIndex)];
             outCat = vrmMat->category;
             outAlphaMode = vrmMat->alphaMode;
             outCutoff = vrmMat->alphaCutoff;
+            // MToon 1.0 Animated UV Scroll & Rotation around (0.5, 0.5)
+            if (std::abs(vrmMat->uvScrollSpeedX) > 1.0e-5f || std::abs(vrmMat->uvScrollSpeedY) > 1.0e-5f ||
+                std::abs(vrmMat->uvRotationSpeed) > 1.0e-5f) {
+                const float rotRad = vrmMat->uvRotationSpeed * settings.elapsedSeconds * 6.2831853f;
+                const float cr = std::cos(rotRad), sr = std::sin(rotRad);
+                const float du = uv.x - 0.5f, dv = uv.y - 0.5f;
+                uv.x = (cr * du - sr * dv + 0.5f) + vrmMat->uvScrollSpeedX * settings.elapsedSeconds;
+                uv.y = (sr * du + cr * dv + 0.5f) + vrmMat->uvScrollSpeedY * settings.elapsedSeconds;
+            }
         }
 
         Vec4 mainTexSample{1.0f, 1.0f, 1.0f, 1.0f};
         Vec4 shadeTexSample{1.0f, 1.0f, 1.0f, 1.0f};
         bool hasShadeTex = false;
         if (vrmMat != nullptr && vrmMat->baseTextureIndex >= 0 &&
-            static_cast<std::size_t>(vrmMat->baseTextureIndex) < rig.vrmCharacter->textures.size()) {
-            mainTexSample = rig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->baseTextureIndex)].sampleBilinear(uv, true);
+            static_cast<std::size_t>(vrmMat->baseTextureIndex) < curRig.vrmCharacter->textures.size()) {
+            mainTexSample = curRig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->baseTextureIndex)].sampleBilinear(uv, true);
             outAlpha = mainTexSample.w * vrmMat->baseColor.w;
             if (tri.isOutlinePass && outAlphaMode == anime::VrmAlphaMode::Mask && outAlpha < outCutoff) {
                 outShadeOnly = {0.0f, 0.0f, 0.0f};
@@ -889,13 +935,18 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
             }
         }
         if (vrmMat != nullptr && vrmMat->shadeTextureIndex >= 0 &&
-            static_cast<std::size_t>(vrmMat->shadeTextureIndex) < rig.vrmCharacter->textures.size()) {
-            shadeTexSample = rig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->shadeTextureIndex)].sampleBilinear(uv, true);
+            static_cast<std::size_t>(vrmMat->shadeTextureIndex) < curRig.vrmCharacter->textures.size()) {
+            shadeTexSample = curRig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->shadeTextureIndex)].sampleBilinear(uv, true);
             hasShadeTex = true;
         }
 
         if (tri.isOutlinePass) {
-            outShadeOnly = {mat.outlineColorFactor.x, mat.outlineColorFactor.y, mat.outlineColorFactor.z};
+            Vec3 outCol{mat.outlineColorFactor.x, mat.outlineColorFactor.y, mat.outlineColorFactor.z};
+            if (vrmMat != nullptr && vrmMat->outlineLightingMix > 0.01f) {
+                const Vec3 litTint = mix(Vec3{1.0f, 1.0f, 1.0f}, mood.keyLightColor * 0.92f, vrmMat->outlineLightingMix);
+                outCol = {outCol.x * litTint.x, outCol.y * litTint.y, outCol.z * litTint.z};
+            }
+            outShadeOnly = outCol;
             return outShadeOnly;
         }
 
@@ -928,11 +979,11 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
 
         // Delicate anime cheek blush & manga hatch lines on FaceSkin!
         float blushOverlay = 0.0f;
-        if (tri.isCharacter && rig.config.blushEnabled && outCat == anime::VrmSurfaceCategory::FaceSkin) {
-            const Vec3 rel = worldPos - rig.headWorldPosition;
-            const float lx = std::abs(dot(rel, rig.headRightWorld)) - 0.048f;
+        if (tri.isCharacter && curRig.config.blushEnabled && outCat == anime::VrmSurfaceCategory::FaceSkin) {
+            const Vec3 rel = worldPos - curRig.headWorldPosition;
+            const float lx = std::abs(dot(rel, curRig.headRightWorld)) - 0.048f;
             const float ly = rel.y + 0.012f;
-            const float lz = dot(rel, rig.headForwardWorld);
+            const float lz = dot(rel, curRig.headForwardWorld);
             if (lz > 0.02f && std::abs(ly) < 0.032f && std::abs(lx) < 0.036f) {
                 const float ellipse = 1.0f - saturate((lx * lx) / (0.028f * 0.028f) + (ly * ly) / (0.018f * 0.018f));
                 const float hatchSin = std::sin((worldPos.x * 260.0f + worldPos.y * 190.0f));
@@ -996,12 +1047,12 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
             shading = smoothstep(-feather, feather, ndotl + shift) * lerp(0.36f, 1.0f, shadow);
         }
 
-        // Feature #1: Artist-Authored 256x256 2D SDF Face Threshold Shadow Map!
+        // Feature #1: Topology-Driven / Artist-Authored 256x256 2D SDF Face Threshold Shadow Map!
         // Replaces geometric triangle normals on cheeks/nose with smooth light-angle SDF interpolation!
         if (settings.advancedAnime.sdfFaceShadowEnabled && outCat == anime::VrmSurfaceCategory::FaceSkin &&
-            rig.vrmCharacter != nullptr) {
-            const float sdfLit = rig.vrmCharacter->sdfFaceMap.evaluateShadow(
-                worldPos, rig.headWorldPosition, rig.headForwardWorld, rig.headRightWorld,
+            curRig.vrmCharacter != nullptr) {
+            const float sdfLit = curRig.vrmCharacter->sdfFaceMap.evaluateShadow(
+                worldPos, curRig.headWorldPosition, curRig.headForwardWorld, curRig.headRightWorld,
                 keyDir, settings.advancedAnime.sdfFaceSoftness, 0.095f, 0.115f);
             shading = sdfLit * lerp(0.54f, 1.0f, shadow);
             shadeColor = shadeColor * Vec3{0.84f, 0.72f, 0.78f};
@@ -1022,7 +1073,10 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         const Vec3 keyLight = mood.keyLightColor * mood.keyIntensity;
         const Vec3 fillLight = mood.fillColor * (0.58f * std::max(dot(N, fillDir) * 0.5f + 0.5f, 0.0f));
         const Vec3 backLight = mood.rimColor * (0.58f * std::pow(std::max(dot(N, backDir), 0.0f), 1.5f));
-        const Vec3 skyHemi = mix(mood.skyGround, mix(mood.skyHorizon, mood.skyTop, 0.5f), saturate(N.y * 0.5f + 0.5f));
+        const float giEq = (vrmMat != nullptr) ? vrmMat->giEqualization : 0.0f;
+        const Vec3 curvedHemi = mix(mood.skyGround, mix(mood.skyHorizon, mood.skyTop, 0.5f), saturate(N.y * 0.5f + 0.5f));
+        const Vec3 equalizedHemi = mix(mood.skyGround, mix(mood.skyHorizon, mood.skyTop, 0.5f), 0.74f);
+        const Vec3 skyHemi = mix(curvedHemi, equalizedHemi, giEq);
         const Vec3 gi = mix(mood.ambientColor, skyHemi, 0.42f) * 0.62f;
 
         Vec3 finalRgb = baseShaded * (keyLight * lerp(0.38f, 0.88f, shading) + fillLight * 0.38f + backLight * 0.26f + gi * 0.66f);
@@ -1047,8 +1101,8 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         if (outCat == anime::VrmSurfaceCategory::HairFrontBang || outCat == anime::VrmSurfaceCategory::HairBack) {
             float strandNoise = std::sin(uv.x * 180.0f) * 0.5f + 0.5f;
             if (vrmMat != nullptr && vrmMat->specularNoiseTexIndex >= 0 &&
-                static_cast<std::size_t>(vrmMat->specularNoiseTexIndex) < rig.vrmCharacter->textures.size()) {
-                strandNoise = rig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->specularNoiseTexIndex)]
+                static_cast<std::size_t>(vrmMat->specularNoiseTexIndex) < curRig.vrmCharacter->textures.size()) {
+                strandNoise = curRig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->specularNoiseTexIndex)]
                                   .sampleBilinear(uv, false).x;
             }
             if (settings.advancedAnime.kajiyaDualHairSheen) {
@@ -1070,28 +1124,36 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                 finalRgb += settings.advancedAnime.secondarySpecTint * (spec2 * lightGate);
             }
 
-            // View-Dependent MatCap "Angel Ring" (sampled from VRM's embedded Matcap_RimHair!)
+            // View-Dependent MatCap "Angel Ring" (sampled from VRM's embedded Matcap_RimHair + MToon 1.0 matcapTint!)
             if (vrmMat != nullptr && vrmMat->matcapTextureIndex >= 0 &&
-                static_cast<std::size_t>(vrmMat->matcapTextureIndex) < rig.vrmCharacter->textures.size()) {
+                static_cast<std::size_t>(vrmMat->matcapTextureIndex) < curRig.vrmCharacter->textures.size()) {
                 const Vec3 nView = normalize(transformDirection(view, N));
                 const Vec2 mcUV{clamp(nView.x * 0.5f + 0.5f, 0.02f, 0.98f),
                                 clamp(0.5f - nView.y * 0.5f, 0.02f, 0.98f)};
-                const Vec4 mc = rig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->matcapTextureIndex)]
+                const Vec4 mc = curRig.vrmCharacter->textures[static_cast<std::size_t>(vrmMat->matcapTextureIndex)]
                                     .sampleBilinear(mcUV, true);
-                finalRgb += Vec3{mc.x, mc.y, mc.z} * settings.advancedAnime.matcapAngelRingIntensity;
+                finalRgb += Vec3{mc.x * vrmMat->matcapTint.x,
+                                 mc.y * vrmMat->matcapTint.y,
+                                 mc.z * vrmMat->matcapTint.z} * settings.advancedAnime.matcapAngelRingIntensity;
             }
         }
 
-        // Fresnel rim light
-        const float fresnel = saturate(1.0f - std::max(dot(N, V), 0.0f) + mat.params0.x);
-        const float rimInt = std::pow(fresnel, std::max(0.8f, mat.rimColorFactor.w + 0.6f));
-        const Vec3 rimCol{mat.rimColorFactor.x, mat.rimColorFactor.y, mat.rimColorFactor.z};
-        finalRgb += rimCol * (rimInt * 0.34f * lerp(0.35f, 1.0f, shading));
+        // Full MToon 1.0 Parametric Fresnel Rim Light + Rim Lighting Mix
+        const float rimLift = (vrmMat != nullptr) ? vrmMat->parametricRimLift : mat.params0.x;
+        const float rimPower = (vrmMat != nullptr) ? vrmMat->parametricRimFresnelPower : std::max(0.8f, mat.rimColorFactor.w + 0.6f);
+        const float rimLightMix = (vrmMat != nullptr) ? vrmMat->rimLightingMix : 0.65f;
+        const float fresnel = saturate(1.0f - std::max(dot(N, V), 0.0f) + rimLift);
+        const float rimInt = std::pow(fresnel, rimPower);
+        const Vec3 rimCol = (vrmMat != nullptr)
+            ? vrmMat->parametricRimColor
+            : Vec3{mat.rimColorFactor.x, mat.rimColorFactor.y, mat.rimColorFactor.z};
+        finalRgb += rimCol * (rimInt * 0.36f * lerp(1.0f, shading, rimLightMix));
 
-        // Emissive contribution + RTAO + DDGI Octahedral Bounce GI + 4,096-Light Clustered Forward+
+        // Emissive contribution + RTAO + DDGI Octahedral Bounce GI (with MToon GI Equalization!) + Clustered Forward+
         finalRgb *= lerp(0.58f, 1.0f, rtAmbientOcc);
         if (settings.ddgiVolume != nullptr) {
-            const Vec3 bounceGI = settings.ddgiVolume->sampleIndirectIrradiance(worldPos, N, settings.camera.position);
+            const Vec3 giNorm = normalize(mix(N, Vec3{0.0f, 1.0f, 0.0f}, giEq * 0.75f));
+            const Vec3 bounceGI = settings.ddgiVolume->sampleIndirectIrradiance(worldPos, giNorm, settings.camera.position);
             finalRgb += Vec3{
                 baseShaded.x * bounceGI.x,
                 baseShaded.y * bounceGI.y,
@@ -1107,10 +1169,10 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
             finalRgb = mix(finalRgb, finalRgb * Vec3{1.05f, 0.68f, 0.74f} + Vec3{0.20f, 0.04f, 0.07f}, blushOverlay * 0.55f);
         }
 
-        if (tri.isCharacter && rig.config.vfxMode == 1) {
+        if (tri.isCharacter && curRig.config.vfxMode == 1) {
             const float scan = 0.5f + 0.5f * std::sin(worldPos.y * 85.0f - settings.elapsedSeconds * 10.0f);
             finalRgb += Vec3{0.22f, 0.88f, 1.0f} * (std::pow(fresnel, 1.8f) * 1.4f + scan * 0.35f);
-        } else if (tri.isCharacter && rig.config.vfxMode == 6) {
+        } else if (tri.isCharacter && curRig.config.vfxMode == 6) {
             const float wave = worldPos.y * 2.5f - settings.elapsedSeconds * 2.4f;
             const Vec3 rainbow{0.5f + 0.5f * std::sin(wave), 0.5f + 0.5f * std::sin(wave + 2.1f), 0.5f + 0.5f * std::sin(wave + 4.2f)};
             finalRgb += rainbow * std::pow(fresnel, 2.0f) * 0.75f;

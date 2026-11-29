@@ -62,6 +62,9 @@ struct RenderFrameSettings {
     bool visualizeVRSHeatmap{false};
     VrsTelemetry* outVrsTelemetry{nullptr};
     bool visualizeHDR10NitScope{false}; // Split-screen HDR10 ST.2084 PQ nit scope on right half
+
+    // v0.6.0 Multi-Character VRM Party Instancing (e.g. Kaguya Azure & Homura Crimson flanking Victoria!)
+    const std::vector<const anime::WickedAnimeRig*>* companionPartyRigs{nullptr};
 };
 
 struct ImageRGBA8 {

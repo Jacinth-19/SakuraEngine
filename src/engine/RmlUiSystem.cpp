@@ -64,30 +64,75 @@ public:
 // ============================================================================
 class StbTrueTypeFontEngine final : public Rml::FontEngineInterface {
 public:
+    static constexpr std::uint32_t kPhosphorIcons[] = {
+        0xE5BAu, 0xE40Au, 0xE40Eu, 0xE270u, 0xE272u, 0xE432u, 0xE434u, 0xE16Cu,
+        0xE166u, 0xE6A2u, 0xE46Au, 0xE6A4u, 0xE2A8u, 0xE624u, 0xE2DEu, 0xE5AAu,
+        0xE472u, 0xE330u, 0xE3D0u, 0xE39Eu, 0xE3DAu, 0xE42Au, 0xE182u, 0xE184u,
+        0xE4F6u, 0xE4F8u, 0xE06Cu, 0xE058u, 0xE13Au, 0xE136u, 0xE0E6u, 0xEB7Au,
+        0xE922u, 0xE68Eu, 0xE4C4u, 0xE614u, 0xE67Eu, 0xE44Au, 0xE340u, 0xE220u,
+        0xE610u, 0xE628u, 0xE278u, 0xE6ECu, 0xE408u, 0xE914u, 0xE1C8u, 0xE1DAu,
+        0xE6B6u, 0xE7FCu, 0xE2FEu, 0xE6CCu, 0xE1ECu, 0xE2CEu, 0xE3E8u,
+    };
+    static constexpr int kPhosphorCount = static_cast<int>(sizeof(kPhosphorIcons) / sizeof(kPhosphorIcons[0]));
+
+    struct IconGlyphMetric {
+        float xoff{0.0f}, yoff{0.0f}, xadvance{16.0f};
+        float u0{0.0f}, v0{0.0f}, u1{0.0f}, v1{0.0f};
+        float w{0.0f}, h{0.0f};
+        bool valid{false};
+    };
+
     struct BakedSizeFace {
         int pixelSize{16};
         Rml::FontMetrics metrics{};
-        static constexpr int kAtlasW = 512;
+        static constexpr int kAtlasW = 1024;
         static constexpr int kAtlasH = 512;
+        static constexpr int kAsciiH = 256;
         static constexpr int kFirstChar = 32;
         static constexpr int kCharCount = 96; // ASCII 32..127
         stbtt_bakedchar cdata[kCharCount]{};
-        std::vector<Rml::byte> rgbaPremul; // 512x512x4 premultiplied white+alpha
+        std::unordered_map<std::uint32_t, IconGlyphMetric> phosphorGlyphs;
+        std::vector<Rml::byte> rgbaPremul; // 1024x512x4 premultiplied white+alpha
         Rml::CallbackTextureSource texSource;
     };
 
     stbtt_fontinfo fontInfo{};
     bool fontReady{false};
     std::vector<std::uint8_t> customFontData;
+
+    stbtt_fontinfo phosphorInfo{};
+    bool phosphorReady{false};
+    std::vector<std::uint8_t> phosphorFontData;
+
     std::unordered_map<int, std::unique_ptr<BakedSizeFace>> sizedFaces;
 
     StbTrueTypeFontEngine() {
         initFromEmbeddedRoboto();
+        initPhosphorIconFont();
     }
 
     void initFromEmbeddedRoboto() {
         const int offset = stbtt_GetFontOffsetForIndex(g_RobotoRegular, 0);
         fontReady = (stbtt_InitFont(&fontInfo, g_RobotoRegular, offset) != 0);
+    }
+
+    void initPhosphorIconFont() {
+        const char* kCandidates[] = {
+            "assets/fonts/Phosphor.ttf",
+            "../assets/fonts/Phosphor.ttf",
+            "/home/user/SakuraEngine/assets/fonts/Phosphor.ttf",
+        };
+        for (const char* path : kCandidates) {
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (!in) continue;
+            const auto sz = static_cast<std::size_t>(in.tellg());
+            in.seekg(0, std::ios::beg);
+            phosphorFontData.resize(sz);
+            if (in.read(reinterpret_cast<char*>(phosphorFontData.data()), static_cast<std::streamsize>(sz))) {
+                phosphorReady = (stbtt_InitFont(&phosphorInfo, phosphorFontData.data(), 0) != 0);
+                if (phosphorReady) break;
+            }
+        }
     }
 
     bool LoadFontFace(const Rml::String& file_name, int /*face_index*/, bool /*fallback_face*/, Rml::Style::FontWeight /*weight*/) override {
@@ -146,8 +191,44 @@ public:
 
         std::vector<unsigned char> alphaBitmap(static_cast<std::size_t>(BakedSizeFace::kAtlasW * BakedSizeFace::kAtlasH), 0u);
         stbtt_BakeFontBitmap(fontBytes, 0, static_cast<float>(clampedPx),
-                             alphaBitmap.data(), BakedSizeFace::kAtlasW, BakedSizeFace::kAtlasH,
+                             alphaBitmap.data(), BakedSizeFace::kAtlasW, BakedSizeFace::kAsciiH,
                              BakedSizeFace::kFirstChar, BakedSizeFace::kCharCount, face->cdata);
+
+        // Bake Phosphor vector icons into bottom 1024x256 (16x4 grid of 64x64 cells)
+        if (phosphorReady) {
+            const float iconScale = stbtt_ScaleForPixelHeight(&phosphorInfo, static_cast<float>(clampedPx) * 1.08f);
+            for (int idx = 0; idx < kPhosphorCount && idx < 64; ++idx) {
+                const std::uint32_t cp = kPhosphorIcons[idx];
+                const int glyphIdx = stbtt_FindGlyphIndex(&phosphorInfo, static_cast<int>(cp));
+                if (glyphIdx == 0) continue;
+
+                const int cellX = (idx % 16) * 64 + 4;
+                const int cellY = BakedSizeFace::kAsciiH + (idx / 16) * 64 + 4;
+                int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
+                stbtt_GetGlyphBitmapBox(&phosphorInfo, glyphIdx, iconScale, iconScale, &ix0, &iy0, &ix1, &iy1);
+                const int gw = std::clamp(ix1 - ix0, 0, 56);
+                const int gh = std::clamp(iy1 - iy0, 0, 56);
+                if (gw > 0 && gh > 0) {
+                    unsigned char* dst = alphaBitmap.data() + cellY * BakedSizeFace::kAtlasW + cellX;
+                    stbtt_MakeGlyphBitmap(&phosphorInfo, dst, gw, gh, BakedSizeFace::kAtlasW, iconScale, iconScale, glyphIdx);
+
+                    int advW = 0, lsb = 0;
+                    stbtt_GetGlyphHMetrics(&phosphorInfo, glyphIdx, &advW, &lsb);
+                    IconGlyphMetric gm{};
+                    gm.valid = true;
+                    gm.w = static_cast<float>(gw);
+                    gm.h = static_cast<float>(gh);
+                    gm.xoff = static_cast<float>(ix0);
+                    gm.yoff = static_cast<float>(iy0) + static_cast<float>(clampedPx) * 0.10f;
+                    gm.xadvance = std::max(gm.w + 2.0f, static_cast<float>(advW) * iconScale);
+                    gm.u0 = static_cast<float>(cellX) / static_cast<float>(BakedSizeFace::kAtlasW);
+                    gm.v0 = static_cast<float>(cellY) / static_cast<float>(BakedSizeFace::kAtlasH);
+                    gm.u1 = static_cast<float>(cellX + gw) / static_cast<float>(BakedSizeFace::kAtlasW);
+                    gm.v1 = static_cast<float>(cellY + gh) / static_cast<float>(BakedSizeFace::kAtlasH);
+                    face->phosphorGlyphs[cp] = gm;
+                }
+            }
+        }
 
         face->rgbaPremul.resize(alphaBitmap.size() * 4u);
         for (std::size_t i = 0u; i < alphaBitmap.size(); ++i) {
@@ -197,6 +278,11 @@ public:
         const char* end = string.end();
         while (p < end) {
             std::uint32_t cp = decodeUtf8Next(p, end);
+            const auto iconIt = f->phosphorGlyphs.find(cp);
+            if (iconIt != f->phosphorGlyphs.end() && iconIt->second.valid) {
+                x += iconIt->second.xadvance + shaping.letter_spacing;
+                continue;
+            }
             if (cp < 32u || cp >= 128u) cp = '?';
             stbtt_aligned_quad q{};
             stbtt_GetBakedQuad(f->cdata, BakedSizeFace::kAtlasW, BakedSizeFace::kAtlasH,
@@ -223,11 +309,25 @@ public:
 
         while (p < end) {
             std::uint32_t cp = decodeUtf8Next(p, end);
-            if (cp < 32u || cp >= 128u) cp = '?';
             stbtt_aligned_quad q{};
-            stbtt_GetBakedQuad(f->cdata, BakedSizeFace::kAtlasW, BakedSizeFace::kAtlasH,
-                               static_cast<int>(cp) - BakedSizeFace::kFirstChar, &x, &y, &q, 1);
-            x += shaping.letter_spacing;
+            const auto iconIt = f->phosphorGlyphs.find(cp);
+            if (iconIt != f->phosphorGlyphs.end() && iconIt->second.valid) {
+                const IconGlyphMetric& gm = iconIt->second;
+                q.x0 = std::floor(x + gm.xoff + 0.5f);
+                q.y0 = std::floor(y + gm.yoff + 0.5f);
+                q.x1 = q.x0 + gm.w;
+                q.y1 = q.y0 + gm.h;
+                q.s0 = gm.u0;
+                q.t0 = gm.v0;
+                q.s1 = gm.u1;
+                q.t1 = gm.v1;
+                x += gm.xadvance + shaping.letter_spacing;
+            } else {
+                if (cp < 32u || cp >= 128u) cp = '?';
+                stbtt_GetBakedQuad(f->cdata, BakedSizeFace::kAtlasW, BakedSizeFace::kAtlasH,
+                                   static_cast<int>(cp) - BakedSizeFace::kFirstChar, &x, &y, &q, 1);
+                x += shaping.letter_spacing;
+            }
 
             const int baseV = static_cast<int>(tm.mesh.vertices.size());
             tm.mesh.vertices.push_back({{q.x0, q.y0}, colour, {q.s0, q.t0}});
@@ -666,6 +766,41 @@ void RmlUiSystem::renderOverlayOnto(renderer::ImageRGBA8& targetImage) {
 
 RmlUiRenderStats RmlUiSystem::stats() const noexcept {
     return impl_->lastStats;
+}
+
+bool RmlUiSystem::ensureGlobalRuntimeInitialized(double elapsedSeconds) {
+    auto& rt = GlobalRmlRuntime::instance();
+    rt.ensureInitialized();
+    rt.sysInterface.elapsed = elapsedSeconds;
+    return rt.initialized;
+}
+
+std::uint32_t RmlUiSystem::nextContextId() noexcept {
+    return GlobalRmlRuntime::instance().contextCounter++;
+}
+
+void RmlUiSystem::renderExternalContextOnto(void* rmlContextPtr, renderer::ImageRGBA8& targetImage,
+                                            RmlUiRenderStats& outStats) {
+    auto* ctx = static_cast<Rml::Context*>(rmlContextPtr);
+    if (ctx == nullptr) return;
+    if (static_cast<int>(targetImage.width) != ctx->GetDimensions().x ||
+        static_cast<int>(targetImage.height) != ctx->GetDimensions().y) {
+        ctx->SetDimensions(Rml::Vector2i(static_cast<int>(targetImage.width), static_cast<int>(targetImage.height)));
+        ctx->Update();
+    }
+
+    auto& rt = GlobalRmlRuntime::instance();
+    rt.renderInterface.activeTarget = &targetImage;
+    rt.renderInterface.frameDrawCalls = 0u;
+    rt.renderInterface.frameTriangles = 0u;
+
+    ctx->Render();
+
+    rt.renderInterface.activeTarget = nullptr;
+    outStats.drawCalls = rt.renderInterface.frameDrawCalls;
+    outStats.trianglesSubmitted = rt.renderInterface.frameTriangles;
+    outStats.fontGlyphAtlases = static_cast<std::uint32_t>(rt.fontEngine.sizedFaces.size());
+    outStats.documentLoaded = (ctx->GetNumDocuments() > 0);
 }
 
 } // namespace sakura

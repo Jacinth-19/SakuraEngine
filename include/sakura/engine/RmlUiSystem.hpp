@@ -57,6 +57,13 @@ public:
 
     RmlUiRenderStats stats() const noexcept;
 
+    // Shared runtime hooks used by RmlGameUiSuite so multiple Rml::Context instances share
+    // the singleton SystemInterface, Phosphor-enabled FontEngine, and premultiplied RenderInterface
+    static bool ensureGlobalRuntimeInitialized(double elapsedSeconds = 0.0);
+    static std::uint32_t nextContextId() noexcept;
+    static void renderExternalContextOnto(void* rmlContextPtr, renderer::ImageRGBA8& targetImage,
+                                          RmlUiRenderStats& outStats);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

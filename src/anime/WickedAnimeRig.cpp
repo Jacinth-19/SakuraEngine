@@ -529,12 +529,12 @@ void WickedAnimeRig::applyConfig(const WickedEditorConfig& newConfig) {
 
 void WickedAnimeRig::stepSimulation(float dtSeconds, float elapsedSeconds, Vec3 cameraPosition) {
     constexpr float pi = std::numbers::pi_v<float>;
-    const float idleYaw = std::sin(elapsedSeconds * 0.55f) * 0.08f;
+    const float idleYaw = rootYawRadians + std::sin(elapsedSeconds * 0.55f) * 0.08f;
     // Rotate VRM 0.0 character by 180 degrees around Y so she faces +Z toward the camera!
     const float vrmFacingOffset = (vrmCharacter && vrmCharacter->facesNegativeZInRest) ? pi : 0.0f;
     const Quat facingQuat = quatFromAxisAngle({0.0f, 1.0f, 0.0f}, idleYaw);
     const Quat vrmRootRot = quatFromAxisAngle({0.0f, 1.0f, 0.0f}, vrmFacingOffset + idleYaw);
-    lastRootMatrix = quatToMat4(vrmRootRot);
+    lastRootMatrix = translation(rootWorldPosition) * quatToMat4(vrmRootRot);
 
     expressions.update(dtSeconds);
     humanoid.updateLookAt(headWorldPosition, facingQuat, dtSeconds);
@@ -589,9 +589,9 @@ void WickedAnimeRig::stepSimulation(float dtSeconds, float elapsedSeconds, Vec3 
             const float sweep = u * (swordSlashActionMode ? 2.55f : 1.95f);
             const float radius = 0.68f + 0.16f * std::sin(u * 3.14159f);
             const Vec3 arcPt{
-                lerp(bladeTipW.x, std::cos(elapsedSeconds * 1.4f - sweep) * radius, u * 0.85f),
-                lerp(bladeTipW.y, 1.12f + std::sin(sweep * 1.1f) * 0.34f, u * 0.85f),
-                lerp(bladeTipW.z, std::sin(elapsedSeconds * 1.4f - sweep) * radius * 0.65f + 0.22f, u * 0.85f)};
+                lerp(bladeTipW.x, rootWorldPosition.x + std::cos(elapsedSeconds * 1.4f - sweep) * radius, u * 0.85f),
+                lerp(bladeTipW.y, rootWorldPosition.y + 1.12f + std::sin(sweep * 1.1f) * 0.34f, u * 0.85f),
+                lerp(bladeTipW.z, rootWorldPosition.z + std::sin(elapsedSeconds * 1.4f - sweep) * radius * 0.65f + 0.22f, u * 0.85f)};
             const Vec4 ptCol = mix(Vec4{1.0f, 0.92f, 0.68f, 0.92f}, Vec4{1.0f, 0.42f, 0.80f, 0.82f}, u);
             bladeTrail.addPoint(arcPt, 0.11f * (1.0f - u * 0.55f), ptCol);
         }
@@ -618,6 +618,7 @@ std::vector<ComputedDrawCall> WickedAnimeRig::buildDrawCalls(float /*elapsedSeco
     // 2. Hand-held Spirit Katana + Shrine Torii Stage Props
     for (std::size_t i = 0; i < scene.instances.size(); ++i) {
         const DrawInstance& inst = scene.instances[i];
+        if (!renderEnvironment && !inst.followsCharacter) continue;
         ComputedDrawCall call{};
         call.meshIndex = inst.mesh;
         call.materialIndex = inst.material;

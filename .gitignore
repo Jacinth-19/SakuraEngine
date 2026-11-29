@@ -18,6 +18,8 @@ Makefile
 *.exe
 
 # IDE / platform noise
+.venv/
+__pycache__/
 .vscode/
 .idea/
 .DS_Store

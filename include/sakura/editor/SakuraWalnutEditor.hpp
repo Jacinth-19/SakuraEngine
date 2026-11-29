@@ -9,18 +9,23 @@
 #include "Walnut/Image.h"
 #include "Walnut/Layer.h"
 
+#include "sakura/anime/AnimeDeepPipeline.hpp"
 #include "sakura/anime/WickedAnimeRig.hpp"
+#include "sakura/editor/PhosphorIcons.hpp"
 #include "sakura/editor/ViewportGizmoUndo.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AssetPackaging.hpp"
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
+#include "sakura/engine/DialogueSystem.hpp"
 #include "sakura/engine/ECSAnimation.hpp"
 #include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
 #include "sakura/engine/NavMeshAI.hpp"
 #include "sakura/engine/Networking.hpp"
+#include "sakura/engine/ProfilerYaml.hpp"
+#include "sakura/engine/RmlGameUiSuite.hpp"
 #include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/VFXSystem.hpp"
@@ -28,11 +33,14 @@
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
+struct ImNodesContext;
+
 namespace sakura::editor {
 
 enum class EditorWorkspaceLayout : std::uint32_t {
-    MainSceneStudio = 0,       // Hierarchy + 3D Viewport + Inspector + Asset Browser + Console/Lua REPL
-    ShaderGraphAndSequencer = 1 // Visual ShaderGraph + GLSL + Animation/LipSync Sequencer + Packager/Net
+    MainSceneStudio = 0,        // Hierarchy + 3D Viewport + Inspector + Asset Browser + Console/Lua REPL
+    ShaderGraphAndSequencer = 1,// ImNodes ShaderGraph + Tracy Profiler + YAML Timeline + 3D Preview
+    DialogueAndUiSuite = 2      // ImNodes Branching Dialogue Graph + Live RmlUi 6.2 VN/Menu Suite + Lua Inspector
 };
 
 class SakuraEditorLayer : public Walnut::Layer {
@@ -59,6 +67,12 @@ public:
     MultiplayerSession& network() noexcept { return network_; }
     JoltPhysicsWorld& physics() noexcept { return joltPhysics_; }
     RmlUiSystem& rmlHud() noexcept { return rmlHud_; }
+    RmlGameUiSuite& rmlSuite() noexcept { return rmlSuite_; }
+    DialogueGraphSystem& dialogueGraph() noexcept { return dialogueGraph_; }
+    anime::VrmPartyDirector& partyDirector() noexcept { return partyDirector_; }
+    anime::ArcSysTimelineClip& arcSysTimeline() noexcept { return arcSysTimeline_; }
+    void setEnableThreeHeroineParty(bool enabled) { enableThreeHeroineParty_ = enabled; }
+    void setUseRmlGameSuiteOverlay(bool enabled) { useRmlGameSuiteOverlay_ = enabled; }
     SceneBVH& sceneBvh() noexcept { return sceneBvh_; }
     NavMesh& navMesh() noexcept { return navMesh_; }
     TerrainWorld& terrain() noexcept { return terrainWorld_; }
@@ -78,6 +92,8 @@ private:
     void DrawAssetBrowserPanel();
     void DrawConsoleAndLuaPanel();
     void DrawShaderGraphPanel();
+    void DrawDialogueGraphPanel();
+    void DrawTracyProfilerPanel();
     void DrawTimelineAndAudioPanel();
     void DrawProjectAndNetworkPanel();
 
@@ -149,7 +165,20 @@ private:
 
     std::vector<ShaderGraph> shaderGraphs_;
     std::size_t activeGraphIdx_ = 0u;
+    std::size_t positionedShaderGraphIdx_ = 999u;
     std::string cachedGlslSource_;
+
+    // v0.6.0 ImNodes Contexts, Branching Dialogue Graph, RmlUi 6.2 Suite, 3-Party VRM & YAML ArcSys Timeline
+    ImNodesContext* shaderImNodesCtx_ = nullptr;
+    ImNodesContext* dialogueImNodesCtx_ = nullptr;
+    bool dialoguePositionsInitialized_ = false;
+    DialogueGraphSystem dialogueGraph_;
+    RmlGameUiSuite rmlSuite_;
+    bool useRmlGameSuiteOverlay_ = false;
+    anime::VrmPartyDirector partyDirector_;
+    bool enableThreeHeroineParty_ = false;
+    anime::ArcSysTimelineClip arcSysTimeline_;
+    bool driveArcSysTimeline_ = false;
 
     ProjectSettings projectSettings_;
     PackageBuilder packager_;

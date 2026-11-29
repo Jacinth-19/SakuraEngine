@@ -7,10 +7,127 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "imnodes.h"
 
 namespace sakura::editor {
 
 namespace {
+
+void applySakuraImNodesTheme(ImNodesStyle& st) noexcept {
+    ImNodes::StyleColorsDark(&st);
+    st.GridSpacing = 26.0f;
+    st.NodeCornerRounding = 8.5f;
+    st.NodePadding = ImVec2(12.0f, 8.0f);
+    st.NodeBorderThickness = 1.6f;
+    st.LinkThickness = 3.2f;
+    st.LinkLineSegmentsPerLength = 0.16f;
+    st.LinkHoverDistance = 10.0f;
+    st.PinCircleRadius = 5.2f;
+    st.PinQuadSideLength = 8.5f;
+    st.PinTriangleSideLength = 10.0f;
+    st.PinLineThickness = 1.8f;
+    st.PinHoverRadius = 10.0f;
+    st.PinOffset = 0.0f;
+    st.MiniMapPadding = ImVec2(8.0f, 8.0f);
+    st.MiniMapOffset = ImVec2(6.0f, 6.0f);
+
+    st.Colors[ImNodesCol_NodeBackground]         = IM_COL32(23, 21, 38, 244);
+    st.Colors[ImNodesCol_NodeBackgroundHovered]  = IM_COL32(31, 28, 52, 248);
+    st.Colors[ImNodesCol_NodeBackgroundSelected] = IM_COL32(38, 33, 64, 252);
+    st.Colors[ImNodesCol_NodeOutline]            = IM_COL32(118, 102, 178, 195);
+    st.Colors[ImNodesCol_TitleBar]               = IM_COL32(72, 42, 118, 255);
+    st.Colors[ImNodesCol_TitleBarHovered]        = IM_COL32(96, 56, 152, 255);
+    st.Colors[ImNodesCol_TitleBarSelected]       = IM_COL32(198, 58, 118, 255);
+    st.Colors[ImNodesCol_Link]                   = IM_COL32(246, 108, 172, 235);
+    st.Colors[ImNodesCol_LinkHovered]            = IM_COL32(255, 176, 214, 255);
+    st.Colors[ImNodesCol_LinkSelected]           = IM_COL32(255, 218, 118, 255);
+    st.Colors[ImNodesCol_Pin]                    = IM_COL32(102, 232, 248, 255);
+    st.Colors[ImNodesCol_PinHovered]             = IM_COL32(255, 236, 148, 255);
+    st.Colors[ImNodesCol_BoxSelector]            = IM_COL32(244, 102, 168, 52);
+    st.Colors[ImNodesCol_BoxSelectorOutline]     = IM_COL32(244, 102, 168, 210);
+    st.Colors[ImNodesCol_GridBackground]         = IM_COL32(13, 12, 22, 255);
+    st.Colors[ImNodesCol_GridLine]               = IM_COL32(38, 35, 62, 145);
+    st.Colors[ImNodesCol_GridLinePrimary]        = IM_COL32(76, 64, 122, 185);
+    st.Colors[ImNodesCol_MiniMapBackground]      = IM_COL32(16, 14, 28, 215);
+    st.Colors[ImNodesCol_MiniMapOutline]         = IM_COL32(132, 112, 196, 180);
+    st.Colors[ImNodesCol_MiniMapNodeBackground]  = IM_COL32(228, 92, 154, 210);
+    st.Colors[ImNodesCol_MiniMapLink]            = IM_COL32(118, 228, 250, 200);
+}
+
+void shaderNodeHeaderTheme(ShaderNodeType t, ImU32& hdr, ImU32& hdrHov, const char*& icon) noexcept {
+    switch (t) {
+    case ShaderNodeType::UV:
+    case ShaderNodeType::NormalVector:
+    case ShaderNodeType::ViewDirection:
+    case ShaderNodeType::LightDirection:
+    case ShaderNodeType::Time:
+        hdr    = IM_COL32(24, 96, 148, 255);
+        hdrHov = IM_COL32(34, 124, 188, 255);
+        icon   = ICON_PH_COMPASS " ";
+        return;
+    case ShaderNodeType::FloatConst:
+    case ShaderNodeType::ColorConst:
+    case ShaderNodeType::VoronoiNoise:
+        hdr    = IM_COL32(94, 48, 156, 255);
+        hdrHov = IM_COL32(120, 64, 192, 255);
+        icon   = ICON_PH_SPARKLE " ";
+        return;
+    case ShaderNodeType::ToonRampStep:
+    case ShaderNodeType::WickedCartoonSSS:
+    case ShaderNodeType::KajiyaHairSpecular:
+    case ShaderNodeType::FresnelRim:
+        hdr    = IM_COL32(178, 38, 98, 255);
+        hdrHov = IM_COL32(214, 52, 122, 255);
+        icon   = ICON_PH_SUN " ";
+        return;
+    case ShaderNodeType::AnimeToonMaster:
+    case ShaderNodeType::PBRMaster:
+        hdr    = IM_COL32(168, 108, 22, 255);
+        hdrHov = IM_COL32(204, 138, 34, 255);
+        icon   = ICON_PH_STAR_FOUR " ";
+        return;
+    default:
+        hdr    = IM_COL32(26, 114, 96, 255);
+        hdrHov = IM_COL32(36, 146, 124, 255);
+        icon   = ICON_PH_FLOW_ARROW " ";
+        return;
+    }
+}
+
+void dialogueNodeHeaderTheme(DialogueNodeType t, ImU32& hdr, ImU32& hdrHov, const char*& icon) noexcept {
+    switch (t) {
+    case DialogueNodeType::Start:
+        hdr    = IM_COL32(26, 128, 92, 255);
+        hdrHov = IM_COL32(36, 162, 118, 255);
+        icon   = ICON_PH_PLAY " ";
+        return;
+    case DialogueNodeType::Speech:
+        hdr    = IM_COL32(174, 42, 102, 255);
+        hdrHov = IM_COL32(208, 56, 126, 255);
+        icon   = ICON_PH_CHAT_CIRCLE_DOTS " ";
+        return;
+    case DialogueNodeType::Choice:
+        hdr    = IM_COL32(176, 112, 22, 255);
+        hdrHov = IM_COL32(212, 138, 32, 255);
+        icon   = ICON_PH_GIT_BRANCH " ";
+        return;
+    case DialogueNodeType::Condition:
+        hdr    = IM_COL32(28, 104, 162, 255);
+        hdrHov = IM_COL32(38, 132, 198, 255);
+        icon   = ICON_PH_QUESTION " ";
+        return;
+    case DialogueNodeType::Action:
+        hdr    = IM_COL32(102, 48, 168, 255);
+        hdrHov = IM_COL32(128, 64, 204, 255);
+        icon   = ICON_PH_FILE_CODE " ";
+        return;
+    default:
+        hdr    = IM_COL32(132, 34, 58, 255);
+        hdrHov = IM_COL32(168, 46, 76, 255);
+        icon   = ICON_PH_POWER " ";
+        return;
+    }
+}
 
 ImU32 pinTypeColor(ShaderPinType t) noexcept {
     switch (t) {
@@ -182,11 +299,38 @@ void SakuraEditorLayer::OnAttach() {
     }
     virtualTextures_.updateStreaming(16u, jobSystem_);
 
-    // 5. Initialize ShaderGraph Presets + Compile GLSL 450
+    // 5. Initialize ShaderGraph Presets + ImNodes Contexts + YAML Assets
     shaderGraphs_.push_back(ShaderGraph::makeAnimeSkinSdfPreset());
     shaderGraphs_.push_back(ShaderGraph::makeCelestialHairAngelRingPreset());
     shaderGraphs_.push_back(ShaderGraph::makeSpiritBladeAuraPreset());
     cachedGlslSource_ = shaderGraphs_[0].compileToGLSL();
+    YamlAssetSerializer::saveShaderGraphFile("assets/shaders/celestial_hair.sgraph.yaml", shaderGraphs_[1]);
+
+    shaderImNodesCtx_ = ImNodes::CreateContext();
+    ImNodes::SetCurrentContext(shaderImNodesCtx_);
+    applySakuraImNodesTheme(ImNodes::GetStyle());
+
+    dialogueImNodesCtx_ = ImNodes::CreateContext();
+    ImNodes::SetCurrentContext(dialogueImNodesCtx_);
+    applySakuraImNodesTheme(ImNodes::GetStyle());
+
+    dialogueGraph_ = DialogueGraphSystem::createShrineChroniclesPreset();
+    dialogueGraph_.saveToFile("assets/dialogue/shrine_chronicles.yaml");
+
+    arcSysTimeline_ = anime::ArcSysTimelineClip::createCrimsonFinisherPreset();
+    arcSysTimeline_.saveToFile("assets/timelines/arcsys_crimson_finisher.yaml");
+
+    // Bake real 3D-mesh-topology 2D EDT SDF Face Map onto Victoria Rubin
+    if (rig_.vrmCharacter != nullptr && rig_.vrmCharacter->loaded) {
+        anime::TopologySdfBakeStats bakeStats{};
+        rig_.vrmCharacter->sdfFaceMap = anime::TopologyFaceSdfBaker::bakeFromVrmTopology(
+            *rig_.vrmCharacter, 256u, 32u, &bakeStats);
+        lua_.backlog().post(BackLogLevel::Info,
+            "Baked 256x256 2D EDT SDF Face Map from " + std::to_string(bakeStats.faceTrianglesRasterized) +
+            " VRM FaceSkin triangles across " + std::to_string(bakeStats.angleSlices) + " light angles.", 0.0f);
+    }
+
+    rmlSuite_.initialize(static_cast<int>(viewportSettings_.width), static_cast<int>(viewportSettings_.height));
 
     // 6. Initialize Real UDP Localhost Multiplayer Replication Session
     if (network_.startLocalHostAndClient(0u)) {
@@ -194,15 +338,32 @@ void SakuraEditorLayer::OnAttach() {
             "Bound non-blocking UDP server & client on 127.0.0.1:" + std::to_string(network_.telemetry().port), 0.0f);
     }
 
-    // 7. Wire Lua 5.4 Scripting Engine & Execute Startup Coroutine Script
+    // 7. Wire Lua 5.4 Scripting Engine (including Two-Way RmlUi 6.2 & Dialogue Graph Bindings!)
     LuaEngineBindings lb{};
     lb.ecs = &ecs_;
     lb.animeRig = &rig_;
     lb.audio = &audio_;
     lb.weather = &weather_;
     lb.emitters = &emitters_;
+    lb.rmlSuite = &rmlSuite_;
+    lb.dialogue = &dialogueGraph_;
     lb.onNetworkSend = [this](const std::string& msg) { network_.sendRpcEvent(msg); };
     lua_.setBindings(lb);
+    rmlSuite_.attachSystems(&lua_, &dialogueGraph_, &rig_);
+
+    if (layoutMode_ == EditorWorkspaceLayout::DialogueAndUiSuite) {
+        useRmlGameSuiteOverlay_ = true;
+        enableThreeHeroineParty_ = true;
+        partyDirector_.initializeThreeHeroineParty(rig_);
+        // Jump right to Choice node so branching VN choices + ImNodes active node glow are live immediately!
+        for (const auto& dn : dialogueGraph_.nodes()) {
+            if (dn.type == DialogueNodeType::Choice) {
+                dialogueGraph_.jumpToNode(dn.id, &lua_);
+                break;
+            }
+        }
+        rmlSuite_.setScreen(GameUiScreen::DialogueVN);
+    }
 
     ScriptComponent startupScript;
     startupScript.name = "ShrineDirector.lua";
@@ -241,6 +402,14 @@ void SakuraEditorLayer::OnAttach() {
 }
 
 void SakuraEditorLayer::OnDetach() {
+    if (shaderImNodesCtx_ != nullptr) {
+        ImNodes::DestroyContext(shaderImNodesCtx_);
+        shaderImNodesCtx_ = nullptr;
+    }
+    if (dialogueImNodesCtx_ != nullptr) {
+        ImNodes::DestroyContext(dialogueImNodesCtx_);
+        dialogueImNodesCtx_ = nullptr;
+    }
     audio_.stopHardwareDevice();
     network_.stop();
 }
@@ -248,6 +417,10 @@ void SakuraEditorLayer::OnDetach() {
 void SakuraEditorLayer::SetWorkspaceLayout(EditorWorkspaceLayout layout) {
     layoutMode_ = layout;
     dockInitialized_ = false;
+    if (layout == EditorWorkspaceLayout::DialogueAndUiSuite) {
+        useRmlGameSuiteOverlay_ = true;
+        rmlSuite_.setScreen(GameUiScreen::DialogueVN);
+    }
 }
 
 bool SakuraEditorLayer::BuildStandalonePackage(const std::string& outputPakPath) {
@@ -358,8 +531,20 @@ void SakuraEditorLayer::RefreshViewportRender() {
     viewportSettings_.ddgiVolume = enableDDGIBounce_ ? &ddgiVolume_ : nullptr;
     viewportSettings_.outVrsTelemetry = &latestVrsStats_;
     viewportSettings_.navPathDebug = showNavPathOverlay_ ? &activeNavPath_ : nullptr;
+    if (enableThreeHeroineParty_) {
+        if (!partyDirector_.isInitialized()) {
+            partyDirector_.initializeThreeHeroineParty(rig_);
+        }
+        viewportSettings_.companionPartyRigs = &partyDirector_.companionRigPointers();
+    } else {
+        viewportSettings_.companionPartyRigs = nullptr;
+    }
 
-    renderer::ImageRGBA8 frame = swRenderer_.renderFrame(rig_, viewportSettings_);
+    renderer::ImageRGBA8 frame;
+    {
+        SAKURA_PROFILE_SCOPE("Vulkan1.3/Tile Raster + DDGI + CSM", 0xF25C93u);
+        frame = swRenderer_.renderFrame(rig_, viewportSettings_);
+    }
 
     // Draw interactive 3D Transform Gizmo on selected entity!
     if (const auto* selTr = ecs_.transforms.get(selectedEntity_)) {
@@ -367,9 +552,15 @@ void SakuraEditorLayer::RefreshViewportRender() {
         viewportGizmo_.drawOntoImage(frame, projMat * viewMat, selTr->translationLocal);
     }
 
-    // Composite live RmlUi 6.2 HTML/CSS Anime Action HUD!
+    // Composite live RmlUi 6.2 HTML/CSS Overlay (Legacy Action HUD or 8-Screen Game UI Suite)!
     if (showRmlHudOverlay_) {
-        rmlHud_.renderOverlayOnto(frame);
+        SAKURA_PROFILE_SCOPE("RmlUi 6.2 HTML/CSS Compositor", 0x4ECDC4u);
+        if (useRmlGameSuiteOverlay_) {
+            rmlSuite_.tickAndSync(0.0f, simTime_);
+            rmlSuite_.renderOnto(frame);
+        } else {
+            rmlHud_.renderOverlayOnto(frame);
+        }
     }
 
     viewportImage_->Resize(frame.width, frame.height);
@@ -384,53 +575,76 @@ void SakuraEditorLayer::RefreshViewportRender() {
     viewportSettings_.ddgiVolume = nullptr;
     viewportSettings_.outVrsTelemetry = nullptr;
     viewportSettings_.navPathDebug = nullptr;
+    viewportSettings_.companionPartyRigs = nullptr;
 }
 
 void SakuraEditorLayer::OnUpdate(float ts) {
+    SAKURA_PROFILE_FRAME_BEGIN();
     ++frameCounter_;
     if (!isPlaying_) {
+        SAKURA_PROFILE_FRAME_END();
         return;
     }
 
     simTime_ += ts;
 
-    // 1. Step ECS Animation Channels + Trigger Callbacks
-    AnimationEventCallbacks cb{};
-    cb.onExpressionTrack = [this](anime::ExpressionPreset p, float w) {
-        rig_.expressions.setPresetWeight(p, w);
-    };
-    cb.onEmitterBurst = [this](Entity, int count) {
-        if (emitters_.size() > 1u) emitters_[1].burst(count, emitters_[1].emitterPosition);
-    };
-    cb.onSoundPlay = [this](Entity, float) {
-        audio_.play(slashSfxInstId_);
-    };
-    ecs_.runAnimationUpdateSystem(ts, cb);
-    ecs_.updateHierarchy();
+    {
+        SAKURA_PROFILE_SCOPE("ECS & Lua 5.4 Coroutines", 0x9B5DE5u);
+        AnimationEventCallbacks cb{};
+        cb.onExpressionTrack = [this](anime::ExpressionPreset p, float w) {
+            rig_.expressions.setPresetWeight(p, w);
+        };
+        cb.onEmitterBurst = [this](Entity, int count) {
+            if (emitters_.size() > 1u) emitters_[1].burst(count, emitters_[1].emitterPosition);
+        };
+        cb.onSoundPlay = [this](Entity, float) {
+            audio_.play(slashSfxInstId_);
+        };
+        ecs_.runAnimationUpdateSystem(ts, cb);
+        ecs_.updateHierarchy();
 
-    // 2. Step Lua 5.4 Coroutines (waitSeconds / wakeUpWaitingThreads)
-    lua_.update(ts);
+        lua_.update(ts);
+    }
 
     // 3. Step 3D Audio Mixer + Real-Time Formant Lip-Sync -> ExpressionComponent
-    SoundInstance3D s3d{};
-    s3d.listenerPos = viewportSettings_.camera.position;
-    s3d.emitterPos = rig_.headWorldPosition;
-    audio_.update3D(voiceInstId_, s3d);
-    audio_.mixFrame(ts, &rig_.expressions);
+    {
+        SAKURA_PROFILE_SCOPE("Miniaudio Spatial + Formant LipSync", 0x00BBF9u);
+        SoundInstance3D s3d{};
+        s3d.listenerPos = viewportSettings_.camera.position;
+        s3d.emitterPos = rig_.headWorldPosition;
+        audio_.update3D(voiceInstId_, s3d);
+        audio_.mixFrame(ts, &rig_.expressions);
+    }
 
-    // 4. Step Jolt Physics v5, AnimStateMachine, NavMesh AI Crowd & Wicked Anime Rig!
-    joltPhysics_.stepCharacterController({0.0f, 0.0f, 0.0f}, false, ts);
-    joltPhysics_.stepSimulation(ts, 1);
+    // 4. Step Jolt Physics v5 + SpringBone Collider Coupling + VRM Party Skinning!
+    {
+        SAKURA_PROFILE_SCOPE("Jolt v5 + SpringBone Coupling", 0x00F5D4u);
+        joltPhysics_.stepCharacterController({0.0f, 0.0f, 0.0f}, false, ts);
+        joltPhysics_.stepSimulation(ts, 1);
 
-    AnimParameters ap{};
-    ap.moveSpeed = 0.0f;
-    ap.onGround = joltPhysics_.characterState().onGround;
-    animFsm_.update(ts, ap);
-    aiCrowd_.updateAgents(ts, navMesh_, {0.0f, 0.0f, 0.0f});
+        AnimParameters ap{};
+        ap.moveSpeed = 0.0f;
+        ap.onGround = joltPhysics_.characterState().onGround;
+        animFsm_.update(ts, ap);
+        aiCrowd_.updateAgents(ts, navMesh_, {0.0f, 0.0f, 0.0f});
+    }
 
-    rig_.stepSimulation(ts, simTime_, viewportSettings_.camera.position);
+    {
+        SAKURA_PROFILE_SCOPE("VRM Skinning + 2D Topology SDF", 0xFEE440u);
+        if (driveArcSysTimeline_) {
+            arcSysTimeline_.applyToRig(rig_, simTime_);
+        }
+        if (enableThreeHeroineParty_) {
+            partyDirector_.stepParty(rig_, &joltPhysics_, ts, simTime_, viewportSettings_.camera.position);
+        } else {
+            if (rig_.vrmCharacter != nullptr) {
+                anime::JoltSpringBoneBridge::syncCollidersToVrm(joltPhysics_, *rig_.vrmCharacter, rig_.rootWorldPosition);
+            }
+            rig_.stepSimulation(ts, simTime_, viewportSettings_.camera.position);
+        }
+    }
 
-    // Step GGPO Rollback Fighter Simulation + RmlUi Reactive DataModel!
+    // Step GGPO Rollback Fighter Simulation + RmlUi Reactive DataModels!
     PlayerInputCommand localCmd{};
     localCmd.inputTick = frameCounter_;
     localCmd.moveX = std::sin(simTime_ * 1.5f) * 0.2f;
@@ -443,6 +657,7 @@ void SakuraEditorLayer::OnUpdate(float ts) {
                            " bodies) + NavMesh (" + std::to_string(navMesh_.polygonCount()) + " tris)";
     hud.netRollbackStatus = "GGPO Rollback + miniaudio [" + audio_.hardwareBackendName() + "]";
     rmlHud_.updateDataModel(hud, simTime_);
+    rmlSuite_.tickAndSync(ts, simTime_);
 
     // 5. Step VFX Emitters & Shrine Blossom HairParticles
     for (auto& em : emitters_) {
@@ -471,21 +686,26 @@ void SakuraEditorLayer::OnUpdate(float ts) {
         RefreshShaderPreview();
         RefreshViewportRender();
     }
+    SAKURA_PROFILE_FRAME_END();
 }
 
 void SakuraEditorLayer::RenderMainMenuBar() {
-    if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("Save Project (.sakuproj)", "Ctrl+S")) {}
-        if (ImGui::MenuItem("Build Standalone .sakupak Archive", "Ctrl+B")) {
+    if (ImGui::BeginMenu(ICON_PH_FOLDER " File")) {
+        if (ImGui::MenuItem(ICON_PH_FLOPPY_DISK " Save YAML Assets & Project", "Ctrl+S")) {
+            dialogueGraph_.saveToFile("assets/dialogue/shrine_chronicles.yaml");
+            rmlSuite_.saveDatabaseYaml("assets/config/game_ui_suite.yaml");
+            YamlAssetSerializer::saveShaderGraphFile("assets/shaders/celestial_hair.sgraph.yaml", shaderGraphs_[activeGraphIdx_]);
+        }
+        if (ImGui::MenuItem(ICON_PH_PACKAGE " Build Standalone .sakupak Archive", "Ctrl+B")) {
             BuildStandalonePackage("build/packages/SakuraShrineChronicles.sakupak");
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Exit", "Alt+F4")) {
+        if (ImGui::MenuItem(ICON_PH_POWER " Exit", "Alt+F4")) {
             Walnut::Application::Get().Close();
         }
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Edit")) {
+    if (ImGui::BeginMenu(ICON_PH_SLIDERS_HORIZONTAL " Edit")) {
         if (ImGui::MenuItem("Undo", "Ctrl+Z", false, undoHistory_.canUndo())) {
             undoHistory_.undo();
         }
@@ -494,39 +714,44 @@ void SakuraEditorLayer::RenderMainMenuBar() {
         }
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Workspace")) {
-        if (ImGui::MenuItem("Main Scene & Anime Studio", "F5", layoutMode_ == EditorWorkspaceLayout::MainSceneStudio)) {
+    if (ImGui::BeginMenu(ICON_PH_CUBE " Workspace")) {
+        if (ImGui::MenuItem(ICON_PH_CUBE " Main Scene & Anime Studio", "F5", layoutMode_ == EditorWorkspaceLayout::MainSceneStudio)) {
             SetWorkspaceLayout(EditorWorkspaceLayout::MainSceneStudio);
         }
-        if (ImGui::MenuItem("ShaderGraph, Timeline & Packager", "F6", layoutMode_ == EditorWorkspaceLayout::ShaderGraphAndSequencer)) {
+        if (ImGui::MenuItem(ICON_PH_SHARE_NETWORK " ImNodes ShaderGraph & Tracy Profiler", "F6", layoutMode_ == EditorWorkspaceLayout::ShaderGraphAndSequencer)) {
             SetWorkspaceLayout(EditorWorkspaceLayout::ShaderGraphAndSequencer);
+        }
+        if (ImGui::MenuItem(ICON_PH_GIT_BRANCH " ImNodes Dialogue Graph & RmlUi Suite", "F7", layoutMode_ == EditorWorkspaceLayout::DialogueAndUiSuite)) {
+            SetWorkspaceLayout(EditorWorkspaceLayout::DialogueAndUiSuite);
         }
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Anime")) {
-        ImGui::MenuItem("2D SDF Face Shadow", nullptr, &viewportSettings_.advancedAnime.sdfFaceShadowEnabled);
+    if (ImGui::BeginMenu(ICON_PH_SPARKLE " Anime & Party")) {
+        ImGui::MenuItem("Topology-Driven 2D SDF Face Shadow", nullptr, &viewportSettings_.advancedAnime.sdfFaceShadowEnabled);
+        if (ImGui::MenuItem("3-Heroine VRM Party Instancing", nullptr, &enableThreeHeroineParty_)) {
+            RefreshViewportRender();
+        }
+        ImGui::MenuItem("YAML ArcSys Finisher Track", nullptr, &driveArcSysTimeline_);
         ImGui::MenuItem("Stencil See-Through Eyes Over Bangs", nullptr, &viewportSettings_.advancedAnime.stencilSeeThroughEyes);
         ImGui::MenuItem("Screen-Space Hair Fringe Cast Shadow", nullptr, &viewportSettings_.advancedAnime.screenSpaceHairShadow);
-        ImGui::MenuItem("Radial Manga Speed Lines", nullptr, &viewportSettings_.advancedAnime.radialSpeedLines);
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Scripting")) {
+    if (ImGui::BeginMenu(ICON_PH_FILE_CODE " Scripting & UI")) {
+        if (ImGui::MenuItem("Switch Viewport Overlay to 8-Screen RmlUi Suite", nullptr, &useRmlGameSuiteOverlay_)) {
+            RefreshViewportRender();
+        }
         if (ImGui::MenuItem("Re-run ShrineDirector.lua")) {
             lua_.runText(LuaScriptEngine::makeDefaultSakuraStartupScript(), "=ShrineDirector.lua");
         }
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Network")) {
-        ImGui::Text("UDP Host 127.0.0.1:%u (Online)", network_.telemetry().port);
-        ImGui::EndMenu();
-    }
 
     // Right-aligned Studio Status Badge in Menubar
-    const float rightOffset = ImGui::GetWindowWidth() - 515.0f;
+    const float rightOffset = ImGui::GetWindowWidth() - 610.0f;
     if (rightOffset > 380.0f) {
         ImGui::SameLine(rightOffset);
-        ImGui::TextColored(ImVec4(0.96f, 0.56f, 0.76f, 1.0f),
-                           "SakuraEngine x Walnut | Lua 5.4 | UDP :%u | VRM 1.0 + Wicked Toon",
+        ImGui::TextColored(ImVec4(0.98f, 0.60f, 0.80f, 1.0f),
+                           ICON_PH_FLOWER_LOTUS " SakuraEngine v0.6.0 | ImNodes | RmlUi 6.2 <-> Lua 5.4 | Tracy | YAML | :%u",
                            network_.telemetry().port);
     }
 }
@@ -543,38 +768,59 @@ void SakuraEditorLayer::BuildDockLayout() {
     ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockspaceId, vp->WorkSize);
 
-    ImGuiID dockMain = dockspaceId;
-    ImGuiID dockLeft = 0, dockRight = 0, dockBottom = 0;
-
-    ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left, 0.20f, &dockLeft, &dockMain);
-    ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.27f, &dockRight, &dockMain);
-    ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.31f, &dockBottom, &dockMain);
-
-    ImGuiID dockLeftBottom = 0;
-    ImGui::DockBuilderSplitNode(dockLeft, ImGuiDir_Down, 0.44f, &dockLeftBottom, &dockLeft);
-
-    ImGuiID dockBottomRight = 0;
-    ImGui::DockBuilderSplitNode(dockBottom, ImGuiDir_Right, 0.48f, &dockBottomRight, &dockBottom);
-
     if (layoutMode_ == EditorWorkspaceLayout::MainSceneStudio) {
+        ImGuiID dockMain = dockspaceId;
+        ImGuiID dockLeft = 0, dockRight = 0, dockBottom = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left, 0.19f, &dockLeft, &dockMain);
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.27f, &dockRight, &dockMain);
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.30f, &dockBottom, &dockMain);
+
+        ImGuiID dockLeftBottom = 0, dockRightBottom = 0, dockBottomRight = 0;
+        ImGui::DockBuilderSplitNode(dockLeft, ImGuiDir_Down, 0.44f, &dockLeftBottom, &dockLeft);
+        ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.42f, &dockRightBottom, &dockRight);
+        ImGui::DockBuilderSplitNode(dockBottom, ImGuiDir_Right, 0.48f, &dockBottomRight, &dockBottom);
+
         ImGui::DockBuilderDockWindow("Scene Hierarchy", dockLeft);
         ImGui::DockBuilderDockWindow("Project, Packaging & Network", dockLeftBottom);
         ImGui::DockBuilderDockWindow("3D Anime Viewport", dockMain);
         ImGui::DockBuilderDockWindow("Inspector", dockRight);
+        ImGui::DockBuilderDockWindow("Tracy Profiler & Telemetry", dockRightBottom);
         ImGui::DockBuilderDockWindow("Content & Asset Browser", dockBottom);
         ImGui::DockBuilderDockWindow("Console & Lua 5.4 REPL", dockBottomRight);
-    } else {
-        activeGraphIdx_ = 1; // Showcase CelestialHair_KajiyaAngelRing ShaderGraph in ShaderGraph workspace!
+    } else if (layoutMode_ == EditorWorkspaceLayout::ShaderGraphAndSequencer) {
+        activeGraphIdx_ = 1u; // Showcase CelestialHair_KajiyaAngelRing ShaderGraph!
         RefreshShaderPreview();
-        ImGuiID dockCenterRight = 0;
-        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.44f, &dockCenterRight, &dockMain);
-        ImGui::DockBuilderDockWindow("Scene Hierarchy", dockLeft);
-        ImGui::DockBuilderDockWindow("Content & Asset Browser", dockLeftBottom);
+
+        ImGuiID dockMain = dockspaceId;
+        ImGuiID dockBottom = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.31f, &dockBottom, &dockMain);
+
+        ImGuiID dockViewportRight = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.36f, &dockViewportRight, &dockMain);
+
+        ImGuiID dockBottomRight = 0;
+        ImGui::DockBuilderSplitNode(dockBottom, ImGuiDir_Right, 0.46f, &dockBottomRight, &dockBottom);
+
         ImGui::DockBuilderDockWindow("ShaderGraph Node Editor", dockMain);
-        ImGui::DockBuilderDockWindow("3D Anime Viewport", dockCenterRight);
-        ImGui::DockBuilderDockWindow("Inspector", dockRight);
-        ImGui::DockBuilderDockWindow("Project, Packaging & Network", dockRight);
-        ImGui::DockBuilderDockWindow("Animation & Audio Lip-Sync", dockBottom);
+        ImGui::DockBuilderDockWindow("3D Anime Viewport", dockViewportRight);
+        ImGui::DockBuilderDockWindow("Tracy Profiler & Telemetry", dockBottom);
+        ImGui::DockBuilderDockWindow("Animation & Audio Lip-Sync", dockBottomRight);
+        ImGui::DockBuilderDockWindow("Console & Lua 5.4 REPL", dockBottomRight);
+    } else {
+        // EditorWorkspaceLayout::DialogueAndUiSuite
+        ImGuiID dockMain = dockspaceId;
+        ImGuiID dockBottom = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.30f, &dockBottom, &dockMain);
+
+        ImGuiID dockViewportRight = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.41f, &dockViewportRight, &dockMain);
+
+        ImGuiID dockBottomRight = 0;
+        ImGui::DockBuilderSplitNode(dockBottom, ImGuiDir_Right, 0.50f, &dockBottomRight, &dockBottom);
+
+        ImGui::DockBuilderDockWindow("Dialogue Graph Editor", dockMain);
+        ImGui::DockBuilderDockWindow("3D Anime Viewport", dockViewportRight);
+        ImGui::DockBuilderDockWindow("Tracy Profiler & Telemetry", dockBottom);
         ImGui::DockBuilderDockWindow("Console & Lua 5.4 REPL", dockBottomRight);
     }
 
@@ -588,23 +834,32 @@ void SakuraEditorLayer::OnUIRender() {
         BuildDockLayout();
     }
 
-    DrawHierarchyPanel();
-    DrawProjectAndNetworkPanel();
     if (layoutMode_ == EditorWorkspaceLayout::MainSceneStudio) {
+        DrawHierarchyPanel();
+        DrawProjectAndNetworkPanel();
         DrawViewportPanel();
+        DrawInspectorPanel();
+        DrawTracyProfilerPanel();
+        DrawAssetBrowserPanel();
         DrawConsoleAndLuaPanel();
-    } else {
-        DrawViewportPanel();
+    } else if (layoutMode_ == EditorWorkspaceLayout::ShaderGraphAndSequencer) {
         DrawShaderGraphPanel();
-        DrawConsoleAndLuaPanel();
+        DrawViewportPanel();
+        DrawTracyProfilerPanel();
         DrawTimelineAndAudioPanel();
         if (justBuiltDock) {
-            ImGui::SetWindowFocus("Project, Packaging & Network");
+            ImGui::SetWindowFocus("Animation & Audio Lip-Sync");
             ImGui::SetWindowFocus("ShaderGraph Node Editor");
         }
+    } else {
+        DrawDialogueGraphPanel();
+        DrawViewportPanel();
+        DrawTracyProfilerPanel();
+        DrawConsoleAndLuaPanel();
+        if (justBuiltDock) {
+            ImGui::SetWindowFocus("Dialogue Graph Editor");
+        }
     }
-    DrawInspectorPanel();
-    DrawAssetBrowserPanel();
 }
 
 void SakuraEditorLayer::DrawHierarchyPanel() {
@@ -659,30 +914,23 @@ void SakuraEditorLayer::DrawViewportPanel() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
     ImGui::Begin("3D Anime Viewport");
 
-    // Viewport Studio Toolbar
-    if (ImGui::Button(isPlaying_ ? "|| Pause" : "> Play", ImVec2(72.0f, 0.0f))) {
+    // Viewport Studio Toolbar with Phosphor Icons
+    if (ImGui::Button(isPlaying_ ? (ICON_PH_PAUSE " Pause") : (ICON_PH_PLAY " Play"), ImVec2(76.0f, 0.0f))) {
         isPlaying_ = !isPlaying_;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Step", ImVec2(48.0f, 0.0f))) {
-        const bool was = isPlaying_;
-        isPlaying_ = true;
-        OnUpdate(1.0f / 60.0f);
-        RefreshViewportRender();
-        isPlaying_ = was;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Katana Shockwave!", ImVec2(126.0f, 0.0f))) {
+    if (ImGui::Button(ICON_PH_SWORD " Shockwave", ImVec2(104.0f, 0.0f))) {
         joltPhysics_.applyKatanaShockwaveImpulse({0.0f, 0.4f, 0.2f}, 3.5f, 42.0f);
         joltPhysics_.stepSimulation(1.0f / 30.0f, 2);
         emitters_[1].burst(48, emitters_[1].emitterPosition);
         RefreshViewportRender();
     }
     ImGui::SameLine();
-    ImGui::RadioButton("Move", &gizmoMode_, 0); ImGui::SameLine();
-    ImGui::RadioButton("Rotate", &gizmoMode_, 1); ImGui::SameLine();
-    ImGui::RadioButton("Scale", &gizmoMode_, 2); ImGui::SameLine();
-    if (ImGui::Checkbox("BVH RT", &viewportSettings_.enableHybridRayTracing)) {
+    if (ImGui::Checkbox(ICON_PH_USERS_THREE " 3-Party", &enableThreeHeroineParty_)) {
+        RefreshViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("BVH", &viewportSettings_.enableHybridRayTracing)) {
         RefreshViewportRender();
     }
     ImGui::SameLine();
@@ -698,7 +946,7 @@ void SakuraEditorLayer::DrawViewportPanel() {
         RefreshViewportRender();
     }
     ImGui::SameLine();
-    if (ImGui::Checkbox("Gizmos", &rig_.config.drawDebugGizmos)) {
+    if (ImGui::Checkbox("Suite", &useRmlGameSuiteOverlay_)) {
         RefreshViewportRender();
     }
 
@@ -717,7 +965,7 @@ void SakuraEditorLayer::DrawViewportPanel() {
         const ImVec2 imgPos = ImGui::GetCursorScreenPos();
         ImGui::Image(viewportImage_->GetTextureID(), avail);
 
-        // Interactive 3D Viewport Mouse Ray-Picking & 3D Axis Handle Dragging + UndoHistory!
+        // Interactive 3D Viewport Mouse Ray-Picking, RmlUi 6.2 Click Forwarding & 3D Gizmo Dragging!
         if (ImGui::IsItemHovered() || viewportGizmo_.isDragging()) {
             const ImVec2 mp = ImGui::GetMousePos();
             const Vec2 localMouse{
@@ -728,18 +976,28 @@ void SakuraEditorLayer::DrawViewportPanel() {
             const Mat4 vpMat = perspective(radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 80.0f) *
                                lookAt(viewportSettings_.camera.position, viewportSettings_.camera.target, {0.0f, 1.0f, 0.0f});
 
-            rmlHud_.processMouseMove(static_cast<int>(localMouse.x), static_cast<int>(localMouse.y));
+            const int mx = static_cast<int>(localMouse.x);
+            const int my = static_cast<int>(localMouse.y);
+            if (useRmlGameSuiteOverlay_) {
+                rmlSuite_.processMouseMove(mx, my);
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    rmlSuite_.processMouseButtonDown(0);
+                    rmlSuite_.processMouseButtonUp(0);
+                    RefreshViewportRender();
+                }
+            } else {
+                rmlHud_.processMouseMove(mx, my);
+            }
             viewportGizmo_.operation = static_cast<GizmoOperation>(std::clamp(gizmoMode_, 0, 2));
 
             if (auto* selTr = ecs_.transforms.get(selectedEntity_)) {
                 viewportGizmo_.hoveredAxis = viewportGizmo_.hitTestHandles(localMouse, vpPx, vpMat, selTr->translationLocal);
 
-                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                if (!useRmlGameSuiteOverlay_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                     if (viewportGizmo_.hoveredAxis != GizmoAxis::None) {
                         TransformSnapshot initSnap{selTr->translationLocal, {0.0f, 0.0f, 0.0f}, selTr->scaleLocal};
                         viewportGizmo_.beginDrag(viewportGizmo_.hoveredAxis, localMouse, initSnap);
                     } else {
-                        // Unproject 3D picking ray against SAH SceneBVH!
                         const Ray pickRay = SceneBVH::unprojectScreenRay(localMouse.x, localMouse.y, vpPx.x, vpPx.y, inverse(vpMat));
                         const RayHit hit = sceneBvh_.raycastClosest(pickRay);
                         if (hit.hit) {
@@ -839,109 +1097,410 @@ void SakuraEditorLayer::DrawInspectorPanel() {
 void SakuraEditorLayer::DrawShaderGraphPanel() {
     ImGui::Begin("ShaderGraph Node Editor");
 
-    // Graph selector + live preview orb
-    ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), "Active Graph:");
+    // Top Material Graph Ribbon with Phosphor Icons + YAML Persistence
+    ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), ICON_PH_SHARE_NETWORK " ImNodes Graph:");
     ImGui::SameLine();
     for (std::size_t i = 0; i < shaderGraphs_.size(); ++i) {
         if (i > 0) ImGui::SameLine();
         const bool sel = (activeGraphIdx_ == i);
-        if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.82f, 0.30f, 0.52f, 1.0f));
+        if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.84f, 0.28f, 0.54f, 1.0f));
         if (ImGui::SmallButton(shaderGraphs_[i].name.c_str())) {
             activeGraphIdx_ = i;
+            positionedShaderGraphIdx_ = 999u;
             RefreshShaderPreview();
         }
         if (sel) ImGui::PopStyleColor();
     }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_PH_FLOPPY_DISK " Save YAML")) {
+        const std::string p = "assets/shaders/" + shaderGraphs_[activeGraphIdx_].name + ".sgraph.yaml";
+        YamlAssetSerializer::saveShaderGraphFile(p, shaderGraphs_[activeGraphIdx_]);
+        lua_.backlog().post(BackLogLevel::Info, "Saved ShaderGraph YAML: " + p, simTime_);
+    }
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float rightPaneW = 210.0f;
-    const ImVec2 canvasSize(std::max(180.0f, avail.x - rightPaneW - 8.0f), std::max(160.0f, avail.y));
+    const float rightPaneW = 228.0f;
+    const ImVec2 canvasSize(std::max(220.0f, avail.x - rightPaneW - 8.0f), std::max(180.0f, avail.y));
 
-    ImGui::BeginChild("NodeCanvas", canvasSize, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 cMax(origin.x + canvasSize.x, origin.y + canvasSize.y);
+    ShaderGraph& graph = shaderGraphs_[activeGraphIdx_];
+    ImNodes::SetCurrentContext(shaderImNodesCtx_);
 
-    // Subtle dark blueprint grid
-    dl->AddRectFilled(origin, cMax, IM_COL32(17, 19, 27, 255));
-    for (float gx = 0.0f; gx < canvasSize.x; gx += 28.0f) {
-        dl->AddLine(ImVec2(origin.x + gx, origin.y), ImVec2(origin.x + gx, cMax.y), IM_COL32(36, 40, 56, 160));
-    }
-    for (float gy = 0.0f; gy < canvasSize.y; gy += 28.0f) {
-        dl->AddLine(ImVec2(origin.x, origin.y + gy), ImVec2(cMax.x, origin.y + gy), IM_COL32(36, 40, 56, 160));
-    }
+    ImGui::BeginChild("ImNodesShaderCanvas", canvasSize, ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+    ImNodes::BeginNodeEditor();
 
-    const ShaderGraph& graph = shaderGraphs_[activeGraphIdx_];
-    constexpr float kNodeW = 168.0f;
-    constexpr float kHeaderH = 22.0f;
-    constexpr float kPinRowH = 18.0f;
+    const bool needInitialPos = (positionedShaderGraphIdx_ != activeGraphIdx_);
+    for (ShaderNode& n : graph.nodesMut()) {
+        if (needInitialPos) {
+            ImNodes::SetNodeGridSpacePos(static_cast<int>(n.id), ImVec2(n.posX, n.posY));
+        }
 
-    auto pinScreenPos = [&](const ShaderNode& n, std::uint32_t pinId, bool isOut) -> ImVec2 {
-        const auto& vec = isOut ? n.outputs : n.inputs;
-        for (std::size_t k = 0; k < vec.size(); ++k) {
-            if (vec[k].id == pinId) {
-                return ImVec2(origin.x + n.posX + (isOut ? kNodeW : 0.0f),
-                              origin.y + n.posY + kHeaderH + 10.0f + static_cast<float>(k) * kPinRowH);
+        ImU32 hdrCol = 0, hdrHov = 0;
+        const char* hdrIcon = "";
+        shaderNodeHeaderTheme(n.type, hdrCol, hdrHov, hdrIcon);
+        ImNodes::PushColorStyle(ImNodesCol_TitleBar, hdrCol);
+        ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, hdrHov);
+        ImNodes::PushColorStyle(ImNodesCol_TitleBarSelected, hdrHov);
+
+        ImNodes::BeginNode(static_cast<int>(n.id));
+
+        ImNodes::BeginNodeTitleBar();
+        ImGui::Text("%s%s", hdrIcon, n.title.c_str());
+        ImNodes::EndNodeTitleBar();
+
+        // Minimum crisp card width so input labels and output labels never collide!
+        ImGui::Dummy(ImVec2(178.0f, 1.0f));
+
+        if (n.type == ShaderNodeType::ColorConst) {
+            ImGui::SetNextItemWidth(148.0f);
+            float col3[3] = {n.param0.x, n.param0.y, n.param0.z};
+            if (ImGui::ColorEdit3("##Col", col3, ImGuiColorEditFlags_NoInputs)) {
+                n.param0.x = col3[0]; n.param0.y = col3[1]; n.param0.z = col3[2];
+                RefreshShaderPreview();
+            }
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.85f, 0.82f, 0.96f, 1.0f), "sRGB Tint");
+        } else if (n.type == ShaderNodeType::FloatConst || n.type == ShaderNodeType::VoronoiNoise) {
+            ImGui::SetNextItemWidth(145.0f);
+            if (ImGui::SliderFloat("##Val", &n.param0.x, 0.0f, 12.0f, "%.2f")) {
+                RefreshShaderPreview();
             }
         }
-        return ImVec2(origin.x + n.posX, origin.y + n.posY);
-    };
 
-    // Draw Cubic Bezier Links
+        for (const auto& inp : n.inputs) {
+            const ImU32 pCol = pinTypeColor(inp.type);
+            ImNodes::PushColorStyle(ImNodesCol_Pin, pCol);
+            ImNodes::BeginInputAttribute(static_cast<int>(inp.id), ImNodesPinShape_CircleFilled);
+            ImGui::TextColored(ImVec4(0.88f, 0.90f, 0.98f, 1.0f), "%s", inp.name.c_str());
+            ImNodes::EndInputAttribute();
+            ImNodes::PopColorStyle();
+        }
+
+        for (const auto& outp : n.outputs) {
+            const ImU32 pCol = pinTypeColor(outp.type);
+            ImNodes::PushColorStyle(ImNodesCol_Pin, pCol);
+            ImNodes::BeginOutputAttribute(static_cast<int>(outp.id), ImNodesPinShape_QuadFilled);
+            const float textW = ImGui::CalcTextSize(outp.name.c_str()).x;
+            const float indent = std::max(4.0f, 168.0f - textW);
+            ImGui::Indent(indent);
+            ImGui::TextColored(ImVec4(0.98f, 0.88f, 0.96f, 1.0f), "%s", outp.name.c_str());
+            ImGui::Unindent(indent);
+            ImNodes::EndOutputAttribute();
+            ImNodes::PopColorStyle();
+        }
+
+        ImNodes::EndNode();
+        ImNodes::PopColorStyle();
+        ImNodes::PopColorStyle();
+        ImNodes::PopColorStyle();
+
+        // Persist user-dragged position back into ShaderNode
+        const ImVec2 curGridPos = ImNodes::GetNodeGridSpacePos(static_cast<int>(n.id));
+        n.posX = curGridPos.x;
+        n.posY = curGridPos.y;
+    }
+    positionedShaderGraphIdx_ = activeGraphIdx_;
+
+    // Draw typed glowing Bezier links
     for (const ShaderLink& l : graph.links()) {
-        const ShaderNode* src = nullptr;
-        const ShaderNode* dst = nullptr;
+        ImU32 linkCol = IM_COL32(246, 112, 178, 240);
         for (const auto& n : graph.nodes()) {
-            if (n.id == l.fromNode) src = &n;
-            if (n.id == l.toNode) dst = &n;
+            if (n.id == l.fromNode) {
+                for (const auto& op : n.outputs) {
+                    if (op.id == l.fromPin) linkCol = pinTypeColor(op.type);
+                }
+            }
         }
-        if (src != nullptr && dst != nullptr) {
-            const ImVec2 p1 = pinScreenPos(*src, l.fromPin, true);
-            const ImVec2 p2 = pinScreenPos(*dst, l.toPin, false);
-            dl->AddBezierCubic(p1, ImVec2(p1.x + 54.0f, p1.y), ImVec2(p2.x - 54.0f, p2.y), p2,
-                               IM_COL32(244, 114, 174, 235), 2.4f);
+        ImNodes::PushColorStyle(ImNodesCol_Link, linkCol);
+        ImNodes::Link(static_cast<int>(l.id), static_cast<int>(l.fromPin), static_cast<int>(l.toPin));
+        ImNodes::PopColorStyle();
+    }
+
+    ImNodes::MiniMap(0.18f, ImNodesMiniMapLocation_BottomRight);
+    ImNodes::EndNodeEditor();
+
+    // Interactive wire connection & disconnection
+    int startAttr = 0, endAttr = 0;
+    if (ImNodes::IsLinkCreated(&startAttr, &endAttr)) {
+        std::uint32_t fn = 0u, fp = 0u, tn = 0u, tp = 0u;
+        for (const auto& n : graph.nodes()) {
+            for (std::size_t k = 0; k < n.outputs.size(); ++k) {
+                if (static_cast<int>(n.outputs[k].id) == startAttr) { fn = n.id; fp = static_cast<std::uint32_t>(k); }
+            }
+            for (std::size_t k = 0; k < n.inputs.size(); ++k) {
+                if (static_cast<int>(n.inputs[k].id) == endAttr) { tn = n.id; tp = static_cast<std::uint32_t>(k); }
+            }
+        }
+        if (fn != 0u && tn != 0u && graph.connect(fn, fp, tn, tp)) {
+            RefreshShaderPreview();
+        }
+    }
+    int destroyedLink = 0;
+    if (ImNodes::IsLinkDestroyed(&destroyedLink)) {
+        if (graph.removeLinkById(static_cast<std::uint32_t>(destroyedLink))) {
+            RefreshShaderPreview();
         }
     }
 
-    // Draw Nodes
-    for (const ShaderNode& n : graph.nodes()) {
-        const std::size_t rows = std::max<std::size_t>(std::max(n.inputs.size(), n.outputs.size()), 1u);
-        const float nodeH = kHeaderH + 10.0f + static_cast<float>(rows) * kPinRowH;
-        const ImVec2 nMin(origin.x + n.posX, origin.y + n.posY);
-        const ImVec2 nMax(nMin.x + kNodeW, nMin.y + nodeH);
-
-        dl->AddRectFilled(nMin, nMax, IM_COL32(31, 34, 48, 242), 5.0f);
-        const bool isMaster = (n.type == ShaderNodeType::AnimeToonMaster || n.type == ShaderNodeType::PBRMaster);
-        const ImU32 hdrCol = isMaster ? IM_COL32(198, 62, 118, 255) : IM_COL32(58, 72, 128, 255);
-        dl->AddRectFilled(nMin, ImVec2(nMax.x, nMin.y + kHeaderH), hdrCol, 5.0f, ImDrawFlags_RoundCornersTop);
-        dl->AddRect(nMin, nMax, IM_COL32(110, 122, 168, 200), 5.0f);
-        dl->AddText(ImVec2(nMin.x + 7.0f, nMin.y + 3.0f), IM_COL32(255, 255, 255, 255), n.title.c_str());
-
-        for (std::size_t k = 0; k < n.inputs.size(); ++k) {
-            const ImVec2 p(nMin.x, nMin.y + kHeaderH + 10.0f + static_cast<float>(k) * kPinRowH);
-            dl->AddCircleFilled(p, 4.5f, pinTypeColor(n.inputs[k].type));
-            dl->AddText(ImVec2(p.x + 8.0f, p.y - 7.0f), IM_COL32(215, 222, 240, 255), n.inputs[k].name.c_str());
-        }
-        for (std::size_t k = 0; k < n.outputs.size(); ++k) {
-            const ImVec2 p(nMax.x, nMin.y + kHeaderH + 10.0f + static_cast<float>(k) * kPinRowH);
-            dl->AddCircleFilled(p, 4.5f, pinTypeColor(n.outputs[k].type));
-            const ImVec2 tsz = ImGui::CalcTextSize(n.outputs[k].name.c_str());
-            dl->AddText(ImVec2(p.x - tsz.x - 8.0f, p.y - 7.0f), IM_COL32(245, 225, 240, 255), n.outputs[k].name.c_str());
-        }
-    }
     ImGui::EndChild();
 
     ImGui::SameLine();
     ImGui::BeginChild("ShaderPreviewPane", ImVec2(rightPaneW, canvasSize.y), ImGuiChildFlags_Borders);
-    ImGui::TextColored(ImVec4(0.96f, 0.58f, 0.78f, 1.0f), "Live Toon Sphere");
+    ImGui::TextColored(ImVec4(0.98f, 0.60f, 0.80f, 1.0f), ICON_PH_SPARKLE " Live MToon 1.0 Orb");
     if (shaderPreviewImage_ != nullptr) {
-        ImGui::Image(shaderPreviewImage_->GetTextureID(), ImVec2(128.0f, 128.0f));
+        const float padX = std::max(0.0f, (ImGui::GetContentRegionAvail().x - 144.0f) * 0.5f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + padX);
+        ImGui::Image(shaderPreviewImage_->GetTextureID(), ImVec2(144.0f, 144.0f));
     }
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), "Compiled GLSL 450:");
+    ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), ICON_PH_FILE_CODE " Compiled GLSL 450:");
     ImGui::BeginChild("GlslCodeScroll", ImVec2(0.0f, 0.0f));
     ImGui::TextUnformatted(cachedGlslSource_.c_str());
     ImGui::EndChild();
+    ImGui::EndChild();
+
+    ImGui::End();
+}
+
+void SakuraEditorLayer::DrawDialogueGraphPanel() {
+    ImGui::Begin("Dialogue Graph Editor");
+
+    const ActiveDialogueView view = dialogueGraph_.currentView();
+    ImGui::TextColored(ImVec4(0.98f, 0.68f, 0.84f, 1.0f),
+                       ICON_PH_GIT_BRANCH " %s.yaml", dialogueGraph_.graphTitle.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_PH_PLAY " Restart")) {
+        dialogueGraph_.startFromBeginning(&lua_);
+        rmlSuite_.setScreen(GameUiScreen::DialogueVN);
+        RefreshViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_PH_ARROW_RIGHT " Advance")) {
+        dialogueGraph_.advance(&lua_);
+        RefreshViewportRender();
+    }
+    if (view.waitingForChoice) {
+        for (std::size_t c = 0u; c < view.availableChoices.size(); ++c) {
+            ImGui::SameLine();
+            const std::string btnLbl = "Branch #" + std::to_string(c + 1u);
+            if (ImGui::SmallButton(btnLbl.c_str())) {
+                dialogueGraph_.selectChoice(c, &lua_);
+                RefreshViewportRender();
+            }
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_PH_FLOPPY_DISK " Save YAML")) {
+        dialogueGraph_.saveToFile("assets/dialogue/shrine_chronicles.yaml");
+        lua_.backlog().post(BackLogLevel::Info, "Saved Dialogue Graph YAML -> assets/dialogue/shrine_chronicles.yaml", simTime_);
+    }
+
+    ImNodes::SetCurrentContext(dialogueImNodesCtx_);
+    ImNodes::BeginNodeEditor();
+
+    for (DialogueNode& n : dialogueGraph_.nodesMut()) {
+        if (!dialoguePositionsInitialized_) {
+            ImNodes::SetNodeGridSpacePos(static_cast<int>(n.id), ImVec2(n.posX, n.posY));
+        }
+
+        const bool isActive = view.active && (view.currentNodeId == n.id);
+        ImU32 hdrCol = 0, hdrHov = 0;
+        const char* hdrIcon = "";
+        dialogueNodeHeaderTheme(n.type, hdrCol, hdrHov, hdrIcon);
+
+        ImNodes::PushColorStyle(ImNodesCol_TitleBar, hdrCol);
+        ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, hdrHov);
+        ImNodes::PushColorStyle(ImNodesCol_TitleBarSelected, hdrHov);
+        if (isActive) {
+            ImNodes::PushColorStyle(ImNodesCol_NodeOutline, IM_COL32(255, 220, 92, 255));
+        }
+
+        ImNodes::BeginNode(static_cast<int>(n.id));
+
+        ImNodes::BeginNodeTitleBar();
+        if (isActive) {
+            ImGui::Text("%s%s  [ACTIVE]", hdrIcon, n.title.c_str());
+        } else {
+            ImGui::Text("%s%s", hdrIcon, n.title.c_str());
+        }
+        ImNodes::EndNodeTitleBar();
+
+        ImGui::Dummy(ImVec2(204.0f, 1.0f));
+
+        if (n.inPinId != 0u) {
+            ImNodes::PushColorStyle(ImNodesCol_Pin, IM_COL32(130, 232, 252, 255));
+            ImNodes::BeginInputAttribute(static_cast<int>(n.inPinId), ImNodesPinShape_CircleFilled);
+            ImGui::TextDisabled("In");
+            ImNodes::EndInputAttribute();
+            ImNodes::PopColorStyle();
+        }
+
+        if (n.type == DialogueNodeType::Speech || n.type == DialogueNodeType::Choice) {
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.86f, 1.0f), ICON_PH_USER_CIRCLE " %s", n.speaker.c_str());
+            ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 200.0f);
+            ImGui::TextColored(ImVec4(0.90f, 0.88f, 0.96f, 1.0f), "%s", n.text.c_str());
+            ImGui::PopTextWrapPos();
+        } else if (n.type == DialogueNodeType::Condition) {
+            ImGui::TextColored(ImVec4(0.55f, 0.92f, 1.0f, 1.0f),
+                               "if %s >= %d", n.conditionKey.c_str(), n.conditionMinValue);
+        } else if (n.type == DialogueNodeType::Action) {
+            ImGui::TextColored(ImVec4(0.75f, 0.98f, 0.82f, 1.0f), "flag[%s] = %d",
+                               n.setFlagKey.c_str(), n.setFlagValue);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 200.0f);
+            ImGui::TextColored(ImVec4(0.84f, 0.76f, 1.0f, 1.0f), "%s", n.luaScript.c_str());
+            ImGui::PopTextWrapPos();
+        }
+
+        // Output pins
+        if (n.type == DialogueNodeType::Choice) {
+            for (std::size_t c = 0u; c < n.choices.size(); ++c) {
+                const auto& ch = n.choices[c];
+                ImNodes::PushColorStyle(ImNodesCol_Pin, IM_COL32(255, 214, 102, 255));
+                ImNodes::BeginOutputAttribute(static_cast<int>(ch.outPinId), ImNodesPinShape_TriangleFilled);
+                ImGui::TextColored(ImVec4(1.0f, 0.90f, 0.62f, 1.0f),
+                                   ICON_PH_CARET_RIGHT " %s (+%d)", ch.choiceText.c_str(), ch.affectionDelta);
+                ImNodes::EndOutputAttribute();
+                ImNodes::PopColorStyle();
+            }
+        } else if (n.type == DialogueNodeType::Condition && n.outPinIds.size() >= 2u) {
+            ImNodes::PushColorStyle(ImNodesCol_Pin, IM_COL32(98, 242, 178, 255));
+            ImNodes::BeginOutputAttribute(static_cast<int>(n.outPinIds[0]), ImNodesPinShape_TriangleFilled);
+            ImGui::Indent(120.0f);
+            ImGui::TextColored(ImVec4(0.45f, 0.98f, 0.72f, 1.0f), ICON_PH_CHECK_CIRCLE " True");
+            ImGui::Unindent(120.0f);
+            ImNodes::EndOutputAttribute();
+            ImNodes::PopColorStyle();
+
+            ImNodes::PushColorStyle(ImNodesCol_Pin, IM_COL32(255, 108, 132, 255));
+            ImNodes::BeginOutputAttribute(static_cast<int>(n.outPinIds[1]), ImNodesPinShape_TriangleFilled);
+            ImGui::Indent(116.0f);
+            ImGui::TextColored(ImVec4(1.0f, 0.52f, 0.62f, 1.0f), ICON_PH_X_CIRCLE " False");
+            ImGui::Unindent(116.0f);
+            ImNodes::EndOutputAttribute();
+            ImNodes::PopColorStyle();
+        } else {
+            for (std::uint32_t op : n.outPinIds) {
+                ImNodes::PushColorStyle(ImNodesCol_Pin, IM_COL32(248, 142, 198, 255));
+                ImNodes::BeginOutputAttribute(static_cast<int>(op), ImNodesPinShape_TriangleFilled);
+                ImGui::Indent(142.0f);
+                ImGui::TextColored(ImVec4(0.96f, 0.82f, 0.94f, 1.0f), "Next");
+                ImGui::Unindent(142.0f);
+                ImNodes::EndOutputAttribute();
+                ImNodes::PopColorStyle();
+            }
+        }
+
+        ImNodes::EndNode();
+        if (isActive) ImNodes::PopColorStyle();
+        ImNodes::PopColorStyle();
+        ImNodes::PopColorStyle();
+        ImNodes::PopColorStyle();
+
+        const ImVec2 gp = ImNodes::GetNodeGridSpacePos(static_cast<int>(n.id));
+        n.posX = gp.x;
+        n.posY = gp.y;
+    }
+    dialoguePositionsInitialized_ = true;
+
+    for (const DialogueLink& l : dialogueGraph_.links()) {
+        const DialogueNode* src = dialogueGraph_.findNode(l.fromNodeId);
+        ImU32 wireCol = IM_COL32(246, 124, 184, 235);
+        if (src != nullptr && src->type == DialogueNodeType::Choice) {
+            wireCol = IM_COL32(255, 206, 96, 240);
+        } else if (src != nullptr && src->type == DialogueNodeType::Condition) {
+            wireCol = (!src->outPinIds.empty() && l.fromPinId == src->outPinIds[0])
+                ? IM_COL32(96, 242, 178, 240)
+                : IM_COL32(255, 112, 138, 240);
+        }
+        ImNodes::PushColorStyle(ImNodesCol_Link, wireCol);
+        ImNodes::Link(static_cast<int>(l.id), static_cast<int>(l.fromPinId), static_cast<int>(l.toPinId));
+        ImNodes::PopColorStyle();
+    }
+
+    ImNodes::MiniMap(0.18f, ImNodesMiniMapLocation_BottomRight);
+    ImNodes::EndNodeEditor();
+
+    int sPin = 0, ePin = 0;
+    if (ImNodes::IsLinkCreated(&sPin, &ePin)) {
+        dialogueGraph_.connectPins(static_cast<std::uint32_t>(sPin), static_cast<std::uint32_t>(ePin));
+    }
+    int deadLink = 0;
+    if (ImNodes::IsLinkDestroyed(&deadLink)) {
+        dialogueGraph_.removeLinkById(static_cast<std::uint32_t>(deadLink));
+    }
+
+    ImGui::End();
+}
+
+void SakuraEditorLayer::DrawTracyProfilerPanel() {
+    ImGui::Begin("Tracy Profiler & Telemetry");
+
+    auto& prof = SakuraFrameProfiler::instance();
+    const ProfileFrameSnapshot snap = prof.latestCompletedFrame();
+    std::size_t cursor = 0u;
+    const auto hist = prof.frameTimeHistoryMs(cursor);
+
+    ImGui::TextColored(ImVec4(0.45f, 0.96f, 0.82f, 1.0f),
+                       ICON_PH_GAUGE " Tracy v0.11.1 [%s]  |  %.1f FPS (%.2f ms)",
+                       prof.tracySocketCompiled() ? "TRACY_ON_DEMAND READY" : "CPU ZONES",
+                       prof.smoothedFps(), snap.totalFrameMs);
+    ImGui::SameLine();
+    ImGui::TextColored(ImVec4(0.96f, 0.72f, 0.90f, 1.0f),
+                       " |  YAML: 4 Configs Synced  |  RmlUi->Lua Events: %u",
+                       rmlSuite_.luaDispatchedEventsCount());
+
+    // 120-Frame Timing Sparkline
+    float ordered[SakuraFrameProfiler::kHistoryFrames]{};
+    for (std::size_t i = 0u; i < SakuraFrameProfiler::kHistoryFrames; ++i) {
+        ordered[i] = hist[(cursor + i) % SakuraFrameProfiler::kHistoryFrames];
+    }
+    ImGui::PlotHistogram("##FrameHist", ordered, static_cast<int>(SakuraFrameProfiler::kHistoryFrames),
+                         0, "Frame Time History (120 Frames)", 0.0f, 25.0f, ImVec2(-1.0f, 44.0f));
+
+    // Horizontal Multi-Zone Flamegraph
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float flameH = std::max(76.0f, avail.y - 4.0f);
+    ImGui::BeginChild("TracyFlamegraphCanvas", ImVec2(0.0f, flameH), ImGuiChildFlags_Borders);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float totalW = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+    dl->AddRectFilled(p0, ImVec2(p0.x + totalW, p0.y + flameH - 4.0f), IM_COL32(14, 13, 24, 255), 4.0f);
+
+    double sumDur = 0.0;
+    for (const auto& z : snap.zones) sumDur += std::max(0.02, z.durationMs);
+    sumDur = std::max(0.10, sumDur);
+
+    float curX = p0.x + 4.0f;
+    const float usableW = totalW - 8.0f;
+    for (std::size_t i = 0u; i < snap.zones.size(); ++i) {
+        const auto& z = snap.zones[i];
+        const float frac = static_cast<float>(std::max(0.02, z.durationMs) / sumDur);
+        const float barW = std::max(54.0f, usableW * frac - 3.0f);
+        const float clampedEnd = std::min(p0.x + totalW - 4.0f, curX + barW);
+        if (clampedEnd <= curX + 8.0f) break;
+
+        const std::uint8_t r = static_cast<std::uint8_t>((z.colorRGB >> 16u) & 0xFFu);
+        const std::uint8_t g = static_cast<std::uint8_t>((z.colorRGB >> 8u) & 0xFFu);
+        const std::uint8_t b = static_cast<std::uint8_t>(z.colorRGB & 0xFFu);
+
+        const float yTop = p0.y + 8.0f + static_cast<float>(z.depth % 2u) * 28.0f;
+        const ImVec2 bMin(curX, yTop);
+        const ImVec2 bMax(clampedEnd, yTop + 24.0f);
+        dl->AddRectFilled(bMin, bMax, IM_COL32(r, g, b, 215), 4.0f);
+        dl->AddRect(bMin, bMax, IM_COL32(255, 255, 255, 110), 4.0f);
+
+        char labelBuf[128]{};
+        std::snprintf(labelBuf, sizeof(labelBuf), "%s (%.2fms)", z.name.c_str(), z.durationMs);
+        dl->PushClipRect(bMin, bMax, true);
+        dl->AddText(ImVec2(bMin.x + 6.0f, bMin.y + 4.0f), IM_COL32(18, 14, 26, 255), labelBuf);
+        dl->AddText(ImVec2(bMin.x + 5.0f, bMin.y + 3.0f), IM_COL32(255, 255, 255, 255), labelBuf);
+        dl->PopClipRect();
+
+        curX = clampedEnd + 4.0f;
+    }
+
+    // Bottom legend row inside flamegraph box
+    dl->AddText(ImVec2(p0.x + 8.0f, p0.y + flameH - 22.0f), IM_COL32(196, 188, 224, 240),
+                "Zones: [ECS & Lua 5.4]  [Miniaudio FFT LipSync]  [Jolt v5 + SpringBone Colliders]  [VRM Skinning + 2D EDT SDF]  [Vulkan1.3/Tile GI]");
     ImGui::EndChild();
 
     ImGui::End();

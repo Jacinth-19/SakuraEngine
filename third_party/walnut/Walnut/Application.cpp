@@ -151,6 +151,29 @@ void Application::Init() {
         static_cast<int>(sizeof(g_RobotoRegular)),
         15.5f,
         &fontConfig);
+    {
+        static const ImWchar kPhosphorRanges[] = {0xE000, 0xEEFF, 0};
+        const char* kCandidatePaths[] = {
+            "assets/fonts/Phosphor.ttf",
+            "../assets/fonts/Phosphor.ttf",
+            "/home/user/SakuraEngine/assets/fonts/Phosphor.ttf",
+        };
+        for (const char* candidate : kCandidatePaths) {
+            FILE* fp = std::fopen(candidate, "rb");
+            if (fp != nullptr) {
+                std::fclose(fp);
+                ImFontConfig iconCfg{};
+                iconCfg.MergeMode = true;
+                iconCfg.PixelSnapH = true;
+                iconCfg.OversampleH = 2;
+                iconCfg.OversampleV = 2;
+                iconCfg.GlyphMinAdvanceX = 15.5f;
+                iconCfg.GlyphOffset = ImVec2(0.0f, 2.5f);
+                io.Fonts->AddFontFromFileTTF(candidate, 15.5f, &iconCfg, kPhosphorRanges);
+                break;
+            }
+        }
+    }
     if (robotoFont != nullptr) {
         io.FontDefault = robotoFont;
     }

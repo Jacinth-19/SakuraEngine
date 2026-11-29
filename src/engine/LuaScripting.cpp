@@ -1,4 +1,6 @@
 #include "sakura/engine/LuaScripting.hpp"
+#include "sakura/engine/DialogueSystem.hpp"
+#include "sakura/engine/RmlGameUiSuite.hpp"
 
 #include <fstream>
 #include <sstream>
@@ -266,6 +268,151 @@ void LuaScriptEngine::installGlobalsAndBindings() {
         return 0;
     });
 
+    reg("SetEmotion", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const std::string name = luaL_checkstring(L, 1);
+        anime::ExpressionPreset p = anime::ExpressionPreset::Neutral;
+        if (name == "Happy") p = anime::ExpressionPreset::Happy;
+        else if (name == "Angry") p = anime::ExpressionPreset::Angry;
+        else if (name == "Sad") p = anime::ExpressionPreset::Sad;
+        else if (name == "Relaxed") p = anime::ExpressionPreset::Relaxed;
+        else if (name == "Surprised") p = anime::ExpressionPreset::Surprised;
+        if (self != nullptr) {
+            if (self->bindings_.animeRig != nullptr) {
+                self->bindings_.animeRig->expressions.clearEmotionWeights();
+                if (p != anime::ExpressionPreset::Neutral) {
+                    self->bindings_.animeRig->expressions.setWeight(p, 0.92f);
+                }
+            }
+            if (self->bindings_.rmlSuite != nullptr) {
+                self->bindings_.rmlSuite->selectExpressionPreset(p);
+            }
+        }
+        return 0;
+    });
+
+    reg("ui_notify", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* msg = luaL_checkstring(L, 1);
+        if (self != nullptr) {
+            self->backlog_.post(BackLogLevel::Lua, std::string("[RmlUi Toast] ") + msg, self->elapsed_);
+            if (self->bindings_.rmlSuite != nullptr) {
+                self->bindings_.rmlSuite->setToastNotification(msg);
+            }
+        }
+        return 0;
+    });
+
+    reg("RmlSetToast", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* msg = luaL_checkstring(L, 1);
+        if (self != nullptr && self->bindings_.rmlSuite != nullptr) {
+            self->bindings_.rmlSuite->setToastNotification(msg);
+        }
+        return 0;
+    });
+
+    reg("RmlSetScreen", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* name = luaL_checkstring(L, 1);
+        bool ok = false;
+        if (self != nullptr && self->bindings_.rmlSuite != nullptr) {
+            ok = self->bindings_.rmlSuite->setScreenByName(name);
+        }
+        lua_pushboolean(L, ok ? 1 : 0);
+        return 1;
+    });
+
+    reg("RmlGetScreen", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        if (self != nullptr && self->bindings_.rmlSuite != nullptr) {
+            lua_pushstring(L, RmlGameUiSuite::screenName(self->bindings_.rmlSuite->currentScreen()));
+        } else {
+            lua_pushstring(L, "None");
+        }
+        return 1;
+    });
+
+    reg("RmlDispatch", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* cmd = luaL_checkstring(L, 1);
+        bool ok = false;
+        if (self != nullptr && self->bindings_.rmlSuite != nullptr) {
+            ok = self->bindings_.rmlSuite->dispatchAction(cmd);
+        }
+        lua_pushboolean(L, ok ? 1 : 0);
+        return 1;
+    });
+
+    reg("RmlSetStat", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* key = luaL_checkstring(L, 1);
+        const int val = static_cast<int>(luaL_checkinteger(L, 2));
+        if (self != nullptr && self->bindings_.rmlSuite != nullptr) {
+            self->bindings_.rmlSuite->setStatValue(key, val);
+        }
+        return 0;
+    });
+
+    reg("RmlGetStat", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* key = luaL_checkstring(L, 1);
+        int val = 0;
+        if (self != nullptr && self->bindings_.rmlSuite != nullptr) {
+            val = self->bindings_.rmlSuite->getStatValue(key);
+        }
+        lua_pushinteger(L, val);
+        return 1;
+    });
+
+    reg("DialogueStart", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        if (self != nullptr && self->bindings_.dialogue != nullptr) {
+            self->bindings_.dialogue->startFromBeginning(self);
+        }
+        return 0;
+    });
+
+    reg("DialogueAdvance", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        if (self != nullptr && self->bindings_.dialogue != nullptr) {
+            self->bindings_.dialogue->advance(self);
+        }
+        return 0;
+    });
+
+    reg("DialogueChoose", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const int idx = static_cast<int>(luaL_checkinteger(L, 1));
+        bool ok = false;
+        if (self != nullptr && self->bindings_.dialogue != nullptr && idx >= 0) {
+            ok = self->bindings_.dialogue->selectChoice(static_cast<std::size_t>(idx), self);
+        }
+        lua_pushboolean(L, ok ? 1 : 0);
+        return 1;
+    });
+
+    reg("DialogueSetFlag", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* key = luaL_checkstring(L, 1);
+        const int val = static_cast<int>(luaL_checkinteger(L, 2));
+        if (self != nullptr && self->bindings_.dialogue != nullptr) {
+            self->bindings_.dialogue->setVariable(key, val);
+        }
+        return 0;
+    });
+
+    reg("DialogueGetFlag", [](lua_State* L) -> int {
+        LuaScriptEngine* self = getEngine(L);
+        const char* key = luaL_checkstring(L, 1);
+        int val = 0;
+        if (self != nullptr && self->bindings_.dialogue != nullptr) {
+            val = self->bindings_.dialogue->getVariable(key, 0);
+        }
+        lua_pushinteger(L, val);
+        return 1;
+    });
+
     runText(kWickedLuaCoroutinesBootstrap, "=wiLua_Globals");
 }
 
@@ -338,6 +485,24 @@ void LuaScriptEngine::signal(const std::string& signalName) {
 
 void LuaScriptEngine::killProcesses() {
     runText("killProcesses()", "=killProcesses");
+}
+
+bool LuaScriptEngine::invokeRmlEventCallback(const std::string& eventName, const std::string& payload) {
+    if (L_ == nullptr) return false;
+    lua_getglobal(L_, "OnRmlUiEvent");
+    if (!lua_isfunction(L_, -1)) {
+        lua_pop(L_, 1);
+        return false;
+    }
+    lua_pushstring(L_, eventName.c_str());
+    lua_pushstring(L_, payload.c_str());
+    if (lua_pcall(L_, 2, 0, 0) != LUA_OK) {
+        const char* err = lua_tostring(L_, -1);
+        backlog_.post(BackLogLevel::Error, std::string("[OnRmlUiEvent Error] ") + (err ? err : "unknown"), elapsed_);
+        lua_pop(L_, 1);
+        return false;
+    }
+    return true;
 }
 
 void LuaScriptEngine::updateScriptComponents(std::vector<ScriptComponent>& scripts, float /*dt*/) {

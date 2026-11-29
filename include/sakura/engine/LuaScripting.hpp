@@ -14,6 +14,9 @@ struct lua_State;
 
 namespace sakura {
 
+class RmlGameUiSuite;
+class DialogueGraphSystem;
+
 enum class BackLogLevel : std::uint32_t {
     Info = 0,
     Lua,
@@ -68,6 +71,8 @@ struct LuaEngineBindings {
     AudioEngine* audio = nullptr;
     WeatherComponent* weather = nullptr;
     std::vector<EmittedParticleSystem>* emitters = nullptr;
+    RmlGameUiSuite* rmlSuite = nullptr;
+    DialogueGraphSystem* dialogue = nullptr;
     std::function<void(const std::string&)> onNetworkSend;
 };
 
@@ -92,6 +97,9 @@ public:
     void fixedUpdate();
     void signal(const std::string& signalName);
     void killProcesses();
+
+    // Two-way RmlUi -> Lua event callback bridge (invokes Lua global OnRmlUiEvent(eventName, payload))
+    bool invokeRmlEventCallback(const std::string& eventName, const std::string& payload);
 
     std::uint32_t generatePID() noexcept { return nextPid_++; }
     void updateScriptComponents(std::vector<ScriptComponent>& scripts, float dt);

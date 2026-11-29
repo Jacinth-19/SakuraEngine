@@ -670,6 +670,22 @@ bool VrmCharacterAsset::loadFromFile(const std::string& path) {
             }
             if (!fp["_ShadeShift"].isNull()) dst.shadeShift = fp["_ShadeShift"].asFloat(-0.15f);
             if (!fp["_ShadeToony"].isNull()) dst.shadeToony = fp["_ShadeToony"].asFloat(0.88f);
+            if (!fp["_IndirectLightIntensity"].isNull()) {
+                dst.giEqualization = std::clamp(1.0f - fp["_IndirectLightIntensity"].asFloat(0.14f), 0.0f, 1.0f);
+            }
+            if (vp["_RimColor"].size() >= 3u) {
+                dst.parametricRimColor = {vp["_RimColor"].at(0).asFloat(0.95f),
+                                          vp["_RimColor"].at(1).asFloat(0.76f),
+                                          vp["_RimColor"].at(2).asFloat(0.88f)};
+            }
+            if (!fp["_RimFresnelPower"].isNull()) dst.parametricRimFresnelPower = std::max(0.5f, fp["_RimFresnelPower"].asFloat(4.2f));
+            if (!fp["_RimLift"].isNull()) dst.parametricRimLift = fp["_RimLift"].asFloat(0.03f);
+            if (!fp["_RimLightingMix"].isNull()) dst.rimLightingMix = std::clamp(fp["_RimLightingMix"].asFloat(0.65f), 0.0f, 1.0f);
+            if (!fp["_UvAnimScrollX"].isNull()) dst.uvScrollSpeedX = fp["_UvAnimScrollX"].asFloat(0.0f);
+            if (!fp["_UvAnimScrollY"].isNull()) dst.uvScrollSpeedY = fp["_UvAnimScrollY"].asFloat(0.0f);
+            if (!fp["_UvAnimRotation"].isNull()) dst.uvRotationSpeed = fp["_UvAnimRotation"].asFloat(0.0f);
+            if (!fp["_OutlineWidthMode"].isNull()) dst.outlineWidthMode = static_cast<std::uint8_t>(std::clamp(fp["_OutlineWidthMode"].asInt(1), 0, 2));
+            if (!fp["_OutlineLightingMix"].isNull()) dst.outlineLightingMix = std::clamp(fp["_OutlineLightingMix"].asFloat(0.85f), 0.0f, 1.0f);
         }
     }
 
@@ -1107,6 +1123,18 @@ void VrmCharacterAsset::updateAndSkinToScene(DemoScene& scene,
         const Vec3 stiffnessPull = (restTail - sc.currentTailWorld) * (sc.stiffness * 0.28f);
 
         Vec3 nextTail = sc.currentTailWorld + inertia + stiffnessPull + windPush + gravityPush;
+
+        // Couple Verlet SpringBone tails against live Jolt Physics v5 world-space colliders!
+        for (const VrmWorldColliderSphere& col : externalWorldColliders) {
+            const Vec3 delta = nextTail - col.center;
+            const float minDist = col.radius + sc.hitRadius;
+            const float distSq = dot(delta, delta);
+            if (distSq < minDist * minDist) {
+                const Vec3 pushDir = (distSq > 1.0e-8f) ? normalize(delta) : Vec3{0.0f, 1.0f, 0.0f};
+                nextTail = col.center + pushDir * minDist;
+            }
+        }
+
         const Vec3 dir = normalize(nextTail - headPos);
         nextTail = headPos + dir * sc.boneLength;
 
