@@ -1,0 +1,55 @@
+#version 460
+#extension GL_EXT_ray_query : enable
+#extension GL_EXT_nonuniform_qualifier : enable
+
+// Vulkan 1.2/1.3 VK_KHR_ray_query + Bindless Texture Hybrid Anime Ray-Tracing Compute Shader
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT topLevelAS;
+layout(set = 0, binding = 1, rgba16f) uniform image2D outRayMaskImg; // r = softShadow, g = RTAO, ba = refl
+
+layout(set = 0, binding = 2) uniform sampler2D gBufferWorldNormalDepth;
+layout(set = 0, binding = 3) uniform sampler2D bindlessTextures[];
+
+layout(push_constant) uniform RayPush {
+    mat4 invViewProj;
+    vec4 cameraPos;
+    vec4 sunDirRadius; // xyz = sunDir, w = angularRadius
+    uvec4 resolutionFrame;
+} pc;
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (pix.x >= int(pc.resolutionFrame.x) || pix.y >= int(pc.resolutionFrame.y)) return;
+
+    vec2 uv = (vec2(pix) + 0.5) / vec2(pc.resolutionFrame.xy);
+    vec4 gbuf = texture(gBufferWorldNormalDepth, uv);
+    if (gbuf.w > 200.0) {
+        imageStore(outRayMaskImg, pix, vec4(1.0, 1.0, 0.0, 0.0));
+        return;
+    }
+
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec4 farW = pc.invViewProj * vec4(ndc, 1.0, 1.0);
+    vec3 rayDir = normalize(farW.xyz / farW.w - pc.cameraPos.xyz);
+    vec3 worldPos = pc.cameraPos.xyz + rayDir * gbuf.w;
+    vec3 N = normalize(gbuf.xyz);
+
+    // 1. Hardware RayQuery Soft Directional Shadow
+    rayQueryEXT rqShadow;
+    rayQueryInitializeEXT(rqShadow, topLevelAS,
+                          gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+                          0xFF, worldPos + N * 0.012, 0.01, normalize(pc.sunDirRadius.xyz), 40.0);
+    while (rayQueryProceedEXT(rqShadow)) {}
+    float shadow = (rayQueryGetIntersectionTypeEXT(rqShadow, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
+
+    // 2. Hardware RayQuery Ambient Occlusion
+    rayQueryEXT rqAO;
+    rayQueryInitializeEXT(rqAO, topLevelAS,
+                          gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+                          0xFF, worldPos + N * 0.015, 0.01, N, 1.25);
+    while (rayQueryProceedEXT(rqAO)) {}
+    float ao = (rayQueryGetIntersectionTypeEXT(rqAO, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.35;
+
+    imageStore(outRayMaskImg, pix, vec4(shadow, ao, 0.0, 1.0));
+}

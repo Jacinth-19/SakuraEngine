@@ -1,6 +1,13 @@
 #include "sakura/anime/WickedAnimeRig.hpp"
+#include "sakura/editor/ViewportGizmoUndo.hpp"
+#include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AudioSystem.hpp"
+#include "sakura/engine/BindlessRayTracing.hpp"
+#include "sakura/engine/JoltPhysicsSystem.hpp"
+#include "sakura/engine/NavMeshAI.hpp"
+#include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/VFXSystem.hpp"
+#include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 
 #include <chrono>
@@ -352,9 +359,279 @@ int runRenderSuite(const std::string& outDir, std::uint32_t width, std::uint32_t
         std::cout << "[SakuraEngine] Rendered " << path << " (" << quad.width << "x" << quad.height << ")\n";
     }
 
+    // Shot 6 (09): Full Game-Ready Production In-Game Showcase!
+    // (Hybrid SAH BVH Water-Mirror Floor Reflections + RTAO + Soft Sun Shadows + Multi-Biome Highland Terrain +
+    //  Vermilion Torii Gate + Jolt Physics v5 Dynamic Crates/Orbs + Live RmlUi 6.2 HTML/CSS Anime Action HUD!)
+    {
+        WickedAnimeRig rig = WickedAnimeRig::createShowcase();
+        WickedEditorConfig cfg{};
+        cfg.activeEmotion = ExpressionPreset::Happy;
+        cfg.emotionWeight = 0.68f;
+        cfg.springWindMultiplier = 1.45f;
+        cfg.lookAtEnabled = true;
+        cfg.lookAtTarget = {0.36f, 1.44f, 2.75f};
+        cfg.cartoonSobelOutline = true;
+        cfg.capsuleShadowsEnabled = true;
+        cfg.ribbonTrailsEnabled = true;
+        cfg.blushEnabled = true;
+        cfg.toneMapMode = 1; // AgX Punchy
+        rig.applyConfig(cfg);
+        if (rig.vrmCharacter != nullptr) {
+            rig.vrmCharacter->arcSysModifier = ArcSysBoneSmearModifier{};
+        }
+
+        JobSystem jobs(2u);
+        TerrainWorld terrain{};
+        const Vec3 camPos{0.36f, 1.38f, 2.78f};
+        terrain.updateStreaming(camPos, jobs);
+        const MeshData terrainMesh = terrain.buildCombinedResidentMesh();
+        const MeshData toriiMesh = buildVermilionToriiMesh();
+
+        JoltPhysicsWorld jolt{};
+        jolt.buildDefaultShrinePhysicsArena(&terrainMesh);
+        jolt.applyKatanaShockwaveImpulse({0.0f, 0.25f, 0.2f}, 3.2f, 24.0f);
+        for (int s = 0; s < 22; ++s) {
+            jolt.stepCharacterController({0.0f, 0.0f, 0.0f}, false, 1.0f / 60.0f);
+            jolt.stepSimulation(1.0f / 60.0f, 1);
+            rig.stepSimulation(1.0f / 60.0f, 2.0f + static_cast<float>(s) * (1.0f / 60.0f), camPos);
+        }
+        const MeshData joltPropsMesh = buildJoltRigidBodiesVisualMesh(
+            jolt.bodySnapshots().data(), jolt.bodySnapshots().size());
+
+        WeatherComponent weather{};
+        weather.windSpeed = 1.65f;
+        std::vector<ForceFieldComponent> fields(1);
+        EmittedParticleSystem petals = EmittedParticleSystem::makeSakuraPetalPreset();
+        EmittedParticleSystem sparks = EmittedParticleSystem::makeSpiritSlashSparkPreset();
+        petals.burst(46, petals.emitterPosition);
+        sparks.burst(38, {0.32f, 1.08f, 0.30f});
+        for (int s = 0; s < 16; ++s) {
+            petals.updateCPU(1.0f / 60.0f, 2.2f + s * 0.016f, weather, fields, camPos);
+            sparks.updateCPU(1.0f / 60.0f, 2.2f + s * 0.016f, weather, fields, camPos);
+        }
+        std::vector<MeshData> vfxMeshes{petals.buildBillboardMesh(camPos), sparks.buildBillboardMesh(camPos)};
+        std::vector<MeshData> worldMeshes{terrainMesh, toriiMesh, joltPropsMesh};
+
+        SceneBVH bvh{};
+        bvh.appendMesh(toriiMesh, Mat4::identity(), {0.88f, 0.19f, 0.22f}, 9000u);
+        bvh.appendMesh(joltPropsMesh, Mat4::identity(), {0.82f, 0.56f, 0.34f}, 9001u);
+        for (std::size_t mi = 0u; mi < rig.scene.meshes.size(); ++mi) {
+            if (!rig.scene.meshes[mi].indices.empty()) {
+                bvh.appendMesh(rig.scene.meshes[mi], rig.lastRootMatrix, {0.92f, 0.74f, 0.84f}, static_cast<std::uint32_t>(mi));
+            }
+        }
+        bvh.buildSAH();
+
+        ClusteredLightGrid lightGrid{};
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        const Mat4 viewM = lookAt(camPos, {0.0f, 1.10f, -0.15f}, {0.0f, 1.0f, 0.0f});
+        std::vector<DynamicPointLight> ptLights{
+            {{-0.58f, 1.15f, 0.68f}, 3.4f, {0.38f, 0.88f, 1.0f}, 1.45f},
+            {{ 0.66f, 1.25f, 0.62f}, 3.4f, {1.0f, 0.52f, 0.80f}, 1.45f}};
+        lightGrid.assignLights(ptLights, viewM, radians(42.0f), aspect, 0.1f, 80.0f);
+
+        RenderFrameSettings frame{};
+        frame.width = width;
+        frame.height = height;
+        frame.supersample2x = true;
+        frame.elapsedSeconds = 2.45f;
+        frame.skyMood = 0;
+        frame.camera = {camPos, {0.0f, 1.10f, -0.15f}, 42.0f};
+        frame.advancedAnime.sdfFaceShadowEnabled = true;
+        frame.advancedAnime.stencilSeeThroughEyes = true;
+        frame.advancedAnime.screenSpaceHairShadow = true;
+        frame.advancedAnime.kajiyaDualHairSheen = true;
+        frame.advancedAnime.kuwaharaBackground = true;
+        frame.extraAdditiveVfxMeshes = &vfxMeshes;
+        frame.extraOpaqueWorldMeshes = &worldMeshes;
+        frame.hybridRayBvh = &bvh;
+        frame.enableHybridRayTracing = true;
+        frame.reflectionRoughness = 0.03f;
+        frame.clusteredLights = &lightGrid;
+
+        ImageRGBA8 img = renderer.renderFrame(rig, frame);
+
+        RmlUiSystem rml{};
+        rml.initialize(static_cast<int>(width), static_cast<int>(height));
+        AnimeHudDataModel hud{};
+        hud.hp = 945;
+        hud.maxHp = 1000;
+        hud.spirit = 88;
+        hud.comboHits = 17;
+        hud.comboRank = "SSS // CELESTIAL SAKURA";
+        hud.animState = "HeavyFinisher_Smear";
+        hud.bvhRaysStatus = "SAH BVH (" + std::to_string(bvh.triangleCount()) + " tris) // RTAO + Floor Mirror";
+        hud.physicsNavStatus = "Jolt Physics v5 (" + std::to_string(jolt.telemetry().totalBodies) + " bodies) + Highland LODs";
+        hud.netRollbackStatus = "GGPO Rollback Netcode // miniaudio + Ogg Vorbis";
+        rml.updateDataModel(hud, 2.45f);
+        rml.renderOverlayOnto(img);
+
+        const std::string path = outDir + "/09_hybrid_bvh_raytracing_jolt_rmlui.png";
+        if (!SoftwareRenderer::savePng(path, img)) {
+            std::cerr << "Failed to write " << path << "\n";
+            return 1;
+        }
+        std::cout << "[SakuraEngine] Rendered " << path << " (" << img.width << "x" << img.height << ")\n";
+
+        // Shot 7 (10): 4-Up Phase-4 Production Engine Architecture Breakdown!
+        NavMesh nav{};
+        nav.buildFromMesh(terrainMesh, {
+            {{-2.15f, 0.0f, -2.95f}, 0.48f},
+            {{ 2.15f, 0.0f, -2.95f}, 0.48f},
+            {{-0.90f, 0.0f,  0.42f}, 0.40f}});
+        const std::vector<Vec3> navPath = nav.findSmoothPath({-2.05f, 0.0f, -2.10f}, {0.85f, 0.0f, 1.35f});
+
+        RenderFrameSettings qf = frame;
+        qf.width = width / 2u;
+        qf.height = height / 2u;
+        qf.supersample2x = true;
+
+        // Top-Left: Hybrid BVH Water-Mirror Reflections + Soft Sun Shadows + RTAO (angled down to showcase full mirror reflection!)
+        qf.camera = {{0.24f, 0.72f, 2.35f}, {0.0f, 0.54f, -0.25f}, 46.0f};
+        const ImageRGBA8 qTL = renderer.renderFrame(rig, qf);
+
+        // Top-Right: Jolt Physics v5 Shockwave Dynamic Crates & Spirit Orbs
+        jolt.applyKatanaShockwaveImpulse({0.0f, 0.20f, 0.35f}, 3.6f, 38.0f);
+        for (int k = 0; k < 14; ++k) jolt.stepSimulation(1.0f / 60.0f, 1);
+        worldMeshes[2] = buildJoltRigidBodiesVisualMesh(jolt.bodySnapshots().data(), jolt.bodySnapshots().size());
+        qf.camera = {{-0.55f, 1.42f, 2.55f}, {0.0f, 0.95f, 0.15f}, 42.0f};
+        const ImageRGBA8 qTR = renderer.renderFrame(rig, qf);
+
+        // Bottom-Left: Multi-Biome Highland Terrain LODs + Funnel-Smoothed NavMesh A* Path
+        qf.camera = {{1.55f, 2.35f, 3.35f}, {-0.25f, 0.55f, -0.85f}, 46.0f};
+        qf.navPathDebug = &navPath;
+        const ImageRGBA8 qBL = renderer.renderFrame(rig, qf);
+        qf.navPathDebug = nullptr;
+
+        // Bottom-Right: Interactive 3D Viewport Ray-Picked Transform Gizmo + RmlUi Combo/Dialogue HUD
+        qf.camera = {camPos, {0.0f, 1.05f, -0.15f}, 42.0f};
+        ImageRGBA8 qBR = renderer.renderFrame(rig, qf);
+        ViewportTransformGizmo gizmo{};
+        gizmo.operation = GizmoOperation::Translate;
+        gizmo.hoveredAxis = GizmoAxis::X;
+        const Mat4 subVP = perspective(radians(42.0f), aspect, 0.1f, 80.0f) *
+                           lookAt(camPos, {0.0f, 1.05f, -0.15f}, {0.0f, 1.0f, 0.0f});
+        gizmo.drawOntoImage(qBR, subVP, {0.0f, 0.92f, 0.0f});
+
+        const ImageRGBA8 prodQuad = SoftwareRenderer::composeQuadBreakdown(
+            qTL, qTR, qBL, qBR,
+            "1: SAH BVH MIRROR + RTAO + SOFT SHADOWS",
+            "2: JOLT PHYSICS V5 SHOCKWAVE RIGID BODIES",
+            "3: HIGHLAND TERRAIN LODS + NAVMESH A*",
+            "4: 3D RAY-PICKED GIZMO + RMLUI 6.2 HUD");
+        const std::string pathQuad = outDir + "/10_production_world_navmesh_gizmo_quad.png";
+        if (!SoftwareRenderer::savePng(pathQuad, prodQuad)) {
+            std::cerr << "Failed to write " << pathQuad << "\n";
+            return 1;
+        }
+        std::cout << "[SakuraEngine] Rendered " << pathQuad << " (" << prodQuad.width << "x" << prodQuad.height << ")\n";
+    }
+
     const auto t1 = std::chrono::steady_clock::now();
     const double secs = std::chrono::duration<double>(t1 - t0).count();
-    std::cout << "[SakuraEngine] Suite complete in " << secs << "s (5 multi-sampled VRM engine renders).\n";
+    std::cout << "[SakuraEngine] Suite complete in " << secs << "s (7 multi-sampled VRM & Phase-4 production renders).\n";
+    return 0;
+}
+
+int renderGifSequence(const std::string& outDir) {
+    std::filesystem::create_directories(outDir);
+    SoftwareRenderer renderer;
+    WickedAnimeRig rig = WickedAnimeRig::createShowcase();
+    WickedEditorConfig cfg{};
+    cfg.activeEmotion = ExpressionPreset::Happy;
+    cfg.emotionWeight = 0.68f;
+    cfg.springWindMultiplier = 1.55f;
+    cfg.lookAtEnabled = true;
+    cfg.cartoonSobelOutline = true;
+    cfg.capsuleShadowsEnabled = true;
+    cfg.ribbonTrailsEnabled = true;
+    cfg.toneMapMode = 1;
+    rig.applyConfig(cfg);
+    rig.swordSlashActionMode = true;
+
+    JobSystem jobs(2u);
+    TerrainWorld terrain{};
+    terrain.updateStreaming({0.0f, 1.35f, 2.65f}, jobs);
+    const MeshData terrainMesh = terrain.buildCombinedResidentMesh();
+    const MeshData toriiMesh = buildVermilionToriiMesh();
+
+    JoltPhysicsWorld jolt{};
+    jolt.buildDefaultShrinePhysicsArena(&terrainMesh);
+    jolt.applyKatanaShockwaveImpulse({0.0f, 0.22f, 0.25f}, 3.4f, 28.0f);
+
+    WeatherComponent weather{};
+    weather.windSpeed = 1.85f;
+    std::vector<ForceFieldComponent> fields(1);
+    EmittedParticleSystem petals = EmittedParticleSystem::makeSakuraPetalPreset();
+    EmittedParticleSystem sparks = EmittedParticleSystem::makeSpiritSlashSparkPreset();
+    petals.burst(42, petals.emitterPosition);
+    sparks.burst(44, {0.28f, 1.15f, 0.32f});
+
+    RmlUiSystem rml{};
+    rml.initialize(768, 432);
+
+    constexpr int kFrames = 14;
+    for (int f = 0; f < kFrames; ++f) {
+        const float u = static_cast<float>(f) / static_cast<float>(kFrames);
+        const float angle = (u - 0.5f) * 0.52f;
+        const Vec3 camPos{std::sin(angle) * 2.68f, 1.34f + 0.06f * std::sin(u * 6.28318f), std::cos(angle) * 2.68f};
+        rig.humanoid.lookAtTarget = camPos;
+        rig.actionSlashPhase = 0.25f + 0.65f * std::sin(u * 3.14159f);
+
+        for (int s = 0; s < 3; ++s) {
+            const float t = 1.8f + (f * 3 + s) * (1.0f / 60.0f);
+            jolt.stepSimulation(1.0f / 60.0f, 1);
+            rig.stepSimulation(1.0f / 60.0f, t, camPos);
+            petals.updateCPU(1.0f / 60.0f, t, weather, fields, camPos);
+            sparks.updateCPU(1.0f / 60.0f, t, weather, fields, camPos);
+        }
+
+        const MeshData joltMesh = buildJoltRigidBodiesVisualMesh(
+            jolt.bodySnapshots().data(), jolt.bodySnapshots().size());
+        std::vector<MeshData> worldMeshes{terrainMesh, toriiMesh, joltMesh};
+        std::vector<MeshData> vfxMeshes{petals.buildBillboardMesh(camPos), sparks.buildBillboardMesh(camPos)};
+
+        SceneBVH bvh{};
+        bvh.appendMesh(toriiMesh, Mat4::identity(), {0.88f, 0.19f, 0.22f}, 9000u);
+        bvh.appendMesh(joltMesh, Mat4::identity(), {0.82f, 0.56f, 0.34f}, 9001u);
+        for (std::size_t mi = 0u; mi < rig.scene.meshes.size(); ++mi) {
+            if (!rig.scene.meshes[mi].indices.empty()) {
+                bvh.appendMesh(rig.scene.meshes[mi], rig.lastRootMatrix, {0.92f, 0.74f, 0.84f}, static_cast<std::uint32_t>(mi));
+            }
+        }
+        bvh.buildSAH();
+
+        RenderFrameSettings fs{};
+        fs.width = 768u;
+        fs.height = 432u;
+        fs.supersample2x = false;
+        fs.elapsedSeconds = 1.8f + f * 0.05f;
+        fs.camera = {camPos, {0.0f, 1.08f, -0.10f}, 42.0f};
+        fs.advancedAnime.sdfFaceShadowEnabled = true;
+        fs.advancedAnime.stencilSeeThroughEyes = true;
+        fs.advancedAnime.screenSpaceHairShadow = true;
+        fs.advancedAnime.kajiyaDualHairSheen = true;
+        fs.advancedAnime.kuwaharaBackground = true;
+        fs.extraAdditiveVfxMeshes = &vfxMeshes;
+        fs.extraOpaqueWorldMeshes = &worldMeshes;
+        fs.hybridRayBvh = &bvh;
+        fs.enableHybridRayTracing = true;
+
+        ImageRGBA8 img = renderer.renderFrame(rig, fs);
+        AnimeHudDataModel hud{};
+        hud.hp = 960 - f * 3;
+        hud.spirit = std::min(100, 68 + f * 2);
+        hud.comboHits = 10 + f;
+        hud.comboRank = (hud.comboHits >= 18) ? "SSS // SAKURA TEMPEST" : "S+ // SPIRIT CLEAVE";
+        hud.showDialogue = false;
+        rml.updateDataModel(hud, fs.elapsedSeconds);
+        rml.renderOverlayOnto(img);
+
+        char fname[128];
+        std::snprintf(fname, sizeof(fname), "%s/frame_%02d.png", outDir.c_str(), f);
+        SoftwareRenderer::savePng(fname, img);
+        std::cout << "[SakuraEngine] GIF frame " << fname << "\n";
+    }
     return 0;
 }
 
@@ -362,6 +639,7 @@ int runRenderSuite(const std::string& outDir, std::uint32_t width, std::uint32_t
 
 int main(int argc, char** argv) {
     std::string outDir = "docs/renders";
+    std::string gifDir;
     std::string singleOut;
     std::uint32_t width = 1280;
     std::uint32_t height = 720;
@@ -380,6 +658,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--render-suite" && i + 1 < argc) outDir = argv[++i];
+        else if (arg == "--render-gif-frames" && i + 1 < argc) gifDir = argv[++i];
         else if (arg == "--single" && i + 1 < argc) singleOut = argv[++i];
         else if (arg == "--width" && i + 1 < argc) width = static_cast<std::uint32_t>(std::atoi(argv[++i]));
         else if (arg == "--height" && i + 1 < argc) height = static_cast<std::uint32_t>(std::atoi(argv[++i]));
@@ -394,6 +673,10 @@ int main(int argc, char** argv) {
         else if (arg == "--no-sobel") sobel = false;
         else if (arg == "--no-capsules") capsules = false;
         else if (arg == "--no-trails") trails = false;
+    }
+
+    if (!gifDir.empty()) {
+        return renderGifSequence(gifDir);
     }
 
     if (!singleOut.empty()) {

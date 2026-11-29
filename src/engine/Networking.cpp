@@ -1,6 +1,8 @@
 #include "sakura/engine/Networking.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
+#include <cmath>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -316,6 +318,290 @@ void MultiplayerSession::pumpNetwork(float dt) {
     }
 
     clientInterpolated_ = AnimeAvatarNetState::interpolate(prevSnapshot_, currSnapshot_, 0.85f);
+}
+
+// ============================================================================
+// Phase-4 Production Multiplayer Netcode Implementations
+// ============================================================================
+namespace {
+constexpr std::uint8_t kReliableMagic = 0xC7u;
+
+bool seqGreaterThan(std::uint16_t s1, std::uint16_t s2) noexcept {
+    return ((s1 > s2) && (static_cast<std::uint16_t>(s1 - s2) <= 32768u)) ||
+           ((s1 < s2) && (static_cast<std::uint16_t>(s2 - s1) > 32768u));
+}
+} // namespace
+
+void ReliableUdpChannel::queueReliableMessage(const std::vector<std::uint8_t>& payload, float /*currentTimeSec*/) {
+    const std::size_t totalLen = payload.size();
+    const std::size_t fragCount = std::max<std::size_t>(1u, (totalLen + kMaxFragmentPayload - 1u) / kMaxFragmentPayload);
+    const std::uint16_t msgId = nextMsgId_++;
+
+    for (std::size_t f = 0u; f < fragCount; ++f) {
+        const std::size_t off = f * kMaxFragmentPayload;
+        const std::size_t len = std::min(kMaxFragmentPayload, totalLen - off);
+        OutgoingPacket pkt{};
+        pkt.seq = nextSeq_++;
+        pkt.msgId = msgId;
+        pkt.fragIndex = static_cast<std::uint8_t>(f);
+        pkt.fragTotal = static_cast<std::uint8_t>(fragCount);
+        pkt.lastSentTime = -10.0f;
+        pkt.payload.assign(payload.begin() + static_cast<std::ptrdiff_t>(off),
+                           payload.begin() + static_cast<std::ptrdiff_t>(off + len));
+        pendingOut_.push_back(std::move(pkt));
+    }
+}
+
+void ReliableUdpChannel::transmitPending(const NetworkSocket& sock, const NetworkConnection& dest, float currentTimeSec) {
+    constexpr float kRetransmitRtoSec = 0.085f;
+    for (OutgoingPacket& pkt : pendingOut_) {
+        if (pkt.acked) continue;
+        const bool isRetry = (pkt.lastSentTime >= 0.0f);
+        if (isRetry && (currentTimeSec - pkt.lastSentTime) < kRetransmitRtoSec) continue;
+
+        PacketWriter pw;
+        pw.writeU8(kReliableMagic);
+        pw.writeU16(pkt.seq);
+        pw.writeU16(remoteHighestSeq_);
+        pw.writeU32(remoteAckBits_);
+        pw.writeU16(pkt.msgId);
+        pw.writeU8(pkt.fragIndex);
+        pw.writeU8(pkt.fragTotal);
+        pw.writeU16(static_cast<std::uint16_t>(pkt.payload.size()));
+        for (std::uint8_t b : pkt.payload) pw.writeU8(b);
+
+        if (sock.send(dest, pw.bytes().data(), pw.bytes().size())) {
+            pkt.lastSentTime = currentTimeSec;
+            ++stats_.packetsSent;
+            if (isRetry) ++stats_.retransmissions;
+        }
+    }
+
+    pendingOut_.erase(
+        std::remove_if(pendingOut_.begin(), pendingOut_.end(), [](const OutgoingPacket& p) { return p.acked; }),
+        pendingOut_.end());
+}
+
+void ReliableUdpChannel::processIncomingDatagram(const std::uint8_t* bytes, std::size_t len,
+                                                 std::vector<std::vector<std::uint8_t>>& outMessages) {
+    PacketReader pr(bytes, len);
+    std::uint8_t magic = 0u;
+    if (!pr.readU8(magic) || magic != kReliableMagic) return;
+
+    std::uint16_t seq = 0u, ack = 0u, msgId = 0u, payLen = 0u;
+    std::uint32_t ackBits = 0u;
+    std::uint8_t fragIdx = 0u, fragTot = 1u;
+    if (!pr.readU16(seq) || !pr.readU16(ack) || !pr.readU32(ackBits) ||
+        !pr.readU16(msgId) || !pr.readU8(fragIdx) || !pr.readU8(fragTot) || !pr.readU16(payLen)) {
+        return;
+    }
+
+    // 1. Mark outgoing packets acknowledged by remote peer's (ack, ackBits)
+    for (OutgoingPacket& outP : pendingOut_) {
+        if (outP.acked) continue;
+        if (outP.seq == ack) {
+            outP.acked = true;
+            ++stats_.packetsAcked;
+        } else if (seqGreaterThan(ack, outP.seq)) {
+            const std::uint16_t diff = static_cast<std::uint16_t>(ack - outP.seq);
+            if (diff >= 1u && diff <= 32u && ((ackBits >> (diff - 1u)) & 1u) != 0u) {
+                outP.acked = true;
+                ++stats_.packetsAcked;
+            }
+        }
+    }
+
+    // 2. Update local sliding-window receive history
+    if (!hasRemoteSeq_) {
+        remoteHighestSeq_ = seq;
+        remoteAckBits_ = 0u;
+        hasRemoteSeq_ = true;
+    } else if (seqGreaterThan(seq, remoteHighestSeq_)) {
+        const std::uint16_t shift = static_cast<std::uint16_t>(seq - remoteHighestSeq_);
+        remoteAckBits_ = (shift >= 32u) ? 0u : ((remoteAckBits_ << shift) | (1u << (shift - 1u)));
+        remoteHighestSeq_ = seq;
+    } else if (seq != remoteHighestSeq_) {
+        const std::uint16_t diff = static_cast<std::uint16_t>(remoteHighestSeq_ - seq);
+        if (diff >= 1u && diff <= 32u) remoteAckBits_ |= (1u << (diff - 1u));
+    }
+
+    // 3. Extract payload & reassemble fragments if needed
+    std::vector<std::uint8_t> chunk(payLen);
+    for (std::uint16_t i = 0u; i < payLen; ++i) {
+        if (!pr.readU8(chunk[i])) return;
+    }
+
+    if (fragTot <= 1u) {
+        outMessages.push_back(std::move(chunk));
+        return;
+    }
+
+    ReassemblySlot* slot = nullptr;
+    for (auto& kv : reassembly_) {
+        if (kv.first == msgId) { slot = &kv.second; break; }
+    }
+    if (slot == nullptr) {
+        ReassemblySlot ns{};
+        ns.fragTotal = fragTot;
+        ns.parts.resize(fragTot);
+        reassembly_.emplace_back(msgId, std::move(ns));
+        slot = &reassembly_.back().second;
+    }
+
+    if (fragIdx < slot->parts.size() && slot->parts[fragIdx].empty()) {
+        slot->parts[fragIdx] = std::move(chunk);
+        ++slot->receivedCount;
+        ++stats_.fragmentsReassembled;
+    }
+    if (slot->receivedCount == slot->fragTotal) {
+        std::vector<std::uint8_t> full;
+        for (const auto& part : slot->parts) full.insert(full.end(), part.begin(), part.end());
+        outMessages.push_back(std::move(full));
+        reassembly_.erase(
+            std::remove_if(reassembly_.begin(), reassembly_.end(),
+                           [msgId](const auto& kv) { return kv.first == msgId; }),
+            reassembly_.end());
+    }
+}
+
+PredictedKinematicState PredictedKinematicState::stepDeterministic(const PredictedKinematicState& prev,
+                                                                   const PlayerInputCommand& cmd) noexcept {
+    PredictedKinematicState next = prev;
+    next.tick = cmd.inputTick;
+    const float dashBoost = ((cmd.buttonsMask & 0x04u) != 0u) ? 2.1f : 1.0f;
+    const float moveSpeed = 4.5f * dashBoost;
+    const Vec3 wish{cmd.moveX * moveSpeed, 0.0f, cmd.moveZ * moveSpeed};
+    next.velocity.x = lerp(prev.velocity.x, wish.x, saturate(cmd.dtSeconds * 12.0f));
+    next.velocity.z = lerp(prev.velocity.z, wish.z, saturate(cmd.dtSeconds * 12.0f));
+    if ((cmd.buttonsMask & 0x01u) != 0u && prev.position.y <= 0.001f) {
+        next.velocity.y = 5.4f;
+    }
+    next.velocity.y -= 9.81f * cmd.dtSeconds;
+    next.position += next.velocity * cmd.dtSeconds;
+    if (next.position.y < 0.0f) {
+        next.position.y = 0.0f;
+        next.velocity.y = 0.0f;
+    }
+    return next;
+}
+
+PredictedKinematicState ClientPredictionReconciler::recordAndPredictInput(const PlayerInputCommand& cmd) {
+    unackedInputs_.push_back(cmd);
+    if (unackedInputs_.size() > 128u) unackedInputs_.erase(unackedInputs_.begin());
+    predicted_ = PredictedKinematicState::stepDeterministic(predicted_, cmd);
+    return predicted_;
+}
+
+PredictedKinematicState ClientPredictionReconciler::reconcileWithServer(const PredictedKinematicState& authState) {
+    unackedInputs_.erase(
+        std::remove_if(unackedInputs_.begin(), unackedInputs_.end(),
+                       [&](const PlayerInputCommand& c) { return c.inputTick <= authState.tick; }),
+        unackedInputs_.end());
+
+    PredictedKinematicState replayed = authState;
+    for (const PlayerInputCommand& c : unackedInputs_) {
+        replayed = PredictedKinematicState::stepDeterministic(replayed, c);
+    }
+
+    if (length(replayed.position - predicted_.position) > 0.005f) {
+        ++reconciliations_;
+    }
+    predicted_ = replayed;
+    return predicted_;
+}
+
+RollbackFighterSession::RollbackFighterSession() {
+    current_ = {};
+    history_[0].stateBefore = current_;
+}
+
+FighterFrameState RollbackFighterSession::simulateDeterministicFrame(const FighterFrameState& prev,
+                                                                     const PlayerInputCommand& p1,
+                                                                     const PlayerInputCommand& p2) noexcept {
+    FighterFrameState next = prev;
+    next.frame = prev.frame + 1u;
+    const float dt = 1.0f / 60.0f;
+    next.p1Pos.x = clamp(prev.p1Pos.x + p1.moveX * 4.2f * dt, -6.0f, 6.0f);
+    next.p1Pos.z = clamp(prev.p1Pos.z + p1.moveZ * 4.2f * dt, -6.0f, 6.0f);
+    next.p2Pos.x = clamp(prev.p2Pos.x + p2.moveX * 4.2f * dt, -6.0f, 6.0f);
+    next.p2Pos.z = clamp(prev.p2Pos.z + p2.moveZ * 4.2f * dt, -6.0f, 6.0f);
+
+    const float dist = length(next.p1Pos - next.p2Pos);
+    if ((p1.buttonsMask & 0x02u) != 0u && dist < 1.35f) {
+        next.p2Hp = std::max(0, next.p2Hp - 45);
+        ++next.comboCounter;
+    }
+    if ((p2.buttonsMask & 0x02u) != 0u && dist < 1.35f) {
+        next.p1Hp = std::max(0, next.p1Hp - 45);
+    }
+    return next;
+}
+
+FighterFrameState RollbackFighterSession::stepLocalFrame(const PlayerInputCommand& p1LocalInput) {
+    const std::size_t slot = current_.frame % kMaxRollbackFrames;
+    PlayerInputCommand predictedP2 = lastKnownP2_;
+    predictedP2.inputTick = current_.frame;
+
+    history_[slot] = FrameRecord{current_, p1LocalInput, predictedP2, false};
+    current_ = simulateDeterministicFrame(current_, p1LocalInput, predictedP2);
+    return current_;
+}
+
+bool RollbackFighterSession::receiveRemoteInput(std::uint32_t frame, const PlayerInputCommand& actualP2Input) {
+    lastKnownP2_ = actualP2Input;
+    if (frame >= current_.frame || (current_.frame - frame) >= kMaxRollbackFrames) {
+        return false;
+    }
+
+    FrameRecord& rec = history_[frame % kMaxRollbackFrames];
+    const bool mismatch = (std::abs(rec.p2.moveX - actualP2Input.moveX) > 1.0e-4f) ||
+                          (std::abs(rec.p2.moveZ - actualP2Input.moveZ) > 1.0e-4f) ||
+                          (rec.p2.buttonsMask != actualP2Input.buttonsMask);
+    rec.p2 = actualP2Input;
+    rec.p2Confirmed = true;
+    if (!mismatch) return false;
+
+    // Instant GGPO-style Rollback & Forward Resimulation up to current_.frame!
+    ++rollbackEvents_;
+    FighterFrameState sim = rec.stateBefore;
+    for (std::uint32_t f = frame; f < current_.frame; ++f) {
+        FrameRecord& fr = history_[f % kMaxRollbackFrames];
+        fr.stateBefore = sim;
+        if (!fr.p2Confirmed) {
+            fr.p2 = actualP2Input;
+            fr.p2.inputTick = f;
+        }
+        sim = simulateDeterministicFrame(sim, fr.p1, fr.p2);
+        ++resimulatedFrames_;
+    }
+    current_ = sim;
+    return true;
+}
+
+void SnapshotJitterBuffer::pushSnapshot(const AnimeAvatarNetState& snap) {
+    buffer_.push_back(snap);
+    std::sort(buffer_.begin(), buffer_.end(),
+              [](const AnimeAvatarNetState& a, const AnimeAvatarNetState& b) {
+                  return a.serverTimestamp < b.serverTimestamp;
+              });
+    if (buffer_.size() > 32u) buffer_.erase(buffer_.begin());
+}
+
+AnimeAvatarNetState SnapshotJitterBuffer::sampleSmooth(float currentClientTimeSec) const noexcept {
+    if (buffer_.empty()) return {};
+    const float renderTime = currentClientTimeSec - delaySec_;
+    if (renderTime <= buffer_.front().serverTimestamp) return buffer_.front();
+    if (renderTime >= buffer_.back().serverTimestamp) return buffer_.back();
+
+    for (std::size_t i = 0u; i + 1u < buffer_.size(); ++i) {
+        const auto& a = buffer_[i];
+        const auto& b = buffer_[i + 1u];
+        if (renderTime >= a.serverTimestamp && renderTime <= b.serverTimestamp) {
+            const float span = std::max(1.0e-5f, b.serverTimestamp - a.serverTimestamp);
+            return AnimeAvatarNetState::interpolate(a, b, (renderTime - a.serverTimestamp) / span);
+        }
+    }
+    return buffer_.back();
 }
 
 } // namespace sakura

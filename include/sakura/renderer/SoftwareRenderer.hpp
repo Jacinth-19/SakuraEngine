@@ -2,6 +2,7 @@
 
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Scene.hpp"
+#include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/VFXSystem.hpp"
 
 #include <cstdint>
@@ -41,6 +42,14 @@ struct RenderFrameSettings {
     // Optional live Wicked VFX meshes (EmittedParticleSystem billboards & HairParticleSystem meadow strands)
     const std::vector<MeshData>* extraAdditiveVfxMeshes{nullptr};
     const MeshData* hairMeadowMesh{nullptr};
+
+    // Phase-4 Production World, Hybrid BVH Ray-Tracing, Clustered Forward+ & NavMesh Debug
+    const std::vector<MeshData>* extraOpaqueWorldMeshes{nullptr}; // Multi-biome Terrain, Torii Gate, Jolt Rigid Bodies
+    const SceneBVH* hybridRayBvh{nullptr};                        // SAH BVH for ray-traced soft shadows, RTAO & glossy reflections
+    bool enableHybridRayTracing{false};
+    float reflectionRoughness{0.035f};
+    const ClusteredLightGrid* clusteredLights{nullptr};           // 16x9x24 Forward+ clustered point lights
+    const std::vector<Vec3>* navPathDebug{nullptr};               // Funnel-smoothed NavMesh A* path overlay
 };
 
 struct ImageRGBA8 {

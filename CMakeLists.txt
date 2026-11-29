@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.3.0 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.4.0 LANGUAGES C CXX)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
-option(SAKURA_BUILD_STUDIO_CLI "Build the dependency-free multi-threaded C++20 reference renderer CLI" ON)
+option(SAKURA_BUILD_STUDIO_CLI "Build the multi-threaded C++20 reference renderer & showcase CLI" ON)
 option(SAKURA_BUILD_WALNUT_EDITOR "Build the StudioCherno/Walnut Dear ImGui Docking Anime Editor" ON)
-option(SAKURA_BUILD_TESTS "Build the core, Wicked-anime, VFX, Lua, Audio, Network, Packager & Walnut tests" ON)
+option(SAKURA_BUILD_TESTS "Build the full engine, Jolt, RmlUi, BVH, NavMesh, Audio, Netcode & Walnut tests" ON)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
@@ -13,7 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Threads REQUIRED)
 
-# Embedded Lua 5.4.7 VM (mirrors Wicked Engine's WickedEngine/LUA)
+# 1. Embedded Lua 5.4.7 VM (mirrors Wicked Engine's WickedEngine/LUA)
 file(GLOB SAKURA_LUA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
 add_library(sakura_lua STATIC ${SAKURA_LUA_SOURCES})
 target_include_directories(sakura_lua PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua")
@@ -21,7 +21,30 @@ if(UNIX AND NOT APPLE)
     target_compile_definitions(sakura_lua PRIVATE LUA_USE_POSIX)
 endif()
 
-# Core Engine + Wicked Anime + VRM Character Loader + Animation + VFX + ShaderGraph + Audio + Lua + Networking + Packager
+# 2. Vendored Jolt Physics v5 (Unity-built for fast compilation, matching C++20 RTTI/Exceptions ABI)
+set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
+set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
+set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
+set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
+set(CPP_EXCEPTIONS_ENABLED ON CACHE BOOL "" FORCE)
+set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
+add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
+set_target_properties(Jolt PROPERTIES UNITY_BUILD ON)
+
+# 3. Vendored RmlUi 6.2 Core (HTML/CSS Layout + Reactive DataModel, backed by custom stb_truetype FontEngineInterface)
+set(RMLUI_FONT_ENGINE "none" CACHE STRING "" FORCE)
+set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+set(RMLUI_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(RMLUI_THIRDPARTY_CONTAINERS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/RmlUi EXCLUDE_FROM_ALL)
+set_target_properties(rmlui_core PROPERTIES UNITY_BUILD OFF)
+
+# 4. Core Production Anime Engine Library
 add_library(sakura_core
     src/core/Math.cpp
     src/core/Scene.cpp
@@ -32,16 +55,30 @@ add_library(sakura_core
     src/engine/VFXSystem.cpp
     src/engine/ShaderGraph.cpp
     src/engine/AudioSystem.cpp
+    src/engine/AudioDeviceOgg.cpp
     src/engine/LuaScripting.cpp
     src/engine/Networking.cpp
     src/engine/AssetPackaging.cpp
+    src/engine/BindlessRayTracing.cpp
+    src/engine/JoltPhysicsSystem.cpp
+    src/engine/WorldTerrainStreaming.cpp
+    src/engine/AnimStateMachine.cpp
+    src/engine/NavMeshAI.cpp
+    src/engine/RmlUiSystem.cpp
+    src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp
 )
 target_include_directories(sakura_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio"
 )
-target_link_libraries(sakura_core PUBLIC Threads::Threads sakura_lua)
+target_link_libraries(sakura_core PUBLIC
+    Threads::Threads
+    sakura_lua
+    Jolt
+    RmlUi::Core
+)
 if(UNIX)
     target_link_libraries(sakura_core PUBLIC m dl)
 endif()
@@ -50,9 +87,14 @@ if(MSVC)
     target_compile_options(sakura_core PRIVATE /W4 /permissive-)
 else()
     target_compile_options(sakura_core PRIVATE -Wall -Wextra -Wpedantic)
+    set_source_files_properties(
+        src/engine/AudioDeviceOgg.cpp
+        src/engine/RmlUiSystem.cpp
+        PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -Wno-unused-function -Wno-sign-compare -Wno-missing-field-initializers -Wno-pedantic"
+    )
 endif()
 
-# StudioCherno/Walnut + Dear ImGui Docking Library & SakuraEditor
+# 5. StudioCherno/Walnut + Dear ImGui Docking Library & SakuraEditor
 add_library(sakura_walnut STATIC
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
@@ -104,12 +146,13 @@ if(SAKURA_BUILD_VULKAN_DEMO)
         find_program(SAKURA_GLSLANG NAMES glslangValidator
             HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
         if(NOT SAKURA_GLSLC AND NOT SAKURA_GLSLANG)
-            message(FATAL_ERROR "Vulkan and GLFW were found, but neither glslc nor glslangValidator is available. Install the Vulkan SDK or configure with -DSAKURA_BUILD_VULKAN_DEMO=OFF.")
+            message(FATAL_ERROR "Vulkan and GLFW were found, but neither glslc nor glslangValidator is available.")
         endif()
 
         file(GLOB SAKURA_SHADER_FILES CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.vert"
-            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.frag")
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.frag"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.comp")
         set(SAKURA_SPIRV_FILES)
         foreach(SHADER ${SAKURA_SHADER_FILES})
             get_filename_component(SHADER_NAME ${SHADER} NAME)

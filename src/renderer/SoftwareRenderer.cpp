@@ -293,12 +293,14 @@ void drawBadgeText(ImageRGBA8& img, int startX, int startY, const std::string& t
             case 'G': return {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E};
             case 'H': return {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
             case 'I': return {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E};
+            case 'J': return {0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C};
             case 'K': return {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11};
             case 'L': return {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F};
             case 'M': return {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11};
             case 'N': return {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
             case 'O': return {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
             case 'P': return {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10};
+            case 'Q': return {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D};
             case 'R': return {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11};
             case 'S': return {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E};
             case 'T': return {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
@@ -308,10 +310,18 @@ void drawBadgeText(ImageRGBA8& img, int startX, int startY, const std::string& t
             case 'X': return {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11};
             case 'Y': return {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
             case 'Z': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+            case '0': return {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
             case '1': return {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E};
             case '2': return {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F};
             case '3': return {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E};
             case '4': return {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02};
+            case '5': return {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E};
+            case '6': return {0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E};
+            case '7': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08};
+            case '8': return {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
+            case '9': return {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E};
+            case '.': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+            case '*': return {0x00, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x00};
             case '+': return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
             case '-': return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
             case '/': return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
@@ -667,6 +677,13 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
     if (settings.hairMeadowMesh != nullptr && !settings.hairMeadowMesh->indices.empty()) {
         appendRawWorldMesh(*settings.hairMeadowMesh, 3u, false); // Moonlit cloth/meadow toon response
     }
+    if (settings.extraOpaqueWorldMeshes != nullptr) {
+        for (const MeshData& wm : *settings.extraOpaqueWorldMeshes) {
+            if (!wm.indices.empty()) {
+                appendRawWorldMesh(wm, 99u, false); // Vertex-colored neutral anime world/prop toon material
+            }
+        }
+    }
     if (settings.extraAdditiveVfxMeshes != nullptr) {
         for (const MeshData& pm : *settings.extraAdditiveVfxMeshes) {
             if (!pm.indices.empty()) {
@@ -753,16 +770,36 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                         floorCol = mix(floorCol, Vec3{0.38f, 0.46f, 0.64f}, majorGrid);
                         floorCol += Vec3{0.42f, 0.78f, 1.0f} * (ringOuter * 0.72f + ringInner * 0.48f + runeSpokes);
 
-                        // Water-mirror reflection of anime sky
-                        const float ripple = std::sin(radial * 16.0f - settings.elapsedSeconds * 3.8f) * 0.02f;
+                        // Water-mirror reflection of anime sky + Hybrid BVH Ray-Traced Scene Reflection!
+                        const float ripple = std::sin(radial * 16.0f - settings.elapsedSeconds * 3.8f) * 0.015f;
                         const Vec3 floorN = normalize(Vec3{ripple, 1.0f, ripple * 0.7f});
                         const Vec3 reflDir = normalize(rayDir - 2.0f * dot(rayDir, floorN) * floorN);
                         const float fresnel = std::pow(1.0f - saturate(-rayDir.y), 2.8f);
                         const Vec3 skyRefl = evaluateAnimeSky(reflDir, keyDir, mood, settings.elapsedSeconds);
-                        floorCol = mix(floorCol, skyRefl * 0.85f, clamp(0.18f + 0.52f * fresnel, 0.0f, 0.68f));
+                        Vec3 mirrorCol = skyRefl * 0.85f;
+                        const std::uint32_t raySeed = (x * 1973u + y * 9277u + 89123u) | 1u;
+                        if (settings.enableHybridRayTracing && settings.hybridRayBvh != nullptr && !settings.hybridRayBvh->empty()) {
+                            Vec3 rtReflCol{};
+                            float rtHitDist = 0.0f;
+                            if (settings.hybridRayBvh->traceGlossyReflection(
+                                    hitPos + Vec3{0.0f, 0.008f, 0.0f}, reflDir, 18.0f, rtReflCol, rtHitDist)) {
+                                const float distFade = 1.0f - smoothstep(2.5f, 12.0f, rtHitDist);
+                                const float shadedRefl = 0.45f + 0.55f * saturate(dot(floorN, keyDir));
+                                mirrorCol = mix(mirrorCol, rtReflCol * shadedRefl, distFade * 0.88f);
+                            }
+                        }
+                        floorCol = mix(floorCol, mirrorCol, clamp(0.24f + 0.54f * fresnel, 0.0f, 0.76f));
 
-                        // Shadow Map PCF + Wicked Engine Analytical Capsule Soft Shadows!
+                        // Shadow Map PCF + Hybrid BVH Soft Sun Shadows + RTAO + Clustered Point Lights!
                         float shadow = shadowMap.samplePcf(hitPos, true);
+                        float rtao = 1.0f;
+                        if (settings.enableHybridRayTracing && settings.hybridRayBvh != nullptr && !settings.hybridRayBvh->empty()) {
+                            const float rtShadow = settings.hybridRayBvh->traceSoftSunShadow(
+                                hitPos + Vec3{0.0f, 0.012f, 0.0f}, {0.0f, 1.0f, 0.0f}, keyDir, 0.028f, raySeed, 2);
+                            shadow = std::min(shadow, rtShadow);
+                            rtao = settings.hybridRayBvh->traceAmbientOcclusion(
+                                hitPos + Vec3{0.0f, 0.012f, 0.0f}, {0.0f, 1.0f, 0.0f}, 0.95f, raySeed, 2);
+                        }
                         float capOcc = 1.0f;
                         if (capsuleStrength > 0.01f) {
                             for (const anime::CapsuleOccluder& cap : capsules) {
@@ -770,7 +807,11 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                             }
                             shadow = std::min(shadow, lerp(1.0f, capOcc, capsuleStrength));
                         }
-                        floorCol *= lerp(0.36f, 1.0f, shadow);
+                        floorCol *= lerp(0.32f, 1.0f, shadow) * lerp(0.55f, 1.0f, rtao);
+                        if (settings.clusteredLights != nullptr) {
+                            floorCol += settings.clusteredLights->evaluateClusterLights(
+                                hitPos, {0.0f, 1.0f, 0.0f}, view, x, y, rw, rh, 0.1f, 80.0f) * 0.65f;
+                        }
 
                         const float alpha = saturate(0.72f * fade);
                         col = mix(col, floorCol, alpha);
@@ -807,10 +848,19 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         }
     }
 
+    MaterialUniform worldNeutralMat{};
+    worldNeutralMat.baseColorFactor = {1.0f, 1.0f, 1.0f, 1.0f};
+    worldNeutralMat.shadeColorFactor = {0.62f, 0.56f, 0.74f, 0.86f};
+    worldNeutralMat.rimColorFactor = {0.88f, 0.72f, 0.96f, 2.2f};
+    worldNeutralMat.emissiveFactor = {0.0f, 0.0f, 0.0f, 0.05f};
+    worldNeutralMat.flags = {2u, 0u, 1u, 0u};
+
     auto shadeFragment = [&](const PreparedTriangle& tri, Vec3 worldPos, Vec3 N, Vec2 uv, Vec4 vCol,
                              Vec3& outShadeOnly, float& outAlpha, anime::VrmSurfaceCategory& outCat,
                              anime::VrmAlphaMode& outAlphaMode, float& outCutoff) -> Vec3 {
-        const MaterialUniform& mat = rig.scene.materials[tri.materialIndex].uniform;
+        const MaterialUniform& mat = (tri.materialIndex < rig.scene.materials.size())
+            ? rig.scene.materials[tri.materialIndex].uniform
+            : worldNeutralMat;
         outAlpha = 1.0f;
         outCat = anime::VrmSurfaceCategory::Generic;
         outAlphaMode = anime::VrmAlphaMode::Opaque;
@@ -884,7 +934,15 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                                              outCat == anime::VrmSurfaceCategory::EyeWhite ||
                                              outCat == anime::VrmSurfaceCategory::FaceBrow ||
                                              outCat == anime::VrmSurfaceCategory::FaceLashLine);
-        const float shadow = isUnshadowedEyeFeature ? 1.0f : shadowMap.samplePcf(worldPos, true);
+        float shadow = isUnshadowedEyeFeature ? 1.0f : shadowMap.samplePcf(worldPos, true);
+        float rtAmbientOcc = 1.0f;
+        if (!isUnshadowedEyeFeature && !tri.isCharacter && settings.enableHybridRayTracing &&
+            settings.hybridRayBvh != nullptr && !settings.hybridRayBvh->empty()) {
+            const std::uint32_t sSeed = static_cast<std::uint32_t>(std::abs(worldPos.x * 4096.0f) + std::abs(worldPos.z * 8192.0f)) | 1u;
+            const float rts = settings.hybridRayBvh->traceSoftSunShadow(worldPos, N, keyDir, 0.02f, sSeed, 1);
+            shadow = std::min(shadow, rts);
+            rtAmbientOcc = settings.hybridRayBvh->traceAmbientOcclusion(worldPos, N, 0.75f, sSeed, 2);
+        }
         const float ndotl = dot(N, keyDir) - shadowBiasMaskB;
         const float toony = clamp(mat.shadeColorFactor.w, 0.0f, 0.99f);
         const float shift = mat.emissiveFactor.w;
@@ -1003,7 +1061,12 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         const Vec3 rimCol{mat.rimColorFactor.x, mat.rimColorFactor.y, mat.rimColorFactor.z};
         finalRgb += rimCol * (rimInt * 0.34f * lerp(0.35f, 1.0f, shading));
 
-        // Emissive contribution (spirit katana blade core)
+        // Emissive contribution (spirit katana blade core) + RTAO + Clustered Forward+ Point Lights
+        finalRgb *= lerp(0.58f, 1.0f, rtAmbientOcc);
+        if (settings.clusteredLights != nullptr) {
+            finalRgb += baseShaded * settings.clusteredLights->evaluateClusterLights(
+                worldPos, N, view, rw / 2u, rh / 2u, rw, rh, 0.1f, 80.0f) * 0.85f;
+        }
         finalRgb += Vec3{mat.emissiveFactor.x, mat.emissiveFactor.y, mat.emissiveFactor.z} * 1.35f;
 
         if (blushOverlay > 0.01f) {
@@ -1604,6 +1667,20 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                 projectToScreen(viewProj, transformPoint(rig.lastRootMatrix, ik->endPos), fw, fh, pEnd)) {
                 drawLine2D(out, pRoot, pMid, {0.82f, 0.48f, 1.0f, 0.92f}, 2.2f);
                 drawLine2D(out, pMid, pEnd, {0.82f, 0.48f, 1.0f, 0.92f}, 2.2f);
+            }
+        }
+    }
+
+    // 9b. Optional Funnel-Smoothed NavMesh A* Path Visualization!
+    if (settings.navPathDebug != nullptr && settings.navPathDebug->size() >= 2u) {
+        const float fw = static_cast<float>(outW);
+        const float fh = static_cast<float>(outH);
+        for (std::size_t i = 0u; i + 1u < settings.navPathDebug->size(); ++i) {
+            Vec2 a2d{}, b2d{};
+            if (projectToScreen(viewProj, (*settings.navPathDebug)[i] + Vec3{0.0f, 0.06f, 0.0f}, fw, fh, a2d) &&
+                projectToScreen(viewProj, (*settings.navPathDebug)[i + 1u] + Vec3{0.0f, 0.06f, 0.0f}, fw, fh, b2d)) {
+                drawLine2D(out, a2d, b2d, {0.25f, 1.0f, 0.72f, 0.95f}, 2.8f);
+                drawLine2D(out, a2d - Vec2{4.0f, 0.0f}, a2d + Vec2{4.0f, 0.0f}, {1.0f, 0.92f, 0.32f, 1.0f}, 3.2f);
             }
         }
     }

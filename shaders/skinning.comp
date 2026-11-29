@@ -1,0 +1,71 @@
+#version 450
+
+// Parallel GPU Compute Skinning + VRM Facial Morph Target Accumulation + Smooth-Normal Transform
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuVertex {
+    vec4 posUvX;       // xyz = pos, w = uv.x
+    vec4 nrmUvY;       // xyz = nrm, w = uv.y
+    vec4 colorMask;    // rgb = outline R/G/B channel masks, a = alpha
+    uvec4 joints;
+    vec4 weights;
+    vec4 smoothNormal; // xyz = gapless baked outline normal
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer RestVertices {
+    GpuVertex verts[];
+} srcBuf;
+
+layout(std430, set = 0, binding = 1) writeonly buffer SkinnedVertices {
+    GpuVertex verts[];
+} dstBuf;
+
+layout(std430, set = 0, binding = 2) readonly buffer JointPalette {
+    mat4 joints[];
+} skinBuf;
+
+layout(std430, set = 0, binding = 3) readonly buffer MorphDeltas {
+    vec4 deltas[]; // pairs of (posDelta, nrmDelta)
+} morphBuf;
+
+layout(std430, set = 0, binding = 4) readonly buffer ActiveMorphs {
+    uvec2 pairs[]; // x = targetIndex, y = floatBitsToUint(weight)
+} activeMorphBuf;
+
+layout(push_constant) uniform SkinningPC {
+    uint vertexCount;
+    uint skinOffset;
+    uint morphDeltaOffset;
+    uint activeMorphCount;
+} pc;
+
+void main() {
+    uint vid = gl_GlobalInvocationID.x;
+    if (vid >= pc.vertexCount) return;
+
+    GpuVertex v = srcBuf.verts[vid];
+    vec3 pos = v.posUvX.xyz;
+    vec3 nrm = v.nrmUvY.xyz;
+    vec3 smNrm = v.smoothNormal.xyz;
+
+    for (uint m = 0u; m < pc.activeMorphCount; ++m) {
+        uvec2 pair = activeMorphBuf.pairs[m];
+        float w = uintBitsToFloat(pair.y);
+        uint baseIdx = (pc.morphDeltaOffset + pair.x * pc.vertexCount + vid) * 2u;
+        pos += morphBuf.deltas[baseIdx].xyz * w;
+        nrm += morphBuf.deltas[baseIdx + 1u].xyz * w;
+    }
+
+    mat4 skinMat =
+        v.weights.x * skinBuf.joints[pc.skinOffset + v.joints.x] +
+        v.weights.y * skinBuf.joints[pc.skinOffset + v.joints.y] +
+        v.weights.z * skinBuf.joints[pc.skinOffset + v.joints.z] +
+        v.weights.w * skinBuf.joints[pc.skinOffset + v.joints.w];
+
+    mat3 nrmMat = mat3(skinMat);
+    GpuVertex outV = v;
+    outV.posUvX.xyz = (skinMat * vec4(pos, 1.0)).xyz;
+    outV.nrmUvY.xyz = normalize(nrmMat * nrm);
+    outV.smoothNormal.xyz = normalize(nrmMat * smNrm);
+    dstBuf.verts[vid] = outV;
+}

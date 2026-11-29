@@ -34,12 +34,6 @@ void writeU32LE(std::vector<std::uint8_t>& out, std::uint32_t v) {
 
 } // namespace
 
-AudioEngine::AudioEngine() {
-    reverbCombDelayL_.assign(2205u, 0.0f);
-    reverbCombDelayR_.assign(2417u, 0.0f);
-    recentMixedMono_.assign(256u, 0.0f);
-}
-
 bool AudioEngine::loadWavFromMemory(const std::uint8_t* bytes, std::size_t size, SoundResource& outSound) {
     if (bytes == nullptr || size < 44u) {
         return false;
@@ -351,6 +345,7 @@ void AudioEngine::mixFrame(float dt, anime::ExpressionComponent* driveExpression
         static_cast<std::size_t>(std::max(dt, 1.0f / 120.0f) * mixRate), 256u, 1024u);
 
     std::vector<float> voiceCapture(frameSamples, 0.0f);
+    std::vector<float> stereoOut(frameSamples * 2u, 0.0f);
     recentMixedMono_.assign(frameSamples, 0.0f);
 
     const float reverbFeedback = (reverbPreset_ == AudioReverbPreset::ShrineCourtyard ||
@@ -404,8 +399,14 @@ void AudioEngine::mixFrame(float dt, anime::ExpressionComponent* driveExpression
         reverbCombDelayR_[iR] = mixR + wetR * reverbFeedback;
         ++reverbCursor_;
 
-        recentMixedMono_[s] = clamp((mixL + mixR + (wetL + wetR) * 0.22f) * 0.5f, -1.0f, 1.0f);
+        const float outL = clamp(mixL + wetL * 0.22f, -1.0f, 1.0f);
+        const float outR = clamp(mixR + wetR * 0.22f, -1.0f, 1.0f);
+        stereoOut[s * 2u + 0u] = outL;
+        stereoOut[s * 2u + 1u] = outR;
+        recentMixedMono_[s] = (outL + outR) * 0.5f;
     }
+
+    pushStereoToHardwareRing(stereoOut.data(), frameSamples);
 
     analyzeFormantLipSync(voiceCapture, mixRate);
 

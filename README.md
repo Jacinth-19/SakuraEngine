@@ -1,44 +1,46 @@
-# SakuraEngine
+# SakuraEngine v0.4.0 — Game-Ready Anime 3D Engine (Vulkan 1.2 + Jolt Physics v5 + RmlUi 6.2 + Walnut IDE)
 
-SakuraEngine is an experimental C++20 / Vulkan 1.2 anime rendering, character simulation, and **StudioCherno/Walnut Dear ImGui Docking IDE** (`SakuraWalnutEditor`) inspired by **Wicked Engine**, *Genshin Impact* / *Honkai: Star Rail* character shading, and *Guilty Gear* stylized action animation.
+![SakuraEngine Live Production Showcase](docs/renders/00_sakura_live_showcase.gif)
 
-It loads and drives a real CC0 **VRM** anime heroine (**Victoria Rubin**, `assets/models/Victoria_Rubin.vrm` — 20,721 unique vertices, 28,928 triangles, 16 MToon materials, 28 embedded PNG textures, 55 humanoid bones, 41 facial morph targets, and 16 Verlet spring-bone groups) across both its multi-threaded C++20 HDR reference frame-graph (`SakuraStudioCLI` / `SakuraWalnutEditor`) and synchronized GLSL 450 Vulkan shader pipeline (`shaders/`).
+**SakuraEngine v0.4.0** is a C++20 / Vulkan 1.2 stylized 3D action game engine, character simulation runtime, and **StudioCherno/Walnut Dear ImGui Docking IDE** (`SakuraWalnutEditor`) combining **Wicked Engine**-inspired production architecture (**Bindless GPU-Driven Culling, SAH BVH Ray-Tracing, Jolt Physics v5, Chunked Splatmap Terrain + JobSystem Streaming, Compute Skinning + Animation State Machines, NavMesh Funnel A* + Crowd AI, `miniaudio` + Ogg Vorbis Streaming, and GGPO Rollback Netcode**) with AAA anime rendering (*Genshin Impact* / *Honkai: Star Rail* **256x256 2D SDF Face Shadows**, **Stencil See-Through Bangs**, **Kajiya-Kay + MatCap Angel Ring**, *Guilty Gear* **Foreshortening & Motion-Smear**) and an HTML/CSS reactive anime HUD powered by **RmlUi 6.2**.
+
+It loads and drives a real CC0 **VRM** anime heroine (**Victoria Rubin**, `assets/models/Victoria_Rubin.vrm` — 20,721 unique vertices, 28,928 triangles, 16 MToon materials, 28 embedded PNG textures, 55 humanoid bones, 41 facial morph targets, and 16 Verlet spring-bone groups) across both its multi-threaded C++20 HDR + Hybrid BVH frame-graph (`SakuraStudioCLI` / `SakuraWalnutEditor`) and synchronized GLSL 450 Vulkan graphics + compute shader pipeline (`shaders/`).
 
 ---
 
-## Real VRM Character, AAA Anime Rendering & Walnut IDE Showcase
+## Visual Showcase (`v0.4.0` Production Engine + AAA Anime Rendering + Walnut IDE)
 
-### 1. Real VRM Hero Showcase (`1280x720` 2x2-SSAA)
-Real **Victoria Rubin VRM** rendered with **256x256 2D SDF Face Threshold Shadows**, **Stencil-Masked See-Through Bangs (`alpha = 0.44`)**, **Kajiya-Kay Dual-Shift + View-Space `Matcap_RimHair` Angel Ring**, **Gapless Smooth-Normal Inverted-Hull Outlines**, **Kuwahara Painterly Sky/Shrine Filtering**, **Capsule Ground Shadows**, **Wicked `RibbonTrail` Spirit Katana**, and **EmittedParticleSystem** sakura blossoms.
+### 1. Hybrid SAH BVH Ray-Tracing + Jolt Physics v5 + Highland Terrain + RmlUi 6.2 HTML/CSS HUD (`1280x720` 2x2-SSAA)
+Full **Phase-4 game-ready stage** (`Vermilion Torii Highlands`) uniting **SAH BVH Ray-Traced Soft Sun Shadows, Ambient Occlusion (RTAO) & Glossy Water-Mirror Shrine Reflections**, **Jolt Physics v5** dynamic wooden crates, tumbling sakura pillars & spirit orbs blasted by a katana shockwave impulse, **Multi-Biome Chunked Splatmap Terrain LODs**, and a live **RmlUi 6.2** HTML/CSS data-bound anime combat HUD (`assets/ui/sakura_hud.rml` + `sakura_hud.rcss` with reactive HP/Spirit gauges, `17 HITS! SSS` combo badge, and dialogue banner).
 
-![SakuraEngine Real VRM Hero Showcase](docs/renders/01_sakura_hero_showcase.png)
+![Hybrid BVH Ray-Tracing, Jolt Physics v5, Highland Terrain, and RmlUi 6.2 HUD](docs/renders/09_hybrid_bvh_raytracing_jolt_rmlui.png)
 
-### 2. Close-Up Portrait: 2D SDF Face Map, Stencil See-Through Brows/Eyes & FFT/MFCC Lip-Sync (`1280x720` 2x2-SSAA)
-Demonstrates **#1 2D SDF Face Threshold Shadowing** (smooth cheek/nose shadow transition interpolated by `(dot(headForward, lightDir), dot(headRight, lightDir))`), **#2 Stencil-Masked See-Through Eyes & Brows (`0x01`, `alpha = 0.42`)** clearly revealing Victoria's eyebrows and upper eyelashes through overlapping front hair bangs, **#3 Depth-Offset Screen-Space Hair-to-Face Cast Fringe Shadows** (`L_view.xy * offset`), **#4 Kajiya-Kay Dual-Shift + `Matcap_RimHair` Angel Ring**, and **#7 Real-Time 512-pt Radix-2 FFT / 13-MFCC Formant Lip-Sync** (`[Uu] F1=346Hz F2=1169Hz`).
+### 2. 4-Way Production Engine Subsystem Breakdown (`1280x720` 2x2-SSAA)
+Quadrant breakdown of the Phase-4 runtime: **(1)** **SAH BVH Glossy Water-Mirror Floor + RTAO + Ray-Traced Soft Shadows**, **(2)** **Jolt Physics v5** rigid-body shockwave simulation (`CharacterVirtual` capsule + convex/box/sphere bodies), **(3)** **Multi-Biome Highland Terrain LODs + Walkable NavMesh Funnel-Smoothed A\* Path**, and **(4)** **Interactive 3D Viewport Ray-Picked Transform Gizmo (`X`/`Y`/`Z` axis hover/drag + `UndoHistory`)**.
 
-![Close-Up VRM Portrait with SDF Face Shadow, Stencil Bangs, Fringe Shadow and MFCC Lip-Sync](docs/renders/02_wicked_expressions_portrait.png)
+![4-Way Production World, Jolt Physics, NavMesh A* and 3D Gizmo Breakdown](docs/renders/10_production_world_navmesh_gizmo_quad.png)
 
-### 3. *Guilty Gear*-Style Perspective-Foreshortening, Motion-Smear & Manga Speed-Lines (`1280x720` 2x2-SSAA)
-Demonstrates **#6 Camera-Axis Non-Uniform Perspective-Foreshortening Bone Modifiers** (enlarging the foreground sword hand and katana along the camera ray for punchy anime visual impact) + **Trailing-Edge Motion-Vector Smear-Frame Vertex Extrusion**, paired with high-wind VRM `secondaryAnimation` Verlet spring-bone chains, **45°-Rotated Manga Halftone Shadow Screentones**, and **Radial Manga Speed-Lines**.
+### 3. StudioCherno/Walnut Dear ImGui Docking Anime Game IDE (`1920x1080`)
+Live `SakuraWalnutEditor` workspace featuring interactive **3D Viewport Ray-Picked Translate/Rotate/Scale Gizmos** + `Ctrl+Z` / `Ctrl+Y` **`UndoHistory`**, one-click **`Katana Shockwave!`** Jolt Physics impulse testing, live **RmlUi 6.2 HTML/CSS HUD** toggle, **512-pt FFT + 13-MFCC `F1`/`F2` Formant Lip-Sync** vowel meters, **Lua 5.4 Coroutine REPL**, **`.sakupak` Archive Builder**, and **GGPO Rollback / Reliable UDP** telemetry.
 
-![Guilty Gear Foreshortening, Smear Bone Modifiers, SpringBones and Speed-Lines](docs/renders/03_sunset_wind_springbones_action.png)
+![Walnut Editor Main Workspace with RmlUi HUD, Jolt Physics, BVH RT and 3D Gizmos](docs/renders/05_walnut_editor_main_workspace.png)
 
-### 4. Anime Post-Process FX Suite & 2-Frame Critical-Hit "Impact Frames" (`1280x720` 2x2-SSAA)
-4-way comparison of **#8 Anime Post-Process FX Suite**: **(1)** Variance-minimizing 4-quadrant **Kuwahara Painterly Filter** on distant sky/shrine + rotated **Halftone Shadow Screentones**, **(2)** **Radial Manga Speed-Lines** + prismatic aura, **(3)** **Impact Frame #1** (stark luminance-threshold black-and-white slash burst), and **(4)** **Impact Frame #2** (2nd-frame inverted black-to-white polarity flash).
-
-![Anime Post-Process FX Suite and 2-Frame Impact Flash Breakdown](docs/renders/08_anime_postfx_impact_quad.png)
-
-### 5. StudioCherno/Walnut Dear ImGui Docking Anime IDE (`1920x1080`)
-Live `SakuraWalnutEditor` workspace inspecting `Victoria_Rubin.vrm`, real-time **512-pt FFT + 13-MFCC `F1`/`F2` Formant Lip-Sync** vowel meters (`Aa`, `Ih`, `Uu`, `Ee`, `Oh`), **256x256 SDF Face / Stencil Bang / Hair Fringe Shadow / Kajiya-Kay + MatCap Ring / Smooth-Normal Outline** controls, **ArcSys Foreshortening & Motion-Smear** toggles, **Lua 5.4 Coroutine REPL**, **`.sakupak` Archive Builder**, and **POSIX UDP Multiplayer Replication**.
-
-![Walnut Editor Main Workspace](docs/renders/05_walnut_editor_main_workspace.png)
-
-### 6. Visual Anime ShaderGraph Node Editor & Audio FFT Lip-Sync Sequencer (`1920x1080`)
-Node-based anime shader authoring (`SakuraToonSkin_SDF`, `CelestialHair_KajiyaAngelRing`, `SpiritKatana_VoronoiAura`) with live GLSL 450 code generation, 3D audio mix waveform, and real-time Formant FFT spectrum histogram alongside the live VRM viewport.
+### 4. Visual Anime ShaderGraph Node Editor & Audio FFT Lip-Sync Sequencer (`1920x1080`)
+Node-based anime shader authoring (`SakuraToonSkin_SDF`, `CelestialHair_KajiyaAngelRing`, `SpiritKatana_VoronoiAura`) with live GLSL 450 compilation, keyframe animation & audio lip-sync sequencer, and Formant FFT spectrum histogram alongside the live BVH + RmlUi 3D viewport.
 
 ![Walnut ShaderGraph and Sequencer](docs/renders/06_walnut_shadergraph_and_sequencer.png)
 
-### 7. Additional Technical Breakdowns (`1280x720` 2x2-SSAA)
+### 5. Real VRM Hero & Close-Up Portrait: 256x256 2D SDF Face Map, Stencil Bangs & MFCC Lip-Sync (`1280x720` 2x2-SSAA)
+
+| Real VRM Hero Showcase (`Victoria_Rubin.vrm`) | 2D SDF Face Shadow + Stencil Bangs (`0x01`) + MFCC Lip-Sync |
+| :---: | :---: |
+| ![SakuraEngine Real VRM Hero Showcase](docs/renders/01_sakura_hero_showcase.png) | ![Close-Up VRM Portrait with SDF Face Shadow and Stencil Bangs](docs/renders/02_wicked_expressions_portrait.png) |
+
+### 6. *Guilty Gear* Foreshortening/Smear, Manga Screentones, Speed-Lines & 2-Frame Impact Flash (`1280x720` 2x2-SSAA)
+
+| Camera-Axis Bone Foreshortening + Motion-Smear + Speed-Lines | Kuwahara Painterly Filter, Screentones & 2-Frame Impact Flash |
+| :---: | :---: |
+| ![Guilty Gear Foreshortening, Smear Bone Modifiers and Speed-Lines](docs/renders/03_sunset_wind_springbones_action.png) | ![Anime Post-Process FX Suite and 2-Frame Impact Flash Breakdown](docs/renders/08_anime_postfx_impact_quad.png) |
 
 | Moonlit Shrine VFX + Screentones + Speed-Lines | 4-Pass Frame-Graph & VRM SpringBone/Collider Gizmos |
 | :---: | :---: |
@@ -46,78 +48,53 @@ Node-based anime shader authoring (`SakuraToonSkin_SDF`, `CelestialHair_KajiyaAn
 
 ---
 
-## Core AAA Anime Systems Implemented
+## Architecture Overview: Closing the Production Engine Gaps
 
-1. **Real Binary glTF 2.0 / VRM Character Pipeline + 2D SDF Face Threshold Shadow Maps (`VrmCharacterAsset.hpp`)**
-   - Dependency-light binary GLB / VRM 0.0 & 1.0 loader with `stb_image` embedded PNG texture decoding, 162-joint linear blend skinning, 41 facial morph targets, 55 mapped humanoid bones, and 16 Verlet `secondaryAnimation` spring-bone groups (`Victoria_Rubin.vrm`, CC0).
-   - Replaces raw face triangle normals on `FaceSkin` with a **`256x256` 2D Signed-Distance-Field (SDF) Face Threshold Map** (`SdfFaceThresholdMap::evaluateShadow`), mirrored across the sagittal plane from `dot(headRight, L_horiz)` and thresholded by `0.5 - 0.5 * dot(headForward, L_horiz)` (*Genshin Impact* / *Honkai: Star Rail* technique) for smooth, crease-free cheek and nose cel shadows at every light angle.
-2. **Stencil-Masked "See-Through" Eyes & Brows Over Hair Bangs (`SoftwareRenderer.cpp`)**
-   -Deterministic submesh priority draws `FaceSkin` -> `EyeWhite` / `EyeIris` / `FaceLashLine` / `FaceBrow` / `EyeHighlight` (writing stencil bit `0x01` and caching eye/brow radiance) -> `HairFrontBang`, which blends over stenciled eye/lash/brow pixels at configurable `alpha = 0.35–0.55` without full order-independent transparency overhead.
-3. **Depth-Offset Screen-Space Hair-to-Face Cast Fringe Shadows (`SoftwareRenderer.cpp`)**
-   - Writes `HairFrontBang` and `HairBack` depths into a dedicated `hairDepthMask` + linear distance buffer and samples `hairDepthMask` offset along view-space light direction `(L_view.xy * pixelOffset)` on `FaceSkin` (`stencil & 0x02`) to cast crisp, non-swimming fringe shadows onto the forehead and upper cheeks.
-4. **Kajiya-Kay Dual-Shift Specular + View-Dependent MatCap "Angel Ring" (`SoftwareRenderer.cpp`, `shaders/vrm.frag`)**
-   - Combines a tight primary white Kajiya-Kay tangent-shifted highlight (`shift1`) with a wider secondary rose-violet shifted highlight (`shift2` modulated by VRM's embedded root-to-tip strand specular noise map `F00_000_Hair_00_spe`) plus view-space normal lookup `(N_view.xy * 0.5 + 0.5)` into VRM's embedded `Matcap_RimHair` sphere-add texture.
-5. **Per-Vertex Smooth-Normal Baking & Vertex-Color Channel Masks for Gapless Inverted-Hull Outlines (`bakeSmoothOutlineNormalsAndMasks`)**
-   - Spatial-hash welds coincident positions (`1e-4m` grid) at load time to average area-weighted face normals across UV seams and hard bevel edges (both on VRM meshes and the hard-edged katana blade), paired with baked per-vertex channel masks (`R` = outline width scale from `_OutlineWidthTexture` + silhouette taper, `G` = clip-space Z-bias for inner linework, `B` = shadow threshold bias).
-6. **Perspective-Foreshortening & Smear-Frame Bone Modifiers (`ArcSysBoneSmearModifier`)**
-   - *Guilty Gear*-inspired non-uniform camera-axis scale matrix `I + (s - 1) d d^T + (p - 1)(I - d d^T)` applied around active foreground limb pivots (`rightLowerArm`, `rightHand`, and attached weapon), paired with trailing-edge vertex extrusion along per-vertex frame-to-frame velocity (`dot(n, -vHat) > 0`) during fast slashes.
-7. **Real-Time Audio 512-Point Radix-2 FFT / 13-MFCC & `F1`–`F2` Formant Phoneme Classifier (`AudioSystem.cpp`)**
-   - Pre-emphasis (`1 - 0.97 z^-1`) + 512-sample Hann window + in-place Cooley-Tukey Radix-2 FFT + 20-band triangular Mel filterbank (`80–7600 Hz`) + 13-coefficient DCT-II MFCC vector + `F1` (`220–980 Hz`) / `F2` (`900–2950 Hz`) formant peak/centroid tracker classifying Japanese vowels (`Aa`, `Ih`, `Uu`, `Ee`, `Oh`) with coarticulation smoothing directly into `ExpressionComponent` (zero random phoneme cycling).
-8. **Anime Post-Process FX Suite (`SoftwareRenderer.cpp`, `shaders/post.frag`)**
-   - Depth-gated 4-quadrant variance-minimizing **Kuwahara Painterly Filter** on distant sky/architecture (`depth > 3.6m`, Makoto Shinkai gouache aesthetic), **45°-Rotated Manga Halftone Shadow Screentones**, **Radial Manga Action Speed-Lines**, and **2-Frame Stark/Inverted Threshold "Impact Frames"**.
+SakuraEngine v0.4.0 upgrades every subsystem from prototype vertical slice into a cohesive game-ready C++20 architecture:
+
+| Capability | Subsystem & Headers | Key Implementation Details |
+| :--- | :--- | :--- |
+| **1. Bindless RHI, Hi-Z Culling & Hybrid BVH Ray-Tracing** | `BindlessRayTracing.hpp`, `shaders/gpu_cull_hiz.comp`, `shaders/hybrid_raytrace.comp` | `BindlessDescriptorTable` (`VK_EXT_descriptor_indexing` slot registry), GPU frustum + hierarchical-Z (`HiZPyramid`) occlusion culling generating `DrawIndexedIndirectCommand` streams, `16x9x24` **Clustered Forward+ Light Grid** (up to 256 dynamic point/spot lights), and 12-bin **Surface-Area-Heuristic (`SceneBVH`)** ray-traced soft shadows, ambient occlusion (RTAO), and glossy water-mirror reflections. |
+| **2. Real Rigid-Body, Character & Ragdoll Physics** | `JoltPhysicsSystem.hpp` (`third_party/JoltPhysics`) | Full **Jolt Physics v5** integration: static shrine/terrain colliders, dynamic convex/box/sphere rigid bodies, **`JPH::CharacterVirtual`** anime capsule controller (walkable slope limits, step-up stairs, gravity, jump), 5-part articulated ragdoll (`SwingTwistConstraint`), world raycasts (`castRayClosest`), and katana shockwave radial impulses. |
+| **3. Multi-Biome Terrain LODs & JobSystem Streaming** | `WorldTerrainStreaming.hpp` | Work-stealing multi-threaded **`JobSystem`** (`dispatch` / `parallelFor` / `wait`), async chunk streamer, and **`ChunkedTerrainWorld`** with 4-layer splatmap blending (shrine stone, sakura grass, mossy cliff, blossom snow), bilinear height/normal queries, and distance-driven `LOD0`/`LOD1`/`LOD2` grid simplification + edge skirts. |
+| **4. Compute Skinning & Animation State Machines** | `AnimStateMachine.hpp`, `shaders/skinning.comp` | Parallel **`GpuComputeSkinningDispatcher`** (morph targets + 4-joint LBS + ArcSys foreshortening/motion-smear extrusion) + cross-fading **`AnimationStateMachine`** with 1D locomotion blend-spaces (`Idle` -> `Run`), upper-body combat bone-mask layering, root-motion delta extraction, and frame notify callbacks (katana hitbox / VFX / SFX cues). |
+| **5. Walkable NavMesh, Funnel A\* & Crowd AI** | `NavMeshAI.hpp` | **`NavMeshBuilder`** extracting walkable polygons (`slope <= maxWalkableSlopeDeg`) with shared-edge portals, **`NavMeshQuery::findSmoothPath`** (heuristic A\* + Simple Stupid Funnel string-pulling + Laplacian corner smoothing), and **`AICrowdSystem`** steering/separation agents. |
+| **6. Native OS Audio (`miniaudio`) & Ogg Vorbis** | `AudioSystem.hpp`, `AudioDeviceOgg.cpp` | Vendored **`miniaudio.h`** hardware playback backend (PulseAudio / PipeWire / ALSA / WASAPI / CoreAudio with automatic headless Null-backend fallback in CI), **`stb_vorbis.c`** compressed `.ogg` Vorbis decoder/streamer, Schroeder reverb, and real-time **512-pt Radix-2 FFT + 13-MFCC `F1`/`F2` formant lip-sync**. |
+| **7. GGPO Rollback Netcode & Reliable UDP** | `Networking.hpp`, `Networking.cpp` | **`ReliableUdpEndpoint`** (sequence/ACK/32-bit `ackBitfield`, RTT EWMA, MTU slicing/reassembly), client-side input ring prediction + authoritative server reconciliation, **`RollbackSession<FightingSimState>`** (GGPO-style state ring buffer, remote input misprediction detection, deterministic rollback & fast-forward resimulation), and **`SnapshotInterpolationBuffer`**. |
+| **8. 3D Viewport Ray-Picked Gizmos & Undo** | `ViewportGizmoUndo.hpp`, `SakuraWalnutEditor.cpp` | Screen-to-world camera ray generation, SAH BVH entity ray-picking, interactive 3D **`Translate` / `Rotate` / `Scale`** handle hit-testing & plane-projected dragging inside `SakuraWalnutEditor`, plus reversible **`UndoHistory`** (`Ctrl+Z` / `Ctrl+Y`). |
+| **9. In-Game HTML/CSS Reactive UI (`RmlUi 6.2`)** | `RmlUiSystem.hpp`, `assets/ui/sakura_hud.{rml,rcss}` | Full **RmlUi 6.2 Core** integration with custom `stb_truetype` embedded OpenType font engine (`Roboto-Regular`, zero external font file dependency), custom RGBA8 software/texture `RenderInterface`, and reactive **`combat_hud`** data model (`{{hero_name}}`, `{{hp_pct}}`, `{{spirit_pct}}`, `{{combo_hits}}`, `{{dialogue_line}}`). |
 
 ---
 
-## Honest Production-Readiness Gap Analysis: What SakuraEngine Still Lacks Compared to Wicked Engine
+## Core AAA Anime Rendering Techniques Retained & Integrated
 
-While SakuraEngine implements authentic algorithms for stylized VRM character rendering, Verlet spring-bones, node-based shader compilation, FFT/MFCC lip-sync, Lua 5.4 coroutines, localhost UDP packets, and a docked Walnut/ImGui toolset, **it is an educational/research vertical-slice prototype — NOT yet a battle-tested commercial game engine on par with Turánszki János's [Wicked Engine](https://github.com/Turanszkij/WickedEngine)**. Building and shipping a full commercial 3D game on SakuraEngine today would immediately hit the following concrete engineering gaps:
-
-### 1. GPU-Driven RHI, Bindless Rendering & Hardware Feature Breadth
-- **What Wicked Engine has**: Production DirectX 12 and Vulkan 1.3 backends with bindless descriptors (`Shader Model 6.6`), GPU-driven frustum + Hi-Z occlusion culling, mesh shaders, async compute queues, PSO caching/pre-warming, variable-rate shading, hardware ray-tracing (`VK_KHR_acceleration_structure` / DXR shadows, reflections, ambient occlusion, path tracer), DDGI (Dynamic Diffuse Global Illumination), clustered forward+ / tiled light culling for thousands of dynamic lights, virtual textures, and console/swapchain HDR10 output.
-- **What SakuraEngine currently lacks**: SakuraEngine's showcase media and headless Walnut viewport rely on a CPU multi-threaded tile rasterizer (`SoftwareRenderer.cpp`) with a single directional shadow map (`1024x1024`) and fixed mood lights, while its `VulkanRenderer.cpp` path is a traditional single-queue forward/post pipeline without bindless descriptors, GPU occlusion culling, cascaded shadow maps (CSM), clustered lighting, hardware ray-tracing, or SPIR-V pipeline cache management. Complex scenes with 500k+ triangles or dozens of shadow-casting lights will bottleneck immediately on CPU skinning and draw submission.
-
-### 2. Real Rigid-Body, Character Controller & Ragdoll Physics (`Jolt Physics`)
-- **What Wicked Engine has**: Full integration of **Jolt Physics** supporting convex hulls, triangle-mesh static collision, character controllers (`Capsule` step-up, slope limits, moving platforms), ragdoll articulated constraints, vehicles, buoyancy, soft-body cloth, raycasts/shape-casts, and deterministic fixed-timestep stepping.
-- **What SakuraEngine currently lacks**: SakuraEngine has **zero rigid-body or world collision physics engine**. It only implements custom Verlet `SpringBone` hair/skirt chains against analytic sphere/capsule/plane character colliders and simple two-bone analytic foot IK. You cannot walk a character across arbitrary level geometry, resolve wall/stairs collisions, shoot physics raycasts against world meshes, or simulate rigid bodies.
-
-### 3. World Scale: Terrain, Foliage, Volumetric Clouds, Water & Streaming
-- **What Wicked Engine has**: Multi-biome clipmap/chunked terrain with virtual splatmaps, ocean/water FFT simulation with refraction, volumetric ray-marched clouds + atmospheric sky scattering, lightmap baking, planar reflections, decals, impostors, automatic LOD generation (`meshoptimizer`), and asynchronous background asset/level streaming via a lock-free fiber/job system.
-- **What SakuraEngine currently lacks**: SakuraEngine's stage is a small, in-memory courtyard scene loaded synchronously on startup. There is no terrain system, no HLOD/mesh simplification pipeline, no texture mip-streaming or BCn/ASTC block-compressed GPU texture pipeline (textures are decoded via `stb_image` into uncompressed RGBA8), no decals, and no asynchronous scene streaming.
-
-### 4. Animation State Machines, Root Motion & Full-Body Rigging
-- **What Wicked Engine has**: Full glTF skinning on GPU compute shaders (morph targets + 8-bone LBS + tangent recomputation), animation blend trees, cross-fading state machines, layered upper/lower-body masks, root motion extraction, and constraint solvers (`Aim`, `CopyTransform`, `FABRIK`).
-- **What SakuraEngine currently lacks**: Skinning and VRM morph target blending currently execute on the CPU (`VrmCharacterAsset::updateAndSkinToScene`). There is no visual Animation State Machine / Blend-Space 2D locomotion graph, no root-motion extractor, no upper/lower body bone masking, and no inertialization blending between gameplay states.
-
-### 5. Navigation Meshes, AI Pathfinding & Gameplay Framework
-- **What Wicked Engine has**: Recast/Detour-grade navigation mesh generation, pathfinding queries, crowd avoidance, spatial octree/BVH scene queries (frustum, box, raypicking), and rich camera/input controllers (gamepad, XInput/SDL, touch, deadzones, action remapping).
-- **What SakuraEngine currently lacks**: Zero NavMesh baking or A* pathfinding, no spatial acceleration structure (BVH/Octree) for fast world ray-picking or entity queries, and no cross-platform gamepad/action-mapping input layer.
-
-### 6. Production Audio Hardware Backend & Compressed Streaming
-- **What Wicked Engine has**: Low-latency native OS audio output (`XAudio2` on Windows, `SDL2`/`FAudio` on Linux) with lock-free ring buffers, Ogg Vorbis / Opus streaming for long music tracks, HRTF spatialization, and submix effect chains.
-- **What SakuraEngine currently lacks**: `AudioEngine` mixes PCM buffers, Schroeder reverb, and 512-point FFT/MFCC formant lip-sync in memory and serializes `.wav` files, **but does not open a hardware OS audio device (`ALSA`/`PulseAudio`/`PipeWire`/`WASAPI`)** for real-time speaker output or microphone capture, nor does it stream compressed `.ogg`/`.opus` music from disk.
-
-### 7. Production Multiplayer Netcode & Security
-- **What Wicked Engine / commercial engines require**: Client-side prediction, server reconciliation, entity snapshot interpolation/extrapolation buffers, delta-compressed bitstreams, packet fragmentation/reliability channels (ENet / GameNetworkingSockets), lag compensation, and NAT traversal / DTLS encryption.
-- **What SakuraEngine currently lacks**: `Networking.cpp` is a minimal raw non-blocking POSIX UDP socket sending fixed unencrypted avatar structs on localhost without reliability channels, congestion control, client-side prediction, rollback, or snapshot jitter buffering.
-
-### 8. Production Editor Workflows (`Wicked Editor` vs `SakuraWalnutEditor`)
-- **What Wicked Editor has**: Interactive 3D viewport ray-picked translate/rotate/scale gizmos (`ImGuizmo`-class manipulation), multi-selection, scene serialization/deserialization of every component to disk, prefab instancing, shader hot-reload, GPU timestamp profiler flamegraphs, terrain sculpting brushes, and multi-platform standalone game export.
-- **What SakuraEngine currently lacks**: `SakuraWalnutEditor` provides genuine Dear ImGui Docking panels, inspector sliders, live Lua 5.4 execution, ShaderGraph GLSL generation, and `.sakupak` archive building, **but lacks interactive 3D mouse ray-picking/dragging of gizmos inside the viewport**, multi-entity prefab workflows, asset hot-reloading, and one-click standalone game executable bundling.
+1. **Binary glTF 2.0 / VRM 0.0 & 1.0 Loader + `256x256` 2D SDF Face Threshold Shadow Maps** (`VrmCharacterAsset.hpp`) — Smooth, artifact-free cheek/nose cel transitions mirrored across `(dot(headForward, L), dot(headRight, L))`.
+2. **Stencil-Masked "See-Through" Eyes & Brows Over Hair Bangs (`0x01`)** —Deterministic submesh pass blends front hair bangs at configurable `alpha = 0.35–0.55` over stenciled eye/lash/brow pixels.
+3. **Depth-Offset Screen-Space Hair-to-Face Cast Fringe Shadows** — Projects crisp view-space light-offset bang shadows onto the forehead and upper cheeks.
+4. **Kajiya-Kay Dual-Shift Specular + View-Space `Matcap_RimHair` Angel Ring** — Dual tangent-shifted anisotropic strand highlights + VRM sphere-add MatCap ring.
+5. **Spatial-Hash Gapless Smooth-Normal Baking & Channel-Packed Outline Masks** — Eliminates split-edge cracks on hard bevels and UV seams for inverted-hull outlines.
+6. ***Guilty Gear* Camera-Axis Perspective Foreshortening & Motion-Vector Smear Extrusion** (`ArcSysBoneSmearModifier`).
+7. **Anime Post-Process FX Suite** (`SoftwareRenderer.cpp`, `shaders/post.frag`) — Depth-gated 4-quadrant **Kuwahara Painterly Filter**, **45°-Rotated Manga Halftone Screentones**, **Radial Speed-Lines**, **2-Frame Stark/Inverted Impact Frames**, and **AgX HDR Tone-Mapping**.
 
 ---
 
 ## Build, Test & Regenerate All Showcase Media
+
+SakuraEngine builds cleanly out-of-the-box with CMake 3.20+ and a C++20 compiler (all dependencies — **Jolt Physics v5**, **RmlUi 6.2**, **Lua 5.4.7**, **StudioCherno/Walnut**, **Dear ImGui Docking**, **`miniaudio`**, and **`stb`** — are vendored directly under `third_party/`):
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -V
 
-# Render all 5 Studio CLI showcase shots (01..04, 08) at 1280x720 2x2-SSAA:
+# Render all 7 Studio CLI showcase shots (01..04, 08, 09, 10) at 1280x720 2x2-SSAA:
 ./build/SakuraStudioCLI --render-suite docs/renders
 
 # Capture the 2 Walnut 1920x1080 IDE workspaces (05, 06) + Moonlit VFX shot (07):
 ./build/SakuraWalnutEditor --capture-suite docs/renders
+
+# Render the multi-frame animated sequence for 00_sakura_live_showcase.gif:
+./build/SakuraStudioCLI --render-gif-frames /tmp/sakura_gif_frames
 ```
 
 ---
@@ -125,15 +102,19 @@ ctest --test-dir build --output-on-failure -V
 ## Repository Layout
 
 ```text
-assets/models/             CC0 Victoria_Rubin.vrm (20.7K verts, 16 MToon mats, 28 PNGs, 41 morphs) + license
-include/sakura/core/       aligned GPU std140 contracts, math/quaternion types, scene & smooth-normal mesh data
-include/sakura/anime/      VRM 0.0/1.0 binary loader, 256x256 SDF face map, smooth-normal baker, ArcSys smear, rig
-include/sakura/engine/     ECS/animation, VFX, ShaderGraph, 512-pt FFT/MFCC audio lip-sync, Lua 5.4, UDP, packager
-include/sakura/editor/     StudioCherno/Walnut Dear ImGui Docking Anime IDE (SakuraEditorLayer)
-include/sakura/renderer/   multi-threaded C++20 HDR renderer (SDF face, stencil bangs, fringe shadow, Kuwahara, AgX)
-src/                       core, anime, engine subsystems, Walnut editor, Studio CLI, and Vulkan 1.2 backend
-third_party/               StudioCherno/Walnut, Dear ImGui 1.93 (docking), Lua 5.4.7, and stb_image.h
-shaders/                   GLSL 450 shaders (smooth-normal outline, SDF face, MatCap angel ring, Kuwahara, impact FX)
-tests/                     automated unit & integration tests (VRM, SDF face, smooth normals, FFT/MFCC, Walnut IDE)
-docs/renders/              8 lossless showcase PNGs (01..08) generated directly by the engine & Walnut IDE
+assets/
+  models/                  CC0 Victoria_Rubin.vrm (20.7K verts, 16 MToon mats, 28 PNGs, 41 morphs) + license
+  ui/                      RmlUi 6.2 HTML/CSS Anime Combat HUD (sakura_hud.rml, sakura_hud.rcss)
+include/sakura/
+  core/                    aligned std140 contracts, math/quaternions, scene & smooth-normal mesh types
+  anime/                   VRM 0.0/1.0 loader, 256x256 SDF face map, smooth-normal baker, ArcSys smear, rig
+  engine/                  Bindless/Hi-Z/BVH-RT, Jolt Physics v5, Terrain+JobSystem, Compute Skinning+AnimFSM,
+                           NavMesh A*+Crowd AI, miniaudio+Ogg+FFT/MFCC, GGPO Rollback UDP, RmlUi 6.2, Lua 5.4
+  editor/                  StudioCherno/Walnut Docking IDE + 3D Viewport Ray-Picked Gizmos & UndoHistory
+  renderer/                multi-threaded C++20 HDR + Hybrid SAH BVH renderer & Vulkan 1.2 backend
+src/                       core, anime, Phase 1–4 engine subsystems, Walnut editor, Studio CLI, Vulkan RHI
+shaders/                   GLSL 450 graphics + compute shaders (gpu_cull_hiz.comp, hybrid_raytrace.comp, skinning.comp)
+third_party/               JoltPhysics v5, RmlUi 6.2 Core, Walnut, Dear ImGui, Lua 5.4.7, miniaudio, stb
+tests/                     automated unit & integration test suite (sakura_core_tests covering Phases 1–4)
+docs/renders/              animated showcase GIF (00) + 10 lossless showcase PNGs (01..10)
 ```

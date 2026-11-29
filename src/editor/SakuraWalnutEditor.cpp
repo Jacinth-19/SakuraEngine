@@ -136,7 +136,31 @@ void SakuraEditorLayer::OnAttach() {
     bgmInstId_ = audio_.createInstance(kotoSnd, AudioSubmixType::Music, true, false);
     audio_.play(voiceInstId_);
     audio_.play(bgmInstId_);
-    lua_.backlog().post(BackLogLevel::Audio, "Loaded 3 WAV streams (Voice Formant Lip-Sync, Spirit Slash SFX, Shrine Koto BGM).", 0.0f);
+    audio_.startHardwareDevice(44100u, true);
+    lua_.backlog().post(BackLogLevel::Audio,
+        "miniaudio [" + audio_.hardwareBackendName() + "] + stb_vorbis Ogg streamer + 3 WAV streams online.", 0.0f);
+
+    // 4b. Initialize Phase-4 World Terrain, Jolt Physics v5, NavMesh A* Crowd, SAH BVH & RmlUi 6.2 HUD!
+    terrainWorld_.updateStreaming(viewportSettings_.camera.position, jobSystem_);
+    cachedTerrainMesh_ = terrainWorld_.buildCombinedResidentMesh();
+    cachedToriiMesh_ = buildVermilionToriiMesh();
+
+    joltPhysics_.buildDefaultShrinePhysicsArena(&cachedTerrainMesh_);
+    joltPhysics_.stepSimulation(1.0f / 60.0f, 1);
+
+    navMesh_.buildFromMesh(cachedTerrainMesh_, {
+        {{-2.15f, 0.0f, -2.95f}, 0.45f},
+        {{ 2.15f, 0.0f, -2.95f}, 0.45f},
+        {{-0.90f, 0.0f,  0.42f}, 0.35f},
+        {{ 0.96f, 0.0f,  0.36f}, 0.35f}});
+    aiCrowd_.addAgent({-1.85f, 0.0f, -1.95f}, {1.65f, 0.0f, 1.35f}, 2.4f, AIAgentBehavior::PatrolShrine);
+    activeNavPath_ = navMesh_.findSmoothPath({-1.85f, 0.0f, -1.95f}, {0.95f, 0.0f, 1.15f});
+
+    viewportSettings_.enableHybridRayTracing = true;
+    rmlHud_.initialize(static_cast<int>(viewportSettings_.width), static_cast<int>(viewportSettings_.height));
+    AnimeHudDataModel hudInit{};
+    hudInit.animState = animStateName(animFsm_.currentState());
+    rmlHud_.updateDataModel(hudInit, simTime_);
 
     // 5. Initialize ShaderGraph Presets + Compile GLSL 450
     shaderGraphs_.push_back(ShaderGraph::makeAnimeSkinSdfPreset());
@@ -197,6 +221,7 @@ void SakuraEditorLayer::OnAttach() {
 }
 
 void SakuraEditorLayer::OnDetach() {
+    audio_.stopHardwareDevice();
     network_.stop();
 }
 
@@ -247,16 +272,70 @@ void SakuraEditorLayer::RefreshViewportRender() {
     }
     const MeshData meadowMesh = meadowHair_.buildMesh();
 
+    std::vector<MeshData> worldOpaqueMeshes;
+    if (showTerrainAndShrine_) {
+        worldOpaqueMeshes.push_back(cachedTerrainMesh_);
+        worldOpaqueMeshes.push_back(cachedToriiMesh_);
+        const auto& snaps = joltPhysics_.bodySnapshots();
+        worldOpaqueMeshes.push_back(buildJoltRigidBodiesVisualMesh(snaps.data(), snaps.size()));
+    }
+
+    // Rebuild SAH BVH for Hybrid Ray-Traced Soft Shadows, RTAO, Glossy Floor Reflections & Mouse Ray-Picking!
+    sceneBvh_.clear();
+    if (showTerrainAndShrine_) {
+        sceneBvh_.appendMesh(cachedToriiMesh_, Mat4::identity(), {0.88f, 0.19f, 0.22f}, 9000u);
+        if (worldOpaqueMeshes.size() >= 3u) {
+            sceneBvh_.appendMesh(worldOpaqueMeshes[2], Mat4::identity(), {0.82f, 0.56f, 0.34f}, 9001u);
+        }
+    }
+    // Include character silhouette meshes in BVH so water-mirror floor reflects Victoria Rubin!
+    for (std::size_t mi = 0u; mi < rig_.scene.meshes.size(); ++mi) {
+        if (!rig_.scene.meshes[mi].indices.empty()) {
+            sceneBvh_.appendMesh(rig_.scene.meshes[mi], rig_.lastRootMatrix, {0.92f, 0.74f, 0.84f}, static_cast<std::uint32_t>(mi));
+        }
+    }
+    sceneBvh_.buildSAH();
+
+    // Build Clustered Forward+ Light Grid from Jolt glowing Spirit Orbs!
+    const float aspect = static_cast<float>(viewportSettings_.width) / std::max(1.0f, static_cast<float>(viewportSettings_.height));
+    const Mat4 viewMat = lookAt(viewportSettings_.camera.position, viewportSettings_.camera.target, {0.0f, 1.0f, 0.0f});
+    const Mat4 projMat = perspective(radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
+    std::vector<DynamicPointLight> lights{
+        {{-0.58f, 1.35f, 0.68f}, 3.2f, {0.38f, 0.86f, 1.00f}, 1.35f},
+        {{ 0.66f, 1.48f, 0.62f}, 3.2f, {1.00f, 0.52f, 0.78f}, 1.35f},
+    };
+    clusteredLights_.assignLights(lights, viewMat, radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
+
     viewportSettings_.elapsedSeconds = simTime_;
     viewportSettings_.extraAdditiveVfxMeshes = &vfxMeshes;
     viewportSettings_.hairMeadowMesh = &meadowMesh;
+    viewportSettings_.extraOpaqueWorldMeshes = showTerrainAndShrine_ ? &worldOpaqueMeshes : nullptr;
+    viewportSettings_.hybridRayBvh = viewportSettings_.enableHybridRayTracing ? &sceneBvh_ : nullptr;
+    viewportSettings_.clusteredLights = &clusteredLights_;
+    viewportSettings_.navPathDebug = showNavPathOverlay_ ? &activeNavPath_ : nullptr;
 
-    const renderer::ImageRGBA8 frame = swRenderer_.renderFrame(rig_, viewportSettings_);
+    renderer::ImageRGBA8 frame = swRenderer_.renderFrame(rig_, viewportSettings_);
+
+    // Draw interactive 3D Transform Gizmo on selected entity!
+    if (const auto* selTr = ecs_.transforms.get(selectedEntity_)) {
+        viewportGizmo_.operation = static_cast<GizmoOperation>(std::clamp(gizmoMode_, 0, 2));
+        viewportGizmo_.drawOntoImage(frame, projMat * viewMat, selTr->translationLocal);
+    }
+
+    // Composite live RmlUi 6.2 HTML/CSS Anime Action HUD!
+    if (showRmlHudOverlay_) {
+        rmlHud_.renderOverlayOnto(frame);
+    }
+
     viewportImage_->Resize(frame.width, frame.height);
     viewportImage_->SetData(frame.pixels.data());
 
     viewportSettings_.extraAdditiveVfxMeshes = nullptr;
     viewportSettings_.hairMeadowMesh = nullptr;
+    viewportSettings_.extraOpaqueWorldMeshes = nullptr;
+    viewportSettings_.hybridRayBvh = nullptr;
+    viewportSettings_.clusteredLights = nullptr;
+    viewportSettings_.navPathDebug = nullptr;
 }
 
 void SakuraEditorLayer::OnUpdate(float ts) {
@@ -291,8 +370,31 @@ void SakuraEditorLayer::OnUpdate(float ts) {
     audio_.update3D(voiceInstId_, s3d);
     audio_.mixFrame(ts, &rig_.expressions);
 
-    // 4. Step Wicked Anime Rig (SpringBones, Colliders, Humanoid LookAt, Foot IK, RibbonTrail)
+    // 4. Step Jolt Physics v5, AnimStateMachine, NavMesh AI Crowd & Wicked Anime Rig!
+    joltPhysics_.stepCharacterController({0.0f, 0.0f, 0.0f}, false, ts);
+    joltPhysics_.stepSimulation(ts, 1);
+
+    AnimParameters ap{};
+    ap.moveSpeed = 0.0f;
+    ap.onGround = joltPhysics_.characterState().onGround;
+    animFsm_.update(ts, ap);
+    aiCrowd_.updateAgents(ts, navMesh_, {0.0f, 0.0f, 0.0f});
+
     rig_.stepSimulation(ts, simTime_, viewportSettings_.camera.position);
+
+    // Step GGPO Rollback Fighter Simulation + RmlUi Reactive DataModel!
+    PlayerInputCommand localCmd{};
+    localCmd.inputTick = frameCounter_;
+    localCmd.moveX = std::sin(simTime_ * 1.5f) * 0.2f;
+    rollbackNet_.stepLocalFrame(localCmd);
+
+    AnimeHudDataModel hud{};
+    hud.animState = rig_.swordSlashActionMode ? "HeavyFinisher_Smear" : animStateName(animFsm_.currentState());
+    hud.bvhRaysStatus = "SAH BVH (" + std::to_string(sceneBvh_.nodeCount()) + " nodes) + RTAO + Glossy Refl";
+    hud.physicsNavStatus = "Jolt v5 (" + std::to_string(joltPhysics_.telemetry().totalBodies) +
+                           " bodies) + NavMesh (" + std::to_string(navMesh_.polygonCount()) + " tris)";
+    hud.netRollbackStatus = "GGPO Rollback + miniaudio [" + audio_.hardwareBackendName() + "]";
+    rmlHud_.updateDataModel(hud, simTime_);
 
     // 5. Step VFX Emitters & Shrine Blossom HairParticles
     for (auto& em : emitters_) {
@@ -522,19 +624,35 @@ void SakuraEditorLayer::DrawViewportPanel() {
         isPlaying_ = was;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Burst Sparks", ImVec2(96.0f, 0.0f))) {
-        emitters_[1].burst(40, emitters_[1].emitterPosition);
+    if (ImGui::Button("Katana Shockwave!", ImVec2(126.0f, 0.0f))) {
+        joltPhysics_.applyKatanaShockwaveImpulse({0.0f, 0.4f, 0.2f}, 3.5f, 42.0f);
+        joltPhysics_.stepSimulation(1.0f / 30.0f, 2);
+        emitters_[1].burst(48, emitters_[1].emitterPosition);
         RefreshViewportRender();
     }
     ImGui::SameLine();
     ImGui::RadioButton("Move", &gizmoMode_, 0); ImGui::SameLine();
     ImGui::RadioButton("Rotate", &gizmoMode_, 1); ImGui::SameLine();
     ImGui::RadioButton("Scale", &gizmoMode_, 2); ImGui::SameLine();
-    if (ImGui::Checkbox("Wicked Gizmos", &rig_.config.drawDebugGizmos)) {
+    if (ImGui::Checkbox("BVH RT", &viewportSettings_.enableHybridRayTracing)) {
         RefreshViewportRender();
     }
     ImGui::SameLine();
-    if (ImGui::Checkbox("Speed Lines", &viewportSettings_.advancedAnime.radialSpeedLines)) {
+    if (ImGui::Checkbox("RmlUi HUD", &showRmlHudOverlay_)) {
+        RefreshViewportRender();
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Gizmos", &rig_.config.drawDebugGizmos)) {
+        RefreshViewportRender();
+    }
+
+    // Keyboard Undo/Redo shortcuts (Ctrl+Z / Ctrl+Y)
+    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z) && undoHistory_.canUndo()) {
+        undoHistory_.undo();
+        RefreshViewportRender();
+    }
+    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y) && undoHistory_.canRedo()) {
+        undoHistory_.redo();
         RefreshViewportRender();
     }
 
@@ -543,18 +661,63 @@ void SakuraEditorLayer::DrawViewportPanel() {
         const ImVec2 imgPos = ImGui::GetCursorScreenPos();
         ImGui::Image(viewportImage_->GetTextureID(), avail);
 
-        // Sleek HUD overlay pill inside top-left of 3D Viewport
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImVec2 badgeMin(imgPos.x + 10.0f, imgPos.y + 10.0f);
-        const ImVec2 badgeMax(imgPos.x + 432.0f, imgPos.y + 56.0f);
-        dl->AddRectFilled(badgeMin, badgeMax, IM_COL32(14, 15, 24, 205), 5.0f);
-        dl->AddRect(badgeMin, badgeMax, IM_COL32(236, 98, 156, 180), 5.0f);
-        char line1[144], line2[144];
-        std::snprintf(line1, sizeof(line1), "VRM: Victoria Rubin (20.7K vtx / 16 MToon) | SDF Face + Stencil Bangs");
-        std::snprintf(line2, sizeof(line2), "Kuwahara BG + Angel Ring ON | %u VFX Particles | 60.0 FPS",
-                      emitters_[0].getStatistics().aliveCount + emitters_[1].getStatistics().aliveCount + emitters_[2].getStatistics().aliveCount);
-        dl->AddText(ImVec2(badgeMin.x + 8.0f, badgeMin.y + 6.0f), IM_COL32(252, 205, 228, 255), line1);
-        dl->AddText(ImVec2(badgeMin.x + 8.0f, badgeMin.y + 26.0f), IM_COL32(155, 228, 255, 255), line2);
+        // Interactive 3D Viewport Mouse Ray-Picking & 3D Axis Handle Dragging + UndoHistory!
+        if (ImGui::IsItemHovered() || viewportGizmo_.isDragging()) {
+            const ImVec2 mp = ImGui::GetMousePos();
+            const Vec2 localMouse{
+                (mp.x - imgPos.x) * (static_cast<float>(viewportSettings_.width) / std::max(1.0f, avail.x)),
+                (mp.y - imgPos.y) * (static_cast<float>(viewportSettings_.height) / std::max(1.0f, avail.y))};
+            const Vec2 vpPx{static_cast<float>(viewportSettings_.width), static_cast<float>(viewportSettings_.height)};
+            const float aspect = vpPx.x / std::max(1.0f, vpPx.y);
+            const Mat4 vpMat = perspective(radians(viewportSettings_.camera.verticalFovDeg), aspect, 0.1f, 80.0f) *
+                               lookAt(viewportSettings_.camera.position, viewportSettings_.camera.target, {0.0f, 1.0f, 0.0f});
+
+            rmlHud_.processMouseMove(static_cast<int>(localMouse.x), static_cast<int>(localMouse.y));
+            viewportGizmo_.operation = static_cast<GizmoOperation>(std::clamp(gizmoMode_, 0, 2));
+
+            if (auto* selTr = ecs_.transforms.get(selectedEntity_)) {
+                viewportGizmo_.hoveredAxis = viewportGizmo_.hitTestHandles(localMouse, vpPx, vpMat, selTr->translationLocal);
+
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    if (viewportGizmo_.hoveredAxis != GizmoAxis::None) {
+                        TransformSnapshot initSnap{selTr->translationLocal, {0.0f, 0.0f, 0.0f}, selTr->scaleLocal};
+                        viewportGizmo_.beginDrag(viewportGizmo_.hoveredAxis, localMouse, initSnap);
+                    } else {
+                        // Unproject 3D picking ray against SAH SceneBVH!
+                        const Ray pickRay = SceneBVH::unprojectScreenRay(localMouse.x, localMouse.y, vpPx.x, vpPx.y, inverse(vpMat));
+                        const RayHit hit = sceneBvh_.raycastClosest(pickRay);
+                        if (hit.hit) {
+                            selectedEntity_ = (hit.entityOrInstanceId >= 9000u) ? rootStageEntity_ : heroineEntity_;
+                            RefreshViewportRender();
+                        }
+                    }
+                }
+
+                if (viewportGizmo_.isDragging() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    const TransformSnapshot cur = viewportGizmo_.updateDrag(localMouse, vpPx, vpMat);
+                    selTr->translationLocal = cur.position;
+                    selTr->rotationLocal = quatFromEulerXYZ(cur.eulerRadians);
+                    selTr->scaleLocal = cur.scale;
+                    ecs_.updateHierarchy();
+                    RefreshViewportRender();
+                }
+
+                if (viewportGizmo_.isDragging() && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                    const TransformSnapshot fin = viewportGizmo_.updateDrag(localMouse, vpPx, vpMat);
+                    const Entity targetEnt = selectedEntity_;
+                    const std::string entName = ecs_.names.get(targetEnt) ? ecs_.names.get(targetEnt)->name : "Entity";
+                    viewportGizmo_.endDragAndCommit(entName, fin, [this, targetEnt](const TransformSnapshot& s) {
+                        if (auto* t = ecs_.transforms.get(targetEnt)) {
+                            t->translationLocal = s.position;
+                            t->rotationLocal = quatFromEulerXYZ(s.eulerRadians);
+                            t->scaleLocal = s.scale;
+                            ecs_.updateHierarchy();
+                        }
+                    }, undoHistory_);
+                    RefreshViewportRender();
+                }
+            }
+        }
     }
 
     ImGui::End();
@@ -861,6 +1024,21 @@ void SakuraEditorLayer::DrawProjectAndNetworkPanel() {
     if (!net.recentRpcLog.empty()) {
         ImGui::TextColored(ImVec4(0.98f, 0.82f, 0.48f, 1.0f), "%s", net.recentRpcLog.back().c_str());
     }
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.62f, 0.96f, 0.78f, 1.0f), "Phase-4 Production Runtime");
+    ImGui::Text("Jolt v5: %u bodies (%u active) | BVH: %zu tris",
+                joltPhysics_.telemetry().totalBodies,
+                joltPhysics_.telemetry().activeDynamicBodies,
+                sceneBvh_.triangleCount());
+    ImGui::Text("Terrain LODs: %u/%u/%u | NavMesh: %zu polys",
+                terrainWorld_.telemetry().lod0Count,
+                terrainWorld_.telemetry().lod1Count,
+                terrainWorld_.telemetry().lod2Count,
+                navMesh_.polygonCount());
+    ImGui::Text("RmlUi 6.2: %u draws (%u tris) | Undo: %zu",
+                rmlHud_.stats().drawCalls,
+                rmlHud_.stats().trianglesSubmitted,
+                undoHistory_.count());
     ImGui::End();
 }
 

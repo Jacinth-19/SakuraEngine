@@ -10,13 +10,20 @@
 #include "Walnut/Layer.h"
 
 #include "sakura/anime/WickedAnimeRig.hpp"
+#include "sakura/editor/ViewportGizmoUndo.hpp"
+#include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AssetPackaging.hpp"
 #include "sakura/engine/AudioSystem.hpp"
+#include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/ECSAnimation.hpp"
+#include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
+#include "sakura/engine/NavMeshAI.hpp"
 #include "sakura/engine/Networking.hpp"
+#include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/VFXSystem.hpp"
+#include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 
 namespace sakura::editor {
@@ -48,6 +55,11 @@ public:
     AudioEngine& audio() noexcept { return audio_; }
     LuaScriptEngine& lua() noexcept { return lua_; }
     MultiplayerSession& network() noexcept { return network_; }
+    JoltPhysicsWorld& physics() noexcept { return joltPhysics_; }
+    RmlUiSystem& rmlHud() noexcept { return rmlHud_; }
+    SceneBVH& sceneBvh() noexcept { return sceneBvh_; }
+    NavMesh& navMesh() noexcept { return navMesh_; }
+    TerrainWorld& terrain() noexcept { return terrainWorld_; }
     ShaderGraph& activeShaderGraph() noexcept { return shaderGraphs_[activeGraphIdx_]; }
     PackageBuilder& packager() noexcept { return packager_; }
     ProjectSettings& projectSettings() noexcept { return projectSettings_; }
@@ -98,6 +110,27 @@ private:
     char hierarchyFilter_[128] = "";
 
     MultiplayerSession network_;
+    RollbackFighterSession rollbackNet_;
+    ClientPredictionReconciler netPredictor_;
+
+    // Phase-4 Production Engine Subsystems
+    JobSystem jobSystem_{2u};
+    TerrainWorld terrainWorld_;
+    MeshData cachedTerrainMesh_;
+    MeshData cachedToriiMesh_;
+    JoltPhysicsWorld joltPhysics_;
+    AnimStateMachine animFsm_;
+    NavMesh navMesh_;
+    AICrowdSystem aiCrowd_;
+    std::vector<Vec3> activeNavPath_;
+    SceneBVH sceneBvh_;
+    GpuDrivenCuller hizCuller_;
+    ClusteredLightGrid clusteredLights_;
+    RmlUiSystem rmlHud_;
+    ViewportTransformGizmo viewportGizmo_;
+    bool showRmlHudOverlay_ = true;
+    bool showTerrainAndShrine_ = true;
+    bool showNavPathOverlay_ = true;
 
     std::vector<ShaderGraph> shaderGraphs_;
     std::size_t activeGraphIdx_ = 0u;

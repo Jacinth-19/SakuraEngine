@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -88,14 +89,49 @@ struct VoiceLipSyncFrame {
     std::array<float, 32> spectrumBins{};
 };
 
+class OggVorbisStream {
+public:
+    OggVorbisStream();
+    ~OggVorbisStream();
+    OggVorbisStream(const OggVorbisStream&) = delete;
+    OggVorbisStream& operator=(const OggVorbisStream&) = delete;
+
+    bool openMemory(std::vector<std::uint8_t> encodedOggBytes);
+    bool openFile(const std::string& path);
+    void close();
+    void rewind();
+
+    // Streams up to maxFrames of interleaved float PCM [-1..1] on the fly without decoding whole file!
+    std::size_t decodeChunkFrames(float* outInterleaved, std::size_t maxFrames, bool loop = true);
+
+    bool isOpen() const noexcept;
+    std::uint32_t sampleRate() const noexcept;
+    std::uint32_t channels() const noexcept;
+    std::uint64_t totalDecodedFrames() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 class AudioEngine {
 public:
     AudioEngine();
+    ~AudioEngine();
 
-    // RIFF/WAVE (.wav) Importer & Exporter (8/16/24/32-bit PCM & 32-bit IEEE float)
+    // Native OS Hardware Playback/Capture Device via miniaudio (ALSA/Pulse/PipeWire/WASAPI/CoreAudio + Null fallback)
+    bool startHardwareDevice(std::uint32_t sampleRate = 44100u, bool allowHeadlessNullFallback = true);
+    void stopHardwareDevice();
+    bool isHardwareDeviceActive() const noexcept;
+    std::string hardwareBackendName() const;
+    std::uint64_t hardwareCallbackFramesConsumed() const noexcept;
+
+    // RIFF/WAVE (.wav) & Ogg Vorbis (.ogg via stb_vorbis) Importer & Exporter
     static bool loadWavFromMemory(const std::uint8_t* bytes, std::size_t size, SoundResource& outSound);
     static bool loadWavFile(const std::string& path, SoundResource& outSound);
     static bool saveWavFile(const std::string& path, const SoundResource& sound);
+    static bool loadOggVorbisFromMemory(const std::uint8_t* bytes, std::size_t size, SoundResource& outSound);
+    static bool loadOggVorbisFile(const std::string& path, SoundResource& outSound);
 
     // Built-in procedural anime sound assets (Japanese voice line, Katana spirit slash, Koto shrine chime)
     static SoundResource synthesizeAnimeVoiceLine(); // Formant-synthesized "Sa-ku-ra En-jin Ki-dou!"
@@ -143,6 +179,10 @@ private:
 
     std::vector<float> recentMixedMono_;
     VoiceLipSyncFrame lipSync_{};
+
+    struct HardwareDeviceState;
+    std::unique_ptr<HardwareDeviceState> hwDevice_;
+    void pushStereoToHardwareRing(const float* interleavedStereo, std::size_t frames);
 };
 
 } // namespace sakura

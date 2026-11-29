@@ -133,4 +133,148 @@ private:
     NetworkTelemetry stats_{};
 };
 
+// ============================================================================
+// Phase-4 Production Multiplayer Netcode:
+//   1. Reliable / Fragmented Sliding-Window UDP Channel (32-packet ACK bitmask)
+//   2. Client-Side Prediction + Authoritative Server Reconciliation
+//   3. GGPO-Style Rollback & Deterministic Frame Resimulation (Anime Fighters!)
+//   4. Snapshot Jitter Buffer Interpolation
+// ============================================================================
+struct ReliableChannelStats {
+    std::uint32_t packetsSent{0};
+    std::uint32_t packetsAcked{0};
+    std::uint32_t retransmissions{0};
+    std::uint32_t fragmentsReassembled{0};
+};
+
+class ReliableUdpChannel {
+public:
+    static constexpr std::size_t kMaxFragmentPayload = 900u;
+
+    void queueReliableMessage(const std::vector<std::uint8_t>& payload, float currentTimeSec);
+    void transmitPending(const NetworkSocket& sock, const NetworkConnection& dest, float currentTimeSec);
+    // Feeds raw UDP datagram; populates outMessages whenever complete/reassembled reliable messages arrive
+    void processIncomingDatagram(const std::uint8_t* bytes, std::size_t len,
+                                 std::vector<std::vector<std::uint8_t>>& outMessages);
+
+    ReliableChannelStats stats() const noexcept { return stats_; }
+    std::uint16_t remoteAckSequence() const noexcept { return remoteHighestSeq_; }
+
+private:
+    struct OutgoingPacket {
+        std::uint16_t seq{0};
+        std::uint16_t msgId{0};
+        std::uint8_t fragIndex{0};
+        std::uint8_t fragTotal{1};
+        float lastSentTime{-10.0f};
+        bool acked{false};
+        std::vector<std::uint8_t> payload;
+    };
+    struct ReassemblySlot {
+        std::uint8_t fragTotal{0};
+        std::uint8_t receivedCount{0};
+        std::vector<std::vector<std::uint8_t>> parts;
+    };
+
+    std::uint16_t nextSeq_{1};
+    std::uint16_t nextMsgId_{1};
+    std::uint16_t remoteHighestSeq_{0};
+    std::uint32_t remoteAckBits_{0};
+    bool hasRemoteSeq_{false};
+
+    std::vector<OutgoingPacket> pendingOut_;
+    std::vector<std::pair<std::uint16_t, ReassemblySlot>> reassembly_;
+    ReliableChannelStats stats_{};
+};
+
+struct PlayerInputCommand {
+    std::uint32_t inputTick{0};
+    float moveX{0.0f};
+    float moveZ{0.0f};
+    std::uint8_t buttonsMask{0}; // bit0=Jump, bit1=Slash, bit2=Dash
+    float dtSeconds{1.0f / 60.0f};
+};
+
+struct PredictedKinematicState {
+    std::uint32_t tick{0};
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    Vec3 velocity{0.0f, 0.0f, 0.0f};
+
+    static PredictedKinematicState stepDeterministic(const PredictedKinematicState& prev,
+                                                     const PlayerInputCommand& cmd) noexcept;
+};
+
+class ClientPredictionReconciler {
+public:
+    PredictedKinematicState recordAndPredictInput(const PlayerInputCommand& cmd);
+    // Reconciles against authoritative server snapshot & replays unacknowledged inputs!
+    PredictedKinematicState reconcileWithServer(const PredictedKinematicState& authoritativeServerState);
+
+    const PredictedKinematicState& currentState() const noexcept { return predicted_; }
+    std::uint32_t reconciliationCount() const noexcept { return reconciliations_; }
+    std::size_t pendingUnackedInputs() const noexcept { return unackedInputs_.size(); }
+
+private:
+    PredictedKinematicState predicted_{};
+    std::vector<PlayerInputCommand> unackedInputs_;
+    std::uint32_t reconciliations_{0};
+};
+
+struct FighterFrameState {
+    std::uint32_t frame{0};
+    Vec3 p1Pos{-1.0f, 0.0f, 0.0f};
+    Vec3 p2Pos{ 1.0f, 0.0f, 0.0f};
+    int p1Hp{1000};
+    int p2Hp{1000};
+    int comboCounter{0};
+};
+
+class RollbackFighterSession {
+public:
+    static constexpr std::size_t kMaxRollbackFrames = 64u;
+
+    RollbackFighterSession();
+
+    // Advances local simulation 1 frame (predicting P2's input as repeat-last until real P2 packet arrives)
+    FighterFrameState stepLocalFrame(const PlayerInputCommand& p1LocalInput);
+
+    // Injects authoritative P2 input for a past frame; triggers instant rollback + deterministic resimulation if mispredicted!
+    bool receiveRemoteInput(std::uint32_t frame, const PlayerInputCommand& actualP2Input);
+
+    FighterFrameState currentState() const noexcept { return current_; }
+    std::uint32_t totalRollbacks() const noexcept { return rollbackEvents_; }
+    std::uint32_t totalResimulatedFrames() const noexcept { return resimulatedFrames_; }
+
+    static FighterFrameState simulateDeterministicFrame(const FighterFrameState& prev,
+                                                        const PlayerInputCommand& p1,
+                                                        const PlayerInputCommand& p2) noexcept;
+
+private:
+    struct FrameRecord {
+        FighterFrameState stateBefore{};
+        PlayerInputCommand p1{};
+        PlayerInputCommand p2{};
+        bool p2Confirmed{false};
+    };
+    std::array<FrameRecord, kMaxRollbackFrames> history_{};
+    FighterFrameState current_{};
+    PlayerInputCommand lastKnownP2_{};
+    std::uint32_t rollbackEvents_{0};
+    std::uint32_t resimulatedFrames_{0};
+};
+
+class SnapshotJitterBuffer {
+public:
+    explicit SnapshotJitterBuffer(float interpolationDelaySec = 0.050f)
+        : delaySec_(interpolationDelaySec) {}
+
+    void pushSnapshot(const AnimeAvatarNetState& snap);
+    AnimeAvatarNetState sampleSmooth(float currentClientTimeSec) const noexcept;
+    std::size_t bufferedCount() const noexcept { return buffer_.size(); }
+
+private:
+    float delaySec_{0.050f};
+    std::vector<AnimeAvatarNetState> buffer_;
+};
+
 } // namespace sakura
