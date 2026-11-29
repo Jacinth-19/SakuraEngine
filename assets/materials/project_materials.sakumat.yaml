@@ -1,0 +1,66 @@
+sakura_materials_version: 0.8.0
+materials:
+  - uid: uid://mat_100
+    name: Mat_SakuraPorcelainSkin
+    shader_graph: SakuraToonSkin_SDF
+    transparent: false
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _BaseColor: [1, 0.800000012, 0.74000001, 1]
+  - uid: uid://mat_101
+    name: Mat_CelestialIndigoHair
+    shader_graph: CelestialHair_KajiyaAngelRing
+    transparent: false
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _HairColor: [0.150000006, 0.200000003, 0.479999989, 1]
+  - uid: uid://mat_102
+    name: Mat_CrimsonSpiritBlade
+    shader_graph: SpiritKatana_VoronoiAura
+    transparent: false
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _BladeColor: [1, 0.360000014, 0.720000029, 1]
+  - uid: uid://mat_103
+    name: Mat_SciFiCyberHologram
+    shader_graph: SciFi_CyberHologramScanline
+    transparent: true
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _HoloTint: [0.0799999982, 0.939999998, 1, 1]
+  - uid: uid://mat_104
+    name: Mat_SciFiHexForcefield
+    shader_graph: SciFi_PlasmaForcefieldHex
+    transparent: true
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _ShieldColor: [0.200000003, 0.819999993, 1, 1]
+  - uid: uid://mat_105
+    name: Mat_SciFiPhaseDissolve
+    shader_graph: SciFi_PhaseDissolveTeleport
+    transparent: true
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _Cutoff: [0.379999995, 0, 0, 1]
+  - uid: uid://mat_106
+    name: Mat_CampfireEmberFlipbook
+    shader_graph: Nature_FireEmberFlipbook
+    transparent: true
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _FireHotColor: [1, 0.75999999, 0.219999999, 1]
+  - uid: uid://mat_107
+    name: Mat_ShrineLagoonWater
+    shader_graph: Stylized_WaterCausticsFoam
+    transparent: false
+    double_sided: false
+    emission_multiplier: 1
+    overrides:
+      _WaterTint: [0.119999997, 0.660000026, 0.879999995, 1]

@@ -78,7 +78,7 @@ struct RmlGameUiSuite::Impl {
     int totalSpirit{168};
 
     Rml::String gameTitle{"SAKURA SHRINE CHRONICLES"};
-    Rml::String versionBadge{"SakuraEngine v0.7.0 // Vulkan 1.3 + RmlUi 6.2 + Lua 5.4"};
+    Rml::String versionBadge{"SakuraEngine v0.8.0 // Vulkan 1.3 + RmlUi 6.2 + Lua 5.4"};
     Rml::String btnStartGame{ICON_PH_PLAY "  START NEW SHRINE CHRONICLE"};
     Rml::String btnOpenChapters{ICON_PH_BOOK_OPEN "  CHAPTERS & MISSION BRIEFS"};
     Rml::String btnOpenInventory{ICON_PH_BACKPACK "  CHARACTER, RELICS & EXPRESSIONS"};
@@ -126,7 +126,7 @@ struct RmlGameUiSuite::Impl {
     Rml::String vnText{};
     Rml::String dialogueGraphName{"Shrine_Chronicles_Act1_Branching"};
 
-    Rml::String hdrCredits{ICON_PH_CROWN " SAKURA ENGINE v0.7.0 // ARCHITECTURE CREDITS"};
+    Rml::String hdrCredits{ICON_PH_CROWN " SAKURA ENGINE v0.8.0 // ARCHITECTURE CREDITS"};
     Rml::String hdrExit{ICON_PH_WARNING_DIAMOND " CONFIRM SHRINE CHRONICLE EXIT"};
 
     RmlUiRenderStats lastStats{};

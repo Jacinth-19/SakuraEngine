@@ -1,0 +1,10 @@
+scene_name: GoldenSunsetArena
+preset_id: 2
+sky_mood: 1
+sun_flare: true
+entities:
+  - GoldenSunsetArena_Root
+  - Victoria_Heroine_VRM
+  - Astral_Komainu_Boss
+  - Arena_Boundary_Wards
+  - Golden_Sun_Flare_Rig

@@ -152,10 +152,19 @@ public:
     // Builds wireframe debug meshes for all alive hurtboxes (emerald/cyan) and active hitboxes (crimson/amber)
     void appendDebugCapsuleMeshes(std::vector<MeshData>& outOpaqueMeshes) const;
 
-    // Renders crisp world-projected anime damage numbers & enemy HP bars onto an RGBA8 framebuffer
+    // Renders crisp world-projected anime damage numbers, target lock-on reticle & enemy HP bars onto an RGBA8 framebuffer
     void renderWorldOverlayOnto(renderer::ImageRGBA8& targetImage,
                                 const Mat4& viewProjMatrix,
-                                bool drawEnemyHealthBars = true) const;
+                                bool drawEnemyHealthBars = true,
+                                std::uint32_t lockedTargetEntityId = 0u) const;
+
+    // Renders a crisp Unity-style #FF8C1A Orange Selection Silhouette Outline around selected 3D GameObjects!
+    static void drawMeshSelectionSilhouetteOnto(renderer::ImageRGBA8& targetImage,
+                                                const std::vector<MeshData>& selectedMeshes,
+                                                const Mat4& modelMatrix,
+                                                const Mat4& viewProjMatrix,
+                                                Vec4 outlineColor = {1.0f, 0.55f, 0.10f, 1.0f},
+                                                int thicknessPx = 2);
 
 private:
     std::uint32_t nextSwingId_{1u};

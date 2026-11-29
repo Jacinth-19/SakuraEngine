@@ -90,7 +90,7 @@ double SakuraFrameProfiler::smoothedFps() const noexcept {
 GameSuiteDatabase GameSuiteDatabase::createDefault() {
     GameSuiteDatabase db{};
     db.gameTitle = "SAKURA SHRINE CHRONICLES";
-    db.versionBadge = "SakuraEngine v0.6.0 // Vulkan 1.3 + RmlUi 6.2 + Lua 5.4";
+    db.versionBadge = "SakuraEngine v0.8.0 // Vulkan 1.3 + URP ShaderGraph + RmlUi 6.2";
 
     db.chapters = {
         {
@@ -147,11 +147,11 @@ GameSuiteDatabase GameSuiteDatabase::createDefault() {
     };
 
     db.creditsLines = {
-        "SAKURA ENGINE v0.6.0 — OPEN ANIME 3D GAME ENGINE",
-        "Rendering & RHI: Vulkan 1.3 + volk + Bindless + DDGI + Path Tracer + SVGF + CSM + Meshlets + VRS + HDR10",
-        "Character Pipeline: VRM 0.0/1.0 + Topology 2D SDF Face Baker + Full MToon 1.0 + 3-Heroine Party Instancing",
-        "Physics & World: Jolt Physics v5 + SpringBone Collider Bridge + Highland Splatmap Terrain + NavMesh A*",
-        "UI, Scripting & Tools: RmlUi 6.2 HTML/CSS + Lua 5.4 Coroutines + ImNodes + Phosphor Icons + Tracy + YAML",
+        "SAKURA ENGINE v0.8.0 - OPEN ANIME & 3D GAME ENGINE",
+        "Rendering & Shaders: Vulkan 1.3 + Unity URP 72-Node ShaderGraph + Flipbook VFX + Sun Flare",
+        "Character Pipeline: VRM 0.0/1.0 + Humanoid Retargeting + Topology 2D SDF Face + MToon 1.0",
+        "Physics, AI & World: Jolt Physics v5 + GTA VI Living World NPCs + Splatmap Terrain + NavMesh A*",
+        "Studio, Packaging & Crash: Clutter-Free Studio + Defold LiveUpdate Bundler + Crash Email Reporter",
         "Heroine Model: CC0 Victoria Rubin (VRoid / VRM Consortium Community Release)",
     };
 
@@ -165,13 +165,34 @@ std::string YamlAssetSerializer::shaderGraphToYaml(const ShaderGraph& graph) {
     YAML::Emitter out;
     out << YAML::BeginMap;
     out << YAML::Key << "shader_graph" << YAML::Value << graph.name;
-    out << YAML::Key << "version" << YAML::Value << "0.6.0";
+    out << YAML::Key << "version" << YAML::Value << "0.8.0";
+    out << YAML::Key << "is_scifi" << YAML::Value << graph.isSciFiCategory;
+    out << YAML::Key << "blackboard" << YAML::Value << YAML::BeginSeq;
+    for (const auto& prop : graph.blackboard) {
+        out << YAML::BeginMap;
+        out << YAML::Key << "name" << YAML::Value << prop.name;
+        out << YAML::Key << "reference_name" << YAML::Value << prop.referenceName;
+        out << YAML::Key << "type" << YAML::Value << static_cast<std::uint32_t>(prop.type);
+        out << YAML::Key << "value" << YAML::Value << YAML::Flow << YAML::BeginSeq
+            << prop.value.x << prop.value.y << prop.value.z << prop.value.w << YAML::EndSeq;
+        out << YAML::Key << "limits" << YAML::Value << YAML::Flow << YAML::BeginSeq
+            << prop.minLimit << prop.maxLimit << YAML::EndSeq;
+        if (!prop.texturePath.empty()) {
+            out << YAML::Key << "texture_path" << YAML::Value << prop.texturePath;
+        }
+        out << YAML::Key << "exposed" << YAML::Value << prop.exposed;
+        out << YAML::EndMap;
+    }
+    out << YAML::EndSeq;
     out << YAML::Key << "nodes" << YAML::Value << YAML::BeginSeq;
     for (const ShaderNode& n : graph.nodes()) {
         out << YAML::BeginMap;
         out << YAML::Key << "id" << YAML::Value << n.id;
         out << YAML::Key << "type" << YAML::Value << static_cast<std::uint32_t>(n.type);
         out << YAML::Key << "title" << YAML::Value << n.title;
+        if (!n.stringParam.empty()) {
+            out << YAML::Key << "string_param" << YAML::Value << n.stringParam;
+        }
         out << YAML::Key << "pos" << YAML::Value << YAML::Flow << YAML::BeginSeq << n.posX << n.posY << YAML::EndSeq;
         out << YAML::Key << "param0" << YAML::Value << YAML::Flow << YAML::BeginSeq
             << n.param0.x << n.param0.y << n.param0.z << n.param0.w << YAML::EndSeq;
@@ -214,6 +235,26 @@ bool YamlAssetSerializer::shaderGraphFromYaml(const std::string& yamlText, Shade
         if (!root || !root["nodes"]) return false;
         outGraph.clear();
         if (root["shader_graph"]) outGraph.name = root["shader_graph"].as<std::string>();
+        if (root["is_scifi"]) outGraph.isSciFiCategory = root["is_scifi"].as<bool>();
+        if (root["blackboard"] && root["blackboard"].IsSequence()) {
+            for (const YAML::Node& bp : root["blackboard"]) {
+                ShaderBlackboardProperty p{};
+                p.name = bp["name"].as<std::string>("");
+                p.referenceName = bp["reference_name"] ? bp["reference_name"].as<std::string>() : ("_" + p.name);
+                p.type = static_cast<ShaderPinType>(bp["type"].as<std::uint32_t>(0u));
+                if (bp["value"] && bp["value"].size() == 4u) {
+                    p.value = {bp["value"][0].as<float>(), bp["value"][1].as<float>(),
+                               bp["value"][2].as<float>(), bp["value"][3].as<float>()};
+                }
+                if (bp["limits"] && bp["limits"].size() == 2u) {
+                    p.minLimit = bp["limits"][0].as<float>();
+                    p.maxLimit = bp["limits"][1].as<float>();
+                }
+                if (bp["texture_path"]) p.texturePath = bp["texture_path"].as<std::string>();
+                if (bp["exposed"]) p.exposed = bp["exposed"].as<bool>();
+                outGraph.blackboard.push_back(p);
+            }
+        }
 
         std::unordered_map<std::uint32_t, std::uint32_t> idRemap;
         for (const YAML::Node& yn : root["nodes"]) {
@@ -229,6 +270,9 @@ bool YamlAssetSerializer::shaderGraphFromYaml(const std::string& yamlText, Shade
             idRemap[oldId] = newId;
             for (ShaderNode& mut : outGraph.nodesMut()) {
                 if (mut.id == newId) {
+                    if (yn["string_param"]) {
+                        mut.stringParam = yn["string_param"].as<std::string>();
+                    }
                     if (yn["param0"] && yn["param0"].size() == 4u) {
                         mut.param0 = {yn["param0"][0].as<float>(), yn["param0"][1].as<float>(),
                                       yn["param0"][2].as<float>(), yn["param0"][3].as<float>()};

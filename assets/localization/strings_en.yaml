@@ -13,7 +13,7 @@ strings:
   ui.hdr_chapters: "CHAPTER SELECT & TACTICAL MISSION BRIEFS"
   ui.hdr_inventory: "CHARACTER, RELIC LOADOUT & VRM EXPRESSIONS"
   ui.hdr_settings: "PAUSE & GRAPHICS / AUDIO SETTINGS"
-  ui.nav_brand: SAKURA CHRONICLES // v0.7.0 [EN]
+  ui.nav_brand: SAKURA CHRONICLES // v0.8.0 [EN]
   ui.nav_chapters: Chapters
   ui.nav_character: Character
   ui.nav_credits: Credits

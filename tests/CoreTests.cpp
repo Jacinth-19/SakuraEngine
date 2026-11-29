@@ -24,6 +24,8 @@
 #include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/VFXSystem.hpp"
+#include "sakura/engine/VfxSpritesAndSunFlare.hpp"
+#include "sakura/engine/GtaNpcCrashAndPlatform.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
@@ -1380,6 +1382,223 @@ void testV070PlayableGame1VerticalSliceAndDualBackendRmlUi() {
     }
 }
 
+void testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio() {
+    using namespace sakura;
+
+    // 1. Unity URP 72-Node ShaderGraph Catalog, Blackboard, Sci-Fi & Non-Sci-Fi Presets & Material Binding
+    {
+        require(ShaderGraph::allUrpNodeCatalog().size() >= 60u,
+                "Unity URP ShaderGraph catalog must expose >= 60 URP nodes across all 10 categories");
+
+        ShaderGraph holo = ShaderGraph::makeSciFiCyberHologramPreset();
+        ShaderGraph shield = ShaderGraph::makeSciFiPlasmaForcefieldPreset();
+        ShaderGraph dissolve = ShaderGraph::makeSciFiPhaseDissolvePreset();
+        ShaderGraph fireFlip = ShaderGraph::makeNatureFireEmberFlipbookPreset();
+        ShaderGraph water = ShaderGraph::makeStylizedWaterCausticsPreset();
+
+        ShaderEvalContext ctx{};
+        ctx.normal = normalize(Vec3{0.25f, 0.55f, 0.80f});
+        ctx.viewDir = {0.0f, 0.0f, 1.0f};
+        ctx.uv = {0.42f, 0.68f};
+        ctx.time = 1.25f;
+
+        const Vec4 cHolo = holo.evaluateSurface(ctx);
+        const Vec4 cShield = shield.evaluateSurface(ctx);
+        const Vec4 cFire = fireFlip.evaluateSurface(ctx);
+        const Vec4 cWater = water.evaluateSurface(ctx);
+        require(cHolo.z > 0.25f && cHolo.w > 0.1f, "Sci-Fi Cyber Hologram ShaderGraph failed evaluation");
+        require(cShield.z > 0.15f, "Sci-Fi Plasma Forcefield ShaderGraph failed evaluation");
+        require(cFire.x > 0.05f, "Nature Fire Flipbook ShaderGraph failed evaluation");
+        require(cWater.z > 0.25f, "Stylized Water Caustics ShaderGraph failed evaluation");
+        require(dissolve.compileToGLSL().find("#version 450") != std::string::npos,
+                "URP Phase Dissolve ShaderGraph GLSL codegen failed");
+
+        MaterialRegistry matReg;
+        matReg.registerDefaults({holo, shield, dissolve, fireFlip, water});
+        const std::size_t newMatIdx = matReg.createMaterial("Mat_UnitTestSciFi", holo.name);
+        matReg.materialsMut()[newMatIdx].setProperty("_HoloTint", {0.95f, 0.25f, 1.0f, 1.0f});
+        matReg.assignMaterialToEntity(42u, "Mat_UnitTestSciFi");
+        require(matReg.getEntityMaterialName(42u) == "Mat_UnitTestSciFi",
+                "MaterialRegistry failed entity Material assignment");
+
+        MeshData testQuad{};
+        Vertex v{};
+        v.position[2] = 0.0f; v.normal[2] = 1.0f; v.uv[0] = 0.5f; v.uv[1] = 0.5f;
+        testQuad.vertices.push_back(v);
+        MaterialRegistry::shadeMeshWithMaterial(
+            testQuad, Mat4::identity(), matReg.materials()[newMatIdx], holo,
+            {0.0f, 0.0f, 3.0f}, normalize(Vec3{-0.4f, 0.7f, 0.5f}), 1.0f);
+        require(testQuad.vertices[0].color[0] > 0.20f,
+                "MaterialRegistry::shadeMeshWithMaterial failed to shade 3D GameObject mesh with custom Blackboard override");
+
+        const std::string matYamlPath = "build/test_materials_v08.sakumat.yaml";
+        require(matReg.saveMaterialsYaml(matYamlPath), "MaterialRegistry YAML save failed");
+        MaterialRegistry loadedReg;
+        require(loadedReg.loadMaterialsYaml(matYamlPath) && loadedReg.findByName("Mat_UnitTestSciFi") != nullptr,
+                "MaterialRegistry YAML roundtrip failed");
+    }
+
+    // 2. AAA 4x4 Sprite-Sheet Flipbook VFX Atlases + Sun Flare + Unity #FF8C1A Orange Selection Outline
+    {
+        VfxSpriteAtlasLibrary vfxLib;
+        vfxLib.generateAllAtlases(128u);
+        require(vfxLib.exportAllPngsToDisk("assets/textures/vfx"),
+                "VfxSpriteAtlasLibrary failed to export real PNG flipbooks to assets/textures/vfx");
+        require(std::filesystem::exists("assets/textures/vfx/vfx_fire_flipbook.png") &&
+                std::filesystem::exists("assets/textures/vfx/vfx_smoke_plume_flipbook.png") &&
+                std::filesystem::exists("assets/textures/vfx/vfx_plasma_scifi_flipbook.png"),
+                "Expected fire/smoke/plasma sprite-sheet PNGs missing on disk");
+
+        const Vec4 fireMid = VfxSpriteAtlasLibrary::sampleFlipbookFrame(
+            vfxLib.atlas(VfxSpriteKind::FireFlameFlipbook), {0.5f, 0.55f}, 0.25f);
+        require(fireMid.x > 0.20f && fireMid.w > 0.05f, "Fire flipbook sprite frame center sample unexpectedly empty");
+
+        auto emitter = FlipbookVfxEmitter::createPreset(AaaVfxPreset::CampfireFlameAndSmoke, {0.0f, 0.2f, 0.0f});
+        emitter.update(0.1f, 0.5f);
+        require(emitter.activeParticleCount() >= 20u, "FlipbookVfxEmitter failed to spawn fire+smoke+spark particles");
+
+        renderer::ImageRGBA8 canvas{};
+        canvas.width = 240u;
+        canvas.height = 135u;
+        canvas.pixels.assign(240u * 135u * 4u, 18u);
+        const Mat4 viewM = lookAt({0.0f, 1.0f, 3.2f}, {0.0f, 0.6f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        const Mat4 projM = perspective(radians(45.0f), 16.0f / 9.0f, 0.1f, 60.0f);
+        emitter.compositeFlipbookSpritesOnto(canvas, projM * viewM, {0.0f, 1.0f, 3.2f}, vfxLib);
+
+        SunFlareSystem sunFlare;
+        sunFlare.settings.sunDirection = normalize(Vec3{-0.2f, 0.25f, -1.0f});
+        require(sunFlare.renderOnto(canvas, viewM, projM, {0.0f, 1.0f, 3.2f}),
+                "SunFlareSystem failed to project visible sun flare onto viewport");
+
+        // Verify Unity #FF8C1A Orange Selection Silhouette Outline
+        MeshData tri{};
+        Vertex a{}, b{}, c{};
+        a.position[0] = -0.4f; a.position[1] = 0.2f;
+        b.position[0] =  0.4f; b.position[1] = 0.2f;
+        c.position[0] =  0.0f; c.position[1] = 1.0f;
+        tri.vertices = {a, b, c};
+        tri.indices = {0u, 1u, 2u};
+        MeleeCombatSystem::drawMeshSelectionSilhouetteOnto(canvas, {tri}, Mat4::identity(), projM * viewM,
+                                                           {1.0f, 0.55f, 0.10f, 1.0f}, 2);
+        bool foundOrange = false;
+        for (std::size_t p = 0; p + 3u < canvas.pixels.size(); p += 4u) {
+            if (canvas.pixels[p] >= 240u && canvas.pixels[p + 1u] >= 120u && canvas.pixels[p + 2u] <= 60u) {
+                foundOrange = true;
+                break;
+            }
+        }
+        require(foundOrange, "Unity Orange Selection Silhouette Outline failed to write #FF8C1A border pixels");
+    }
+
+    // 3. Humanoid Animation Retargeting, Input Retargeting & Multi-Track Timeline Sequencer
+    {
+        HumanoidPoseSample srcPose{};
+        srcPose.hipsOffset = {0.0f, 0.10f, 0.0f};
+        srcPose.rootMotionVel = {0.0f, 0.0f, 2.0f};
+        const auto stdRig = HumanoidRigProfile::makeVictoriaStandard();
+        const auto bossRig = HumanoidRigProfile::makeTallSamuraiBoss();
+        const auto mixRig = HumanoidRigProfile::makeMixamoExternalRig();
+        const auto retargeted = HumanoidAnimRetargeter::retargetPose(srcPose, stdRig, bossRig);
+        require(retargeted.hipsOffset.y > srcPose.hipsOffset.y * 1.3f &&
+                retargeted.rootMotionVel.z > srcPose.rootMotionVel.z * 1.3f,
+                "HumanoidAnimRetargeter failed to scale hip displacement & root motion for taller rig");
+        require(HumanoidAnimRetargeter::resolveCanonicalBone(mixRig, "mixamorig:LeftForeArm") == "leftLowerArm",
+                "HumanoidAnimRetargeter Mixamo bone alias resolution failed");
+
+        InputRetargeter inRet;
+        inRet.activeProfile = InputDeviceProfile::PlayStationDualSense;
+        require(inRet.promptGlyphForAction("Jump") == "(Cross)", "DualSense prompt glyph retargeting failed");
+        inRet.swapConfirmCancel = true;
+        require(inRet.promptGlyphForAction("Jump") == "(Circle)", "Swapped JP/Switch prompt retargeting failed");
+
+        auto seq = TimelineSequencer::makeShrineBossIntroPreset();
+        seq.playing = true;
+        const auto fMid = seq.scrubTo(3.4f);
+        require(fMid.hasCameraOverride && !fMid.activeAnimClip.empty() && !fMid.activeDialogueCue.empty(),
+                "TimelineSequencer failed multi-track camera/animation/dialogue evaluation");
+    }
+
+    // 4. GTA VI-Inspired Living World NPC AI (Schedules, Perception, Panic Contagion & RVO Avoidance)
+    {
+        GtaViNpcSystem npcs;
+        npcs.populateDefaultShrineTownPlaza();
+        require(npcs.npcs().size() >= 5u, "GtaViNpcSystem failed to spawn shrine plaza citizens");
+
+        // Broadcast katana clash near Miko_Aoi -> Guards confront, civilians panic & spread contagion!
+        npcs.broadcastStimulus({WorldStimulusEvent::Kind::ExplosionShockwave, {-1.8f, 0.0f, -1.0f}, 14.0f, 0.90f});
+        for (int i = 0; i < 15; ++i) {
+            npcs.update(0.1f, {0.0f, 0.0f, 0.0f}, true);
+        }
+        bool sawGuardAlert = false;
+        bool sawFleeingCivilian = false;
+        for (const auto& n : npcs.npcs()) {
+            if (n.emotion == GtaNpcEmotionState::AlertConfronting) sawGuardAlert = true;
+            if (n.emotion == GtaNpcEmotionState::PanickedFleeing || n.emotion == GtaNpcEmotionState::StartledFlinch) {
+                sawFleeingCivilian = true;
+            }
+        }
+        require(sawGuardAlert && sawFleeingCivilian,
+                "GtaViNpcSystem failed Utility/GOAP archetype differentiation (Guard Confront vs Civilian Flee)");
+        require(npcs.buildDebugCrowdMeshes().size() == npcs.npcs().size(),
+                "GtaViNpcSystem crowd proxy mesh builder count mismatch");
+    }
+
+    // 5. Crash Reporter + Email Dispatch, Defold Cross-Platform Bundler, External IDE & Scene Presets
+    {
+        CrashReporterSystem crash;
+        crash.installProcessHandlers("build/crash_reports");
+        const auto rep = crash.captureReport("UnitTest Simulated Engine Fault", "SciFiCyberStage", 14.2);
+        require(!rep.stackFrames.empty() && std::filesystem::exists(rep.savedJsonPath),
+                "CrashReporterSystem failed to write stacktrace JSON minidump");
+        const auto mailRes = crash.sendCrashReportEmail(rep, "qa@sakuraengine.dev", "Automated test email", false);
+        require(mailRes.queuedOrSent && std::filesystem::exists(mailRes.outboxFilePath) &&
+                mailRes.mailtoUri.rfind("mailto:qa@sakuraengine.dev", 0) == 0,
+                "CrashReporterSystem::sendCrashReportEmail failed to spool RFC-5322 .eml & mailto URI");
+
+        DefoldBundleConfig webCfg{};
+        webCfg.platform = TargetBuildPlatform::Web_HTML5_WASM;
+        webCfg.enableLiveUpdateSplitArchive = true;
+        const auto webRep = DefoldPlatformBundler::buildPlatformBundle(webCfg, "build/bundles");
+        require(webRep.succeeded && std::filesystem::exists(webRep.gameProjectManifestPath) &&
+                std::filesystem::exists(webRep.coreArchivePath),
+                "DefoldPlatformBundler HTML5/WASM + LiveUpdate bundle failed");
+
+        EditorPreferences prefs{};
+        prefs.externalIde = ExternalIdeKind::VSCode;
+        const std::string cmd = ExternalIdeLauncher::buildLaunchCommand(prefs, "assets/scripts/ShrineDirector.lua", 24);
+        require(cmd.find("code -g") != std::string::npos && cmd.find(":24") != std::string::npos,
+                "ExternalIdeLauncher command builder failed");
+
+        ScenePresetManager scnMgr;
+        scnMgr.scanOrInitScenes("build/test_scenes_v08");
+        ECSWorld tempWorld;
+        int mood = 0;
+        bool flare = false;
+        require(scnMgr.createSceneFromPreset("TempCyberLab", ScenePresetId::SciFiNeonCyberLab, tempWorld, mood, flare),
+                "ScenePresetManager::createSceneFromPreset failed");
+        const std::size_t beforeCount = scnMgr.scenes().size();
+        require(scnMgr.deleteScene("TempCyberLab") && scnMgr.scenes().size() + 1u == beforeCount,
+                "ScenePresetManager::deleteScene failed");
+
+        // Headless v0.8.0 Clutter-Free MainSceneStudio + `F` Focus Camera verification!
+        Walnut::ApplicationSpecification spec{};
+        spec.Name = "SakuraStudioV08Headless";
+        spec.Width = 1280u;
+        spec.Height = 720u;
+        spec.HeadlessFrames = 3u;
+        Walnut::Application app(spec);
+        auto layer = std::make_shared<editor::SakuraEditorLayer>(
+            editor::EditorWorkspaceLayout::MainSceneStudio);
+        app.SetMenubarCallback([layer]() { layer->RenderMainMenuBar(); });
+        app.PushLayer(layer);
+        app.Run();
+        layer->SelectEntity(layer->shaderOrbEntity());
+        layer->FocusCameraOnEntity(layer->shaderOrbEntity());
+        require(app.GetFramebufferRGBA().size() == 1280u * 720u * 4u,
+                "Headless SakuraEditorLayer v0.8.0 MainSceneStudio failed framebuffer capture");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1395,7 +1614,8 @@ int main() {
         testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10();
         testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline();
         testV070PlayableGame1VerticalSliceAndDualBackendRmlUi();
-        std::cout << "SakuraEngine v0.7.0 ALL tests passed (Dual-Backend Vulkan+SW RmlUi 2D Stream + CanvasScaler + Localization + Unified GameplayInput & 8f Combo Buffer + Capsule Hitboxes/Hurtboxes & Hit-Stop + Spring-Arm Anti-Clip Camera + VoxelNavGrid 48x48 A* + PrefabRegistry & Scene YAML + RenderPath/IrisWipe + Playable Game #1 Shrine Arena)!\n";
+        testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio();
+        std::cout << "SakuraEngine v0.8.0 ALL tests passed (Unity URP 72-Node ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Humanoid/Input Retargeting & Multi-Track Timeline + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

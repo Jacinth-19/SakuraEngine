@@ -63,7 +63,7 @@ void LocalizationSystem::registerBuiltInTables() {
 
     // 1. English ("en")
     tables_["en"] = {
-        {"ui.nav_brand",     "SAKURA CHRONICLES // v0.7.0 [EN]"},
+        {"ui.nav_brand",     "SAKURA CHRONICLES // v0.8.0 [EN]"},
         {"ui.nav_title",     "Title"},
         {"ui.nav_chapters",  "Chapters"},
         {"ui.nav_character", "Character"},
@@ -89,7 +89,7 @@ void LocalizationSystem::registerBuiltInTables() {
 
     // 2. Japanese Stylized Romaji ("ja" — renders 100% crisply in our ASCII+Phosphor RmlUi font atlas!)
     tables_["ja"] = {
-        {"ui.nav_brand",     "SAKURA SHINWA // v0.7.0 [JP-ROMAJI]"},
+        {"ui.nav_brand",     "SAKURA SHINWA // v0.8.0 [JP-ROMAJI]"},
         {"ui.nav_title",     "Taitoru"},
         {"ui.nav_chapters",  "Senki"},
         {"ui.nav_character", "Soubi"},
@@ -115,7 +115,7 @@ void LocalizationSystem::registerBuiltInTables() {
 
     // 3. Spanish ("es")
     tables_["es"] = {
-        {"ui.nav_brand",     "CRONICAS DE SAKURA // v0.7.0 [ES]"},
+        {"ui.nav_brand",     "CRONICAS DE SAKURA // v0.8.0 [ES]"},
         {"ui.nav_title",     "Inicio"},
         {"ui.nav_chapters",  "Actos"},
         {"ui.nav_character", "Equipo"},
@@ -137,6 +137,32 @@ void LocalizationSystem::registerBuiltInTables() {
         {"ui.hdr_settings",  "PAUSA Y CONFIGURACION VULKAN 1.3"},
         {"arena.wave_start", "OLEADA ASTRAL // PROTEGE EL SANTUARIO!"},
         {"arena.victory",    "VICTORIA TOTAL! RANGO S++ SOBERANA!"},
+    };
+
+    // 4. French ("fr")
+    tables_["fr"] = {
+        {"ui.nav_brand",     "CHRONIQUES DE SAKURA // v0.8.0 [FR]"},
+        {"ui.nav_title",     "Accueil"},
+        {"ui.nav_chapters",  "Chapitres"},
+        {"ui.nav_character", "Heroine"},
+        {"ui.nav_dialogue",  "Dialogue"},
+        {"ui.nav_settings",  "Options"},
+        {"ui.nav_credits",   "Credits"},
+        {"ui.nav_hud",       "Combat"},
+        {"ui.nav_exit",      "Quitter"},
+        {"ui.game_title",    "CHRONIQUES DU SANCTUAIRE SAKURA"},
+        {"ui.btn_start",     "ENTRER DANS L'ARENE DU SANCTUAIRE"},
+        {"ui.btn_chapters",  "CHAPITRES ET RENSEIGNEMENTS BOSS"},
+        {"ui.btn_inventory", "RELIQUES ET EXPRESSIONS VRM"},
+        {"ui.btn_dialogue",  "DIALOGUE NARRATIF A CHOIX"},
+        {"ui.btn_settings",  "OPTIONS GRAPHIQUES ET AUDIO"},
+        {"ui.btn_credits",   "ARCHITECTURE DU MOTEUR"},
+        {"ui.btn_exit",      "QUITTER VERS LE BUREAU"},
+        {"ui.hdr_chapters",  "SELECTION DE CHAPITRE ET MISSIONS"},
+        {"ui.hdr_inventory", "ARSENAL SPIRITUEL ET EXPRESSIONS"},
+        {"ui.hdr_settings",  "PAUSE ET CONFIGURATION VULKAN 1.3"},
+        {"arena.wave_start", "VAGUE ASTRALE // DEFENDEZ LE SANCTUAIRE!"},
+        {"arena.victory",    "VICTOIRE PARFAITE! RANG S++ SOUVERAINE!"},
     };
 }
 
@@ -1202,11 +1228,15 @@ void ShrineArenaVerticalSlice::stepActiveArenaGameplay(float dtSeconds) {
     }
 
     if (input_.actionPress("LockOn")) {
-        springCam_.setLockOnTarget(!springCam_.isLockOnActive(),
+        const bool nextLock = !springCam_.isLockOnActive() && (nearestEnemy != nullptr);
+        lockedEnemyEntity_ = nextLock ? nearestEnemy->rootEntity : INVALID_ENTITY;
+        springCam_.setLockOnTarget(nextLock,
                                    nearestEnemy ? nearestEnemy->position + Vec3{0.0f, 1.0f, 0.0f} : Vec3{0.0f, 1.0f, -1.5f});
     } else if (springCam_.isLockOnActive() && nearestEnemy != nullptr) {
+        lockedEnemyEntity_ = nearestEnemy->rootEntity;
         springCam_.setLockOnTarget(true, nearestEnemy->position + Vec3{0.0f, 1.0f, 0.0f});
     } else if (nearestEnemy == nullptr) {
+        lockedEnemyEntity_ = INVALID_ENTITY;
         springCam_.setLockOnTarget(false);
     }
 
@@ -1608,12 +1638,14 @@ renderer::ImageRGBA8 ShrineArenaVerticalSlice::renderFrame(std::uint32_t width, 
 
     renderer::ImageRGBA8 img = softwareRenderer_.renderFrame(playerRig_, rs);
 
-    // Project 3D enemy HP bars & floating CRIT!/FINISHER! damage popups during active combat!
+    // Project 3D enemy HP bars, Target Lock-On diamond reticle & floating CRIT!/FINISHER! damage popups!
     if (phase_ == RenderPathPhase::ActiveArena3DPath || phase_ == RenderPathPhase::PauseOverlayPath) {
         const float aspect = static_cast<float>(width) / static_cast<float>(std::max(1u, height));
         const Mat4 vp = perspective(radians(rs.camera.verticalFovDeg), aspect, 0.1f, 80.0f) *
                         lookAt(rs.camera.position, rs.camera.target, {0.0f, 1.0f, 0.0f});
-        combat_.renderWorldOverlayOnto(img, vp, true);
+        const std::uint32_t lockId = (lockedEnemyEntity_ != INVALID_ENTITY) ? lockedEnemyEntity_ :
+                                     ((!instances_.empty() && instances_[0].active) ? instances_[0].rootEntity : 0u);
+        combat_.renderWorldOverlayOnto(img, vp, true, lockId);
     }
 
     // Composite live RmlUi 6.2 HUD / Menu / VN / Pause / Victory screen!

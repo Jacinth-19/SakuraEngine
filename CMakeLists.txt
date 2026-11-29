@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.7.0 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.8.0 LANGUAGES C CXX)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
 option(SAKURA_BUILD_STUDIO_CLI "Build the multi-threaded C++20 reference renderer & showcase CLI" ON)
@@ -88,6 +88,8 @@ add_library(sakura_core
     src/engine/GameplayInput.cpp
     src/engine/CombatAndCamera.cpp
     src/engine/GameFlowAndPrefabs.cpp
+    src/engine/VfxSpritesAndSunFlare.cpp
+    src/engine/GtaNpcCrashAndPlatform.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp
     src/vulkan/Vulkan13ModernRHI.cpp

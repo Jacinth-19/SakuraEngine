@@ -1,9 +1,14 @@
-# SakuraEngine v0.7.0 — Playable Anime 3D Action RPG Engine & Studio IDE (Game #1 "Sakura Shrine Arena" Vertical Slice + Dual-Backend Vulkan/SW RmlUi 6.2 + Capsule Hitboxes & Spring-Arm + VoxelNavGrid A* + ImNodes Studio)
+# SakuraEngine v0.8.0 — Anime 3D Game Engine & Studio IDE (72-Node Unity URP ShaderGraph + 4x4 Flipbook Sprite VFX & Optical Sun Flare + Unity #FF8C1A Selection Outline + Humanoid Retargeting / Multi-Track Timeline + GTA VI Living-World NPCs + Crash Email Reporter & Defold Multi-Platform Bundler)
 
 ![SakuraEngine Live Production Showcase](docs/renders/00_sakura_live_showcase.gif)
 
-**SakuraEngine v0.7.0** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
+**SakuraEngine v0.8.0** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
 
+- **Unity-URP Material Authoring & AAA Sprite VFX (`v0.8.0`)**:
+  - **72-Node Unity URP ShaderGraph (`ShaderGraph` / `MaterialRegistry`)**: 10 category catalog (Input, Math, Procedural, Anime Stylized, Utility/Logic, URP Master Stacks), `ShaderBlackboardProperty` Blackboard (Color / Float / Texture with reference names, exposed ranges & material overrides), per-node inline previews, 8 Sci-Fi & Stylized presets (`SciFi_CyberHologramScanline`, `SciFi_PlasmaForcefieldHex`, `SciFi_PhaseDissolveTeleport`, `Nature_FireEmberFlipbook`, ...), real GLSL 450 Master-Stack code generation, and URP-style `MaterialAsset` entity assignment.
+  - **4x4 RGBA8 Flipbook Sprite Atlases, `FlipbookVfxEmitter` & `SunFlareSystem` (`VfxSpritesAndSunFlare`)**: procedurally baked `256x256` 16-frame atlases for fire / volumetric smoke / Sci-Fi plasma / sakura magic / shockwave sparks with bilinear sub-UV frame blending, six `AaaVfxPreset` emitters (`CampfireFlameAndSmoke`, `ExplosionFireballShockwave`, `SakuraMysticVortex`, `SciFiPlasmaCoreAnomaly`, ...), and a Unity-URP-style optical lens flare (12-ray starburst, anamorphic streak, 5 chromatic hexagonal aperture ghosts, optional SceneBVH sun occlusion).
+  - **Clutter-Free Studio UX (`SakuraWalnutEditor`)**: Unity x Godot-minimal dock layout, Unity **`#FF8C1A`** selection silhouette outline (per-draw-call part-accurate, character-body only), `[F]` Focus camera framing, `Sun Flare` toggle, and an embedded `imnodes` URP ShaderGraph tab with Blackboard + Main Preview + live GLSL.
+  - **Animation, Timeline & Living World AI (`GtaNpcCrashAndPlatform`)**: `HumanoidAnimRetargeter` (Mixamo / Unity-Mecanim / VRM canonical bone aliasing + hip/root-motion scaling), `InputRetargeter` (Xbox / DualSense / Switch prompt glyphs, JP confirm-cancel swap), multi-track `TimelineSequencer` (Camera / Animation / Dialogue / VFX / Lip-Sync tracks), **GTA VI-inspired `GtaViNpcSystem`** (24h schedules, perception, panic contagion, Utility/GOAP goals and RVO avoidance with color-coded humanoid proxy crowds), `CrashReporterSystem` (signal + watchdog capture, stacktrace JSON and RFC-5322 / `mailto:` email outbox), `DefoldPlatformBundler` (Windows / macOS / Linux / HTML5 / Android / iOS + LiveUpdate split archives) and `ExternalIdeLauncher` / `ScenePresetManager`.
 - **Playable Game #1 Vertical Slice & Wicked-Parity Gameplay Core (`v0.7.0`)**:
   - **Dual-Backend RmlUi 6.2 (`VulkanRenderer` + `SoftwareRenderer`)**: Shared `RmlGpuDrawStream` (`20-byte` premultiplied `RmlGpuVertex`, `uint32_t` indices, clamped `VkRect2D` scissors, and `stb_truetype` shelf-packed RGBA8 glyph atlases) feeding both `shaders/rmlui_2d.{vert,frag}` inside `VulkanRenderer`'s post-tonemap UI subpass and `SoftwareRenderer` identically, paired with **`CanvasScaler`** (`wi::Canvas` virtual `1920x1080` DPI scaling) and **`LocalizationSystem`** (`wi::localization` multi-language YAML dictionaries in `en`, `ja`, and `es`).
   - **Unified Gameplay Input & 8-Frame Combo Buffer (`GameplayInput`)**: `down`, `press`, `release`, `hold`, 8-frame fighting/action-RPG `consumeBufferedAction`, radial stick deadzones, locked-cursor mouse orbit deltas, YAML action rebinding (`assets/config/input_bindings.yaml`), and Lua 5.4 `input.*` bindings.
@@ -12,6 +17,28 @@
 - **Studio Tooling & Node-Graph Authoring (`v0.6.0`)**: Interactive **`imnodes`** node-graph editors for **Anime Material ShaderGraphs** and **Branching Visual-Novel / JRPG Dialogue Graphs**, **Tracy Profiler v0.11.1** (`TRACY_ON_DEMAND` + docked Frame Flamegraph), **Phosphor Vector Iconography** (`1,530` `ICON_PH_*` glyphs), and **`yaml-cpp` v0.8.0** asset persistence.
 - **Deep AAA Anime Character & Multi-Heroine VRM 1.0 Pipeline (`v0.6.0`)**: **3-Heroine VRM 1.0 Squad Instancing** (`VrmPartyDirector`), **3D-Mesh-Topology 2D EDT Face SDF Baker** (`TopologyFaceSdfBaker`), **Jolt Physics v5 <-> VRM Verlet SpringBone World Collider Bridge**, and YAML-keyframed **ArcSys Foreshortening & Smear-Frame Timelines**.
 - **Modern Vulkan 1.3 GPU-Driven RHI & Global Illumination (`v0.5.0`)**: Bindless Descriptor Indexing, Multi-Draw Indirect, `VK_EXT_mesh_shader` **64v/124t Meshlets**, **4-Cascade CSM**, **3-Bounce Monte Carlo Path Tracer + 3-Pass A-Trous SVGF**, **DDGI Octahedral Probes**, **4,096-Light Clustered Forward+**, **`16x16` Adaptive VRS**, **Sparse Virtual Textures**, and **HDR10 `ST.2084 PQ`**.
+
+---
+
+## `v0.8.0` Showcase — URP ShaderGraph, AAA Sprite VFX, Living-World NPCs & Clutter-Free Studio
+
+### 21. Clutter-Free Studio UX: Unity `#FF8C1A` Selection Silhouette, Sun Flare & Sprite VFX (`1920x1080`)
+
+`SakuraWalnutEditor` **`MainSceneStudio`** workspace in its Godot-minimal, clutter-free form: six-tab workspace pills (Scene / Game / Shader Graph / Dialogue / Settings / Preferences), a single clean toolbar (`Pause`, `Move`, `Rotate`, `Scale`, `[F] Focus`, `Outline`, `Sun Flare`, `NPC Crowd`, `Game UI`), scene hierarchy, the live viewport with the real **`#FF8C1A`** Unity selection silhouette hugging Victoria Rubin's body and held katana, the embedded ground-level campfire flipbook, and the Inspector (`Surface Material & Shader Graph`, `AAA VFX Sprites & Sun Flare`, `Animation Retargeting & Lip-Sync`, `Living World NPCs (GTA-AI)`, Lua script with `Open in External IDE`) above the **Materials & VFX** asset grid of generated 4x4 sprite sheets.
+
+![Walnut Clutter-Free Studio with Unity Orange Selection Outline, Sun Flare and 4x4 Sprite VFX](docs/renders/21_walnut_minimal_studio_v08.png)
+
+### 22. Unity URP 72-Node ShaderGraph, Blackboard, Master Stack & Multi-Track Timeline (`1920x1080`)
+
+`ShaderGraphAndSequencer` workspace: the `SciFi_CyberHologramScanline` graph authored on the `imnodes` canvas (`Screen Position -> Scanline Frequency -> Scanline Sawtooth`, `Normal Vector` + `View Direction -> Glitch Rim`, Blackboard property nodes) feeding the **`Sci-Fi Hologram Master`** stack (`Holo Tint`, `Scanline / Grid`, `Rim Glow`, `Alpha`), the **Blackboard** column (`Hologram Cyan`, `Edge Glitch Magenta`), the **Main Preview** orb with generated **GLSL 450** source, and the video-game **`TimelineSequencer`** multi-track sequencer (Director Camera / Heroine Animation / AAA VFX Bursts / Voice & Lip Sync / Shader Rim & Dissolve).
+
+![Unity URP 72-Node ShaderGraph, Blackboard, Master Stack and Multi-Track Timeline](docs/renders/22_urp_shadergraph_scifi_and_timeline.png)
+
+### 23. AAA 4x4 Flipbook Sprite VFX, Optical Sun Flare & GTA VI Living-World NPCs (`1920x1080` 2x2-SSAA)
+
+Foreground-verified 3D compositing: a ground-seated **campfire** (`CampfireFlameAndSmoke`), a rising **sakura mystic vortex** (`SakuraMysticVortex`) and a floating **Sci-Fi plasma core anomaly** (`SciFiPlasmaCoreAnomaly`), all sampled from the generated `assets/textures/vfx/*.png` 16-frame atlases; a **12-ray optical sun flare** with anamorphic streak and chromatic hexagonal ghosts anchored to the real sun direction; and five **GTA VI-inspired Living World NPCs** (Shrine Maiden, Street Merchant, Town Guard, Curious Tourist, Wandering Ronin) rendered from `GtaViNpcSystem::buildDebugCrowdMeshes()` crowd proxies reacting to the VFX spectacle with raised arms, gaze targets and archetype-colored attire.
+
+![AAA 4x4 Flipbook Sprite VFX, Optical Sun Flare and GTA VI Living World NPC Crowd](docs/renders/23_aaa_sprite_vfx_sunflare_and_gta_npcs.png)
 
 ---
 
@@ -86,10 +113,13 @@ Full **3-bounce Next-Event-Estimated (NEE) Monte Carlo Path Tracer** (`AnimePath
 
 ---
 
-## Architecture Overview (`v0.6.0` Complete Stack)
+## Architecture Overview (`v0.8.0` Complete Stack)
 
 | Capability | Subsystem, Headers & Shaders | Key Implementation Details |
 | :--- | :--- | :--- |
+| **0a. Unity URP ShaderGraph, Blackboard & `MaterialRegistry`** | `ShaderGraph.hpp`, `MaterialRegistry`, `SakuraWalnutEditor` Shader Graph tab | 72-node / 10-category URP catalog with `ShaderBlackboardProperty` Blackboard, per-node inline previews, cubic Bezier `imnodes` canvas, 8 Sci-Fi & Stylized presets, GLSL 450 Master-Stack codegen and URP-style material/entity assignment. |
+| **0b. 4x4 Flipbook Sprite VFX & Optical Sun Flare** | `VfxSpritesAndSunFlare.hpp`, `assets/textures/vfx/*.png` | Procedural `256x256` 16-frame RGBA8 atlases (fire / smoke / plasma / sakura / shockwave), `VfxSpriteAtlasLibrary::sampleFlipbookFrame` sub-UV blending, six `AaaVfxPreset` emitters, and a `SunFlareSystem` 12-ray starburst + anamorphic streak + 5 hexagonal aperture ghosts. |
+| **0c. Living-World NPC AI, Retargeting, Timeline, Crash & Platform Bundles** | `GtaNpcCrashAndPlatform.hpp` | `GtaViNpcSystem` (24h schedules, perception, panic contagion, Utility/GOAP, RVO + humanoid proxy crowds), `HumanoidAnimRetargeter` + `InputRetargeter`, multi-track `TimelineSequencer`, `CrashReporterSystem` (stacktrace JSON + RFC-5322 `.eml` outbox) and `DefoldPlatformBundler` + `ExternalIdeLauncher` + `ScenePresetManager`. |
 | **1. Walnut x `imnodes` Studio IDE, Phosphor Icons & `yaml-cpp` Assets** | `SakuraWalnutEditor.hpp`, `PhosphorIcons.hpp`, `ProfilerYaml.hpp`, `DialogueSystem.hpp` | Three dockable workspaces (**Main Scene Studio**, **ShaderGraph & Sequencer**, **Dialogue & RmlUi Suite**); **`imnodes`** node-graph editors for MToon/Kajiya ShaderGraphs and branching VN/JRPG Dialogue Graphs; 1,530 **Phosphor** icons (`Phosphor.ttf`); **`yaml-cpp` v0.8.0** serialization for `.sgraph.yaml`, dialogue `.yaml`, game database `.yaml`, and ArcSys timeline `.yaml`. |
 | **2. Tracy v0.11.1 Profiler & Live Docked Frame Flamegraph** | `ProfilerYaml.hpp`, `third_party/tracy` | Real **Tracy v0.11.1** client (`TRACY_ENABLE` + `TRACY_ON_DEMAND`) paired with **`SakuraFrameProfiler`** (`SAKURA_PROFILE_SCOPE` nested zone capture, 120-frame rolling histogram, and interactive color-coded ImGui flamegraph). |
 | **3. 8-Screen RmlUi 6.2 Game UI Suite <-> Lua 5.4 Bridge** | `RmlGameUiSuite.hpp`, `RmlUiSystem.hpp`, `LuaScripting.hpp`, `assets/ui/sakura_suite.rml` | Zero-FreeType `StbTrueTypeFontEngine` (`1024x512` atlas with ASCII + 55 Phosphor PUA icons); 8 full screens (`CombatHud`, `TitleStart`, `ChaptersBriefs`, `PauseSettings`, `CharacterInventory`, `DialogueVN`, `Credits`, `ExitConfirm`) with two-way `data-event-click` <-> **Lua 5.4** bindings (`OnRmlUiEvent`, `RmlSetScreen`, `RmlDispatch`, `SetEmotion`). |
@@ -107,6 +137,9 @@ SakuraEngine builds cleanly out-of-the-box with CMake 3.22+ and a C++20 compiler
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -V
+
+# Export canonical YAML localization/input/scene configs & capture v0.8.0 Studio / URP ShaderGraph / Sprite-VFX showcases (21..23):
+./build/SakuraWalnutEditor --capture-v08 docs/renders
 
 # Export canonical YAML localization/input/scene configs & capture v0.7.0 Game #1 showcases (18..20):
 ./build/SakuraWalnutEditor --capture-game1 docs/renders
@@ -130,6 +163,7 @@ assets/
   models/                  CC0 Victoria_Rubin.vrm (20.7K verts, 16 MToon mats, 28 PNGs, 41 morphs) + license
   shaders/                 YAML node-based anime shader graphs (*.sgraph.yaml)
   timelines/               YAML ArcSys perspective-foreshortening & smear-frame clip (arcsys_crimson_finisher.yaml)
+  textures/vfx/            generated 4x4 16-frame flipbook sprite atlases (fire, smoke, plasma, sakura, shockwave)
   ui/                      RmlUi 6.2 8-Screen Game UI Suite (sakura_suite.rml) & combat HUD (sakura_hud.{rml,rcss})
 include/sakura/
   core/                    aligned std140/std430 contracts, math/quaternions, ImageData & smooth-normal mesh types
@@ -146,6 +180,6 @@ shaders/                   GLSL 450/460 Vulkan 1.3 graphics, compute, task & mes
                            ddgi_probe_update.comp, pathtracer.comp, svgf_atrous.comp, vrs_classify.comp, post.frag)
 third_party/               Vulkan-Headers 1.3, volk, JoltPhysics v5, RmlUi 6.2, yaml-cpp 0.8, tracy v0.11.1,
                            imnodes, Walnut, ImGui, Lua 5.4.7, miniaudio, stb
-tests/                     automated unit & integration test suite (sakura_core_tests covering v0.1.0 through v0.6.0)
-docs/renders/              animated showcase GIF (00) + 17 lossless showcase PNGs (01..17)
+tests/                     automated unit & integration test suite (sakura_core_tests covering v0.1.0 through v0.8.0)
+docs/renders/              animated showcase GIF (00) + 23 lossless showcase PNGs (01..23)
 ```

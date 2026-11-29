@@ -299,6 +299,7 @@ struct ArenaScoreStats {
     int maxComboHits{0};
     int currentComboHits{0};
     float comboDecayTimer{0.0f};
+    int burstGauge{72};
     int totalScore{0};
     float stageClearTimeSec{0.0f};
     std::string finalRank{"S++ // DRAGON-VEIN SOVEREIGN"};
@@ -348,6 +349,7 @@ public:
     LuaScriptEngine& lua() noexcept { return lua_; }
     const std::vector<SpawnedPrefabInstance>& spawnedInstances() const noexcept { return instances_; }
     const ArenaScoreStats& score() const noexcept { return score_; }
+    Entity lockedEnemyEntity() const noexcept { return lockedEnemyEntity_; }
 
     bool drawHitboxHurtboxGizmos{false};
     bool drawEnemyNavPaths{false};
@@ -388,6 +390,7 @@ private:
     float dashTimer_{0.0f};
     Vec3 dashDir_{0.0f, 0.0f, 1.0f};
     std::uint32_t currentPlayerSwingId_{0u};
+    Entity lockedEnemyEntity_{INVALID_ENTITY};
 
     MeleeCombatSystem combat_{};
     ThirdPersonSpringArmCamera springCam_{};

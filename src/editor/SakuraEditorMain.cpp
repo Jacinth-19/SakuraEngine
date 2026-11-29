@@ -626,6 +626,134 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+
+        if (std::strcmp(argv[i], "--capture-v08") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // 1. Capture 21_walnut_minimal_studio_v08.png (Clutter-Free Unity x Godot-Minimal Studio + Orange Selection Outline + Sun Flare + Sprite VFX + Phosphor Assets)
+            {
+                Walnut::ApplicationSpecification spec;
+                spec.Name = "Sakura Studio v0.8.0";
+                spec.Width = 1920u;
+                spec.Height = 1080u;
+                Walnut::Application app(spec);
+                auto layer = std::make_shared<sakura::editor::SakuraEditorLayer>(
+                    sakura::editor::EditorWorkspaceLayout::MainSceneStudio);
+                app.PushLayer(layer);
+                app.SetMenubarCallback([layer]() { layer->RenderMainMenuBar(); });
+
+                for (int f = 0; f < 24; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+                layer->RefreshViewportRender();
+                app.StepOneFrame(1.0f / 60.0f);
+                const std::string shot21 = outDir + "/21_walnut_minimal_studio_v08.png";
+                app.SaveFramebufferPNG(shot21);
+                std::cout << "[SakuraEngine v0.8.0] Captured " << shot21 << " (1920x1080 Clutter-Free Studio)\n";
+
+                // 2. Capture 22_urp_shadergraph_scifi_and_timeline.png (Unity URP ShaderGraph + Blackboard + Focused 3D Shader Sphere + Multi-Track Timeline)
+                layer->SetWorkspaceLayout(sakura::editor::EditorWorkspaceLayout::ShaderGraphAndSequencer);
+                layer->SelectEntity(layer->shaderOrbEntity());
+                layer->FocusCameraOnEntity(layer->shaderOrbEntity());
+                for (int f = 0; f < 8; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+                layer->RefreshShaderPreview();
+                layer->RefreshViewportRender();
+                app.StepOneFrame(1.0f / 60.0f);
+                const std::string shot22 = outDir + "/22_urp_shadergraph_scifi_and_timeline.png";
+                app.SaveFramebufferPNG(shot22);
+                std::cout << "[SakuraEngine v0.8.0] Captured " << shot22 << " (1920x1080 URP ShaderGraph & Timeline)\n";
+            }
+
+            // 3. Capture 23_aaa_sprite_vfx_sunflare_and_gta_npcs.png (1920x1080 2x2-SSAA AAA Sprite VFX + Optical Sun Flare + Sci-Fi Material Orb + GTA-AI NPCs)
+            {
+                auto rig = sakura::anime::WickedAnimeRig::createShowcase();
+                rig.config.drawDebugGizmos = false;
+                rig.swordSlashActionMode = true;
+                rig.stepSimulation(1.0f / 60.0f, 1.85f, {0.32f, 1.48f, 3.65f});
+
+                sakura::VfxSpriteAtlasLibrary vfxLib;
+                vfxLib.generateAllAtlases(256u);
+
+                auto fireVfx = sakura::FlipbookVfxEmitter::createPreset(
+                    sakura::AaaVfxPreset::CampfireFlameAndSmoke, {-1.55f, 0.05f, 0.15f});
+                fireVfx.emissionScale = 1.20f;
+                auto plasmaVfx = sakura::FlipbookVfxEmitter::createPreset(
+                    sakura::AaaVfxPreset::SciFiPlasmaCoreAnomaly, {2.55f, 0.85f, -2.90f});
+                plasmaVfx.emissionScale = 0.62f; // keep the cyan/magenta plasma ring readable instead of a white blowout
+                auto sakuraVfx = sakura::FlipbookVfxEmitter::createPreset(
+                    sakura::AaaVfxPreset::SakuraMysticVortex, {0.0f, 0.1f, -0.85f});
+                for (int s = 0; s < 24; ++s) {
+                    fireVfx.update(1.0f / 30.0f, static_cast<float>(s) * 0.033f);
+                    plasmaVfx.update(1.0f / 30.0f, static_cast<float>(s) * 0.033f);
+                    sakuraVfx.update(1.0f / 30.0f, static_cast<float>(s) * 0.033f);
+                }
+
+                sakura::GtaViNpcSystem npcs;
+                npcs.populateDefaultShrineTownPlaza();
+                npcs.broadcastStimulus({sakura::WorldStimulusEvent::Kind::VfxSpectacle, {0.0f, 0.0f, 0.0f}, 14.0f, 0.25f});
+                npcs.update(0.25f, {0.0f, 0.0f, 0.0f}, false);
+                // Stage the plaza crowd so shrine maiden / merchant / guard / tourist / ronin all read in frame
+                const sakura::Vec3 crowdSpots[5] = {
+                    {-1.80f, 0.0f, -1.55f},  // Miko_Aoi (shrine maiden, mid-left)
+                    { 1.62f, 0.0f, -1.90f},  // Merchant_Kenji (street merchant, mid-right)
+                    {-2.28f, 0.0f, -0.55f},  // Sentinel_Takeshi (guard, foreground left)
+                    { 2.22f, 0.0f, -0.62f},  // Tourist_Hana (tourist, foreground right)
+                    {-0.62f, 0.0f, -3.05f},  // Ronin_Kuro (wandering ronin, far center)
+                };
+                for (std::size_t npcIdx = 0; npcIdx < npcs.npcsMut().size() && npcIdx < 5u; ++npcIdx) {
+                    auto& npcMut = npcs.npcsMut()[npcIdx];
+                    npcMut.position = crowdSpots[npcIdx];
+                    npcMut.velocity = {0.0f, 0.0f, 0.0f};
+                }
+
+                sakura::TerrainWorld terr;
+                sakura::JobSystem jobs(2u);
+                terr.updateStreaming({0.0f, 1.5f, 3.5f}, jobs);
+                std::vector<sakura::MeshData> worldMeshes{
+                    terr.buildCombinedResidentMesh(),
+                    sakura::buildVermilionToriiMesh()};
+                for (auto& nm : npcs.buildDebugCrowdMeshes()) {
+                    worldMeshes.push_back(std::move(nm));
+                }
+
+                sakura::renderer::RenderFrameSettings rs{};
+                rs.width = 1920u;
+                rs.height = 1080u;
+                rs.supersample2x = true;
+                rs.skyMood = 1; // Golden Sunset Hour!
+                rs.elapsedSeconds = 1.85f;
+                rs.camera = {{0.10f, 1.62f, 4.35f}, {0.0f, 1.12f, -0.9f}, 45.0f};
+                rs.extraOpaqueWorldMeshes = &worldMeshes;
+
+                sakura::renderer::SoftwareRenderer sw;
+                auto img = sw.renderFrame(rig, rs);
+
+                const float aspect = 1920.0f / 1080.0f;
+                const sakura::Mat4 viewM = sakura::lookAt(rs.camera.position, rs.camera.target, {0.0f, 1.0f, 0.0f});
+                const sakura::Mat4 projM = sakura::perspective(sakura::radians(rs.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
+                const sakura::Mat4 vpM = projM * viewM;
+
+                sakuraVfx.compositeFlipbookSpritesOnto(img, vpM, rs.camera.position, vfxLib);
+                fireVfx.compositeFlipbookSpritesOnto(img, vpM, rs.camera.position, vfxLib);
+                plasmaVfx.compositeFlipbookSpritesOnto(img, vpM, rs.camera.position, vfxLib);
+
+                sakura::SunFlareSystem flare;
+                flare.settings.enabled = true;
+                flare.settings.sunDirection = sakura::normalize(sakura::Vec3{-0.508f, 0.168f, -0.845f});
+                flare.settings.intensity = 0.90f;
+                flare.settings.ghostIntensity = 0.38f;
+                flare.settings.anamorphicStreak = 0.55f;
+                flare.renderOnto(img, viewM, projM, rs.camera.position, nullptr);
+
+                const std::string shot23 = outDir + "/23_aaa_sprite_vfx_sunflare_and_gta_npcs.png";
+                sakura::renderer::SoftwareRenderer::savePng(shot23, img);
+                std::cout << "[SakuraEngine v0.8.0] Captured " << shot23 << " (1920x1080 2x2-SSAA Sprite VFX + Sun Flare + GTA NPCs)\n";
+            }
+            return 0;
+        }
     }
 
     return Walnut::Main(argc, argv);

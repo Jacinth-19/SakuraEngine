@@ -438,7 +438,8 @@ void drawOutlinedText5x7(renderer::ImageRGBA8& img, int cx, int cy, const std::s
 
 void MeleeCombatSystem::renderWorldOverlayOnto(renderer::ImageRGBA8& targetImage,
                                                const Mat4& viewProjMatrix,
-                                               bool drawEnemyHealthBars) const {
+                                               bool drawEnemyHealthBars,
+                                               std::uint32_t lockedTargetEntityId) const {
     if (targetImage.width == 0u || targetImage.height == 0u) return;
     const float fW = static_cast<float>(targetImage.width);
     const float fH = static_cast<float>(targetImage.height);
@@ -450,7 +451,7 @@ void MeleeCombatSystem::renderWorldOverlayOnto(renderer::ImageRGBA8& targetImage
         const float ndcY = clip.y / clip.w;
         if (ndcX < -1.15f || ndcX > 1.15f || ndcY < -1.15f || ndcY > 1.15f) return false;
         outX = static_cast<int>((ndcX * 0.5f + 0.5f) * fW);
-        outY = static_cast<int>((0.5f - ndcY * 0.5f) * fH);
+        outY = static_cast<int>((ndcY * 0.5f + 0.5f) * fH); // match SoftwareRenderer world->screen mapping
         return true;
     };
 
@@ -512,6 +513,122 @@ void MeleeCombatSystem::renderWorldOverlayOnto(renderer::ImageRGBA8& targetImage
             drawOutlinedText5x7(targetImage, sx, sy, txt, scale, 255u, 214u, 76u, alpha);
         } else {
             drawOutlinedText5x7(targetImage, sx, sy, txt, scale, 255u, 138u, 186u, alpha);
+        }
+    }
+
+    // 3. Target Lock-On Diamond Reticle & Corner Brackets on Locked Enemy!
+    if (lockedTargetEntityId != 0u) {
+        if (const HurtboxCombatant* locked = findCombatant(lockedTargetEntityId); locked != nullptr && locked->alive) {
+            const Vec3 center = (locked->hurtCapsule.base + locked->hurtCapsule.tip) * 0.5f;
+            int lx = 0, ly = 0;
+            if (projectWorld(center, lx, ly)) {
+                const int rad = std::max(18, static_cast<int>(targetImage.height / 28u));
+                auto putPx = [&](int px, int py, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+                    if (px < 0 || py < 0 || px >= static_cast<int>(targetImage.width) || py >= static_cast<int>(targetImage.height)) return;
+                    const std::size_t idx = (static_cast<std::size_t>(py) * targetImage.width + static_cast<std::size_t>(px)) * 4u;
+                    targetImage.pixels[idx + 0u] = r;
+                    targetImage.pixels[idx + 1u] = g;
+                    targetImage.pixels[idx + 2u] = b;
+                };
+                // Crisp outer dark border + luminous cyan/gold diamond reticle
+                for (int t = -rad; t <= rad; ++t) {
+                    const int rem = rad - std::abs(t);
+                    for (int th = -1; th <= 1; ++th) {
+                        putPx(lx + t, ly - rem + th, 56u, 242u, 255u);
+                        putPx(lx + t, ly + rem + th, 56u, 242u, 255u);
+                    }
+                }
+                drawOutlinedText5x7(targetImage, lx, ly - rad - 12, "LOCK-ON", 2, 72u, 245u, 255u, 0.96f);
+            }
+        }
+    }
+}
+
+void MeleeCombatSystem::drawMeshSelectionSilhouetteOnto(
+    renderer::ImageRGBA8& targetImage,
+    const std::vector<MeshData>& selectedMeshes,
+    const Mat4& modelMatrix,
+    const Mat4& viewProjMatrix,
+    Vec4 outlineColor,
+    int thicknessPx) {
+    if (targetImage.width == 0u || targetImage.height == 0u || selectedMeshes.empty()) return;
+
+    const std::uint32_t w = targetImage.width;
+    const std::uint32_t h = targetImage.height;
+    std::vector<std::uint8_t> mask(static_cast<std::size_t>(w) * h, 0u);
+
+    const Mat4 mvp = viewProjMatrix * modelMatrix;
+    const float fw = static_cast<float>(w);
+    const float fh = static_cast<float>(h);
+
+    // Rasterize selected GameObject triangles into binary screen-space silhouette mask!
+    for (const MeshData& mesh : selectedMeshes) {
+        for (std::size_t i = 0; i + 2u < mesh.indices.size(); i += 3u) {
+            const std::uint32_t i0 = mesh.indices[i + 0u];
+            const std::uint32_t i1 = mesh.indices[i + 1u];
+            const std::uint32_t i2 = mesh.indices[i + 2u];
+            if (i0 >= mesh.vertices.size() || i1 >= mesh.vertices.size() || i2 >= mesh.vertices.size()) continue;
+
+            Vec2 s[3]{};
+            bool valid = true;
+            for (int k = 0; k < 3; ++k) {
+                const Vertex& v = mesh.vertices[(k == 0) ? i0 : (k == 1) ? i1 : i2];
+                const Vec4 clip = mvp * Vec4{v.position[0], v.position[1], v.position[2], 1.0f};
+                if (clip.w <= 0.08f) { valid = false; break; }
+                s[k].x = ((clip.x / clip.w) * 0.5f + 0.5f) * fw;
+                s[k].y = ((clip.y / clip.w) * 0.5f + 0.5f) * fh; // SoftwareRenderer screen-Y convention
+            }
+            if (!valid) continue;
+
+            const int minX = std::max(0, static_cast<int>(std::floor(std::min({s[0].x, s[1].x, s[2].x}))));
+            const int maxX = std::min(static_cast<int>(w) - 1, static_cast<int>(std::ceil(std::max({s[0].x, s[1].x, s[2].x}))));
+            const int minY = std::max(0, static_cast<int>(std::floor(std::min({s[0].y, s[1].y, s[2].y}))));
+            const int maxY = std::min(static_cast<int>(h) - 1, static_cast<int>(std::ceil(std::max({s[0].y, s[1].y, s[2].y}))));
+
+            const float area = (s[1].x - s[0].x) * (s[2].y - s[0].y) - (s[1].y - s[0].y) * (s[2].x - s[0].x);
+            if (std::abs(area) < 0.25f) continue;
+
+            for (int py = minY; py <= maxY; ++py) {
+                const float fy = static_cast<float>(py) + 0.5f;
+                for (int px = minX; px <= maxX; ++px) {
+                    const float fx = static_cast<float>(px) + 0.5f;
+                    const float w0 = ((s[2].x - s[1].x) * (fy - s[1].y) - (s[2].y - s[1].y) * (fx - s[1].x)) / area;
+                    const float w1 = ((s[0].x - s[2].x) * (fy - s[2].y) - (s[0].y - s[2].y) * (fx - s[2].x)) / area;
+                    const float w2 = 1.0f - w0 - w1;
+                    if (w0 >= -0.001f && w1 >= -0.001f && w2 >= -0.001f) {
+                        mask[static_cast<std::size_t>(py) * w + static_cast<std::size_t>(px)] = 1u;
+                    }
+                }
+            }
+        }
+    }
+
+    // Dilate exterior silhouette border by `thicknessPx` in crisp Unity Selection Orange (#FF8C1A)!
+    const int rad = std::clamp(thicknessPx, 1, 5);
+    const std::uint8_t outR = static_cast<std::uint8_t>(clamp(outlineColor.x * 255.0f, 0.0f, 255.0f));
+    const std::uint8_t outG = static_cast<std::uint8_t>(clamp(outlineColor.y * 255.0f, 0.0f, 255.0f));
+    const std::uint8_t outB = static_cast<std::uint8_t>(clamp(outlineColor.z * 255.0f, 0.0f, 255.0f));
+    const float alpha = saturate(outlineColor.w);
+
+    for (int py = rad; py < static_cast<int>(h) - rad; ++py) {
+        for (int px = rad; px < static_cast<int>(w) - rad; ++px) {
+            if (mask[static_cast<std::size_t>(py) * w + static_cast<std::size_t>(px)] != 0u) continue;
+            bool touchesInside = false;
+            for (int dy = -rad; dy <= rad && !touchesInside; ++dy) {
+                for (int dx = -rad; dx <= rad; ++dx) {
+                    if (dx * dx + dy * dy > rad * rad + 1) continue;
+                    if (mask[static_cast<std::size_t>(py + dy) * w + static_cast<std::size_t>(px + dx)] != 0u) {
+                        touchesInside = true;
+                        break;
+                    }
+                }
+            }
+            if (touchesInside) {
+                std::uint8_t* dst = &targetImage.pixels[(static_cast<std::size_t>(py) * w + static_cast<std::size_t>(px)) * 4u];
+                dst[0] = static_cast<std::uint8_t>(lerp(static_cast<float>(dst[0]), static_cast<float>(outR), alpha));
+                dst[1] = static_cast<std::uint8_t>(lerp(static_cast<float>(dst[1]), static_cast<float>(outG), alpha));
+                dst[2] = static_cast<std::uint8_t>(lerp(static_cast<float>(dst[2]), static_cast<float>(outB), alpha));
+            }
         }
     }
 }

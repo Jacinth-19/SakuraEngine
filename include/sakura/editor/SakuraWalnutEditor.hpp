@@ -22,6 +22,7 @@
 #include "sakura/engine/GameFlowAndPrefabs.hpp"
 #include "sakura/engine/GameplayInput.hpp"
 #include "sakura/engine/GpuModernRendering.hpp"
+#include "sakura/engine/GtaNpcCrashAndPlatform.hpp"
 #include "sakura/engine/JoltPhysicsSystem.hpp"
 #include "sakura/engine/LuaScripting.hpp"
 #include "sakura/engine/NavMeshAI.hpp"
@@ -31,6 +32,7 @@
 #include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/VFXSystem.hpp"
+#include "sakura/engine/VfxSpritesAndSunFlare.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
@@ -40,10 +42,22 @@ struct ImNodesContext;
 namespace sakura::editor {
 
 enum class EditorWorkspaceLayout : std::uint32_t {
-    MainSceneStudio = 0,        // Hierarchy + 3D Viewport + Inspector + Asset Browser + Console/Lua REPL
-    ShaderGraphAndSequencer = 1,// ImNodes ShaderGraph + Tracy Profiler + YAML Timeline + 3D Preview
-    DialogueAndUiSuite = 2,     // ImNodes Branching Dialogue Graph + Live RmlUi 6.2 VN/Menu Suite + Lua Inspector
-    PlayableGame1Arena = 3      // Playable Game #1 Shrine Arena + Input/Combo Buffer + Prefab/VoxelNav + EventBus/Loc
+    MainSceneStudio = 0,        // Clutter-free Unity x Godot-Minimal Studio (Hierarchy + Viewport + Inspector + Assets + Console)
+    ShaderGraphAndSequencer = 1,// Unity URP ImNodes ShaderGraph + Blackboard + Timeline Sequencer + Live 3D Preview
+    DialogueAndUiSuite = 2,     // ImNodes Branching Dialogue Graph + Live RmlUi 6.2 Portrait Lip-Sync VN Suite
+    PlayableGame1Arena = 3      // Playable Game #1 Shrine Arena + Lock-On + Input Retargeting + Wave/Boss Loop
+};
+
+struct StudioAssetItem {
+    std::string uid;
+    std::string displayName;
+    std::string virtualPath;
+    std::string diskPath;
+    AssetKind kind = AssetKind::LuaScript;
+    bool hasImagePreview = false;
+    int previewImageIdx = -1;
+    std::size_t sizeBytes = 0u;
+    std::string metadataSummary; // e.g. "256x256 RGBA8 4x4 Flipbook" or "Lua 5.4 Script (68 lines)"
 };
 
 class SakuraEditorLayer : public Walnut::Layer {
@@ -59,6 +73,8 @@ public:
     void RenderMainMenuBar();
     void SetWorkspaceLayout(EditorWorkspaceLayout layout);
     bool BuildStandalonePackage(const std::string& outputPakPath);
+    void FocusCameraOnEntity(Entity targetEntity);
+    void SelectEntity(Entity e);
     void RefreshViewportRender();
     void RefreshShaderPreview();
     void RefreshGame1ViewportRender();
@@ -82,15 +98,35 @@ public:
     NavMesh& navMesh() noexcept { return navMesh_; }
     TerrainWorld& terrain() noexcept { return terrainWorld_; }
     ShaderGraph& activeShaderGraph() noexcept { return shaderGraphs_[activeGraphIdx_]; }
+    std::vector<ShaderGraph>& shaderGraphs() noexcept { return shaderGraphs_; }
+    MaterialRegistry& materialRegistry() noexcept { return materialRegistry_; }
+    VfxSpriteAtlasLibrary& vfxSpriteLibrary() noexcept { return vfxSprites_; }
+    SunFlareSystem& sunFlare() noexcept { return sunFlare_; }
+    GtaViNpcSystem& livingNpcs() noexcept { return gtaNpcs_; }
+    CrashReporterSystem& crashReporter() noexcept { return crashReporter_; }
+    TimelineSequencer& timelineSequencer() noexcept { return timelineSeq_; }
+    InputRetargeter& inputRetargeter() noexcept { return inputRetargeter_; }
+    ScenePresetManager& scenePresets() noexcept { return scenePresets_; }
+    EditorPreferences& preferences() noexcept { return editorPrefs_; }
     PackageBuilder& packager() noexcept { return packager_; }
     ProjectSettings& projectSettings() noexcept { return projectSettings_; }
+    Entity shaderOrbEntity() const noexcept { return shaderOrbEntity_; }
+
+    void setActiveGraphIndex(std::size_t idx) {
+        if (idx < shaderGraphs_.size()) {
+            activeGraphIdx_ = idx;
+            positionedShaderGraphIdx_ = 999u;
+            RefreshShaderPreview();
+        }
+    }
 
 private:
+    void ApplyMinimalStudioTheme(int themeIndex);
     void BuildDockLayout();
+    void RebuildStudioAssetCatalog();
     void PopulateAssetThumbnails();
 
-    // Docked Walnut Editor Panels
-    void DrawToolbarPanel();
+    // Clutter-Free Studio Dock Panels & Modals
     void DrawHierarchyPanel();
     void DrawViewportPanel();
     void DrawInspectorPanel();
@@ -103,12 +139,13 @@ private:
     void DrawProjectAndNetworkPanel();
     void DrawGame1ArenaViewportPanel();
     void DrawGame1SystemsInspectorPanel();
+    void DrawModalsAndSettingsWindows();
 
 private:
     EditorWorkspaceLayout layoutMode_ = EditorWorkspaceLayout::MainSceneStudio;
     bool dockInitialized_ = false;
     bool isPlaying_ = true;
-    int gizmoMode_ = 0; // 0=Translate, 1=Rotate, 2=Scale
+    int gizmoMode_ = 0; // 0=Move, 1=Rotate, 2=Scale
     float simTime_ = 1.65f;
     std::uint32_t frameCounter_ = 0u;
 
@@ -124,6 +161,32 @@ private:
     HairParticleSystem meadowHair_;
     std::vector<ForceFieldComponent> forceFields_;
 
+    // v0.8.0 Studio & AAA Systems
+    MaterialRegistry materialRegistry_;
+    VfxSpriteAtlasLibrary vfxSprites_;
+    std::vector<FlipbookVfxEmitter> flipbookEmitters_;
+    SunFlareSystem sunFlare_;
+    GtaViNpcSystem gtaNpcs_;
+    CrashReporterSystem crashReporter_;
+    TimelineSequencer timelineSeq_{TimelineSequencer::makeShrineBossIntroPreset()};
+    InputRetargeter inputRetargeter_;
+    std::vector<HumanoidRigProfile> retargetProfiles_;
+    int activeRetargetTargetIdx_ = 1; // Boss 235cm
+    ScenePresetManager scenePresets_;
+    int activeSceneIdx_ = 0;
+    EditorPreferences editorPrefs_;
+    DefoldBundleConfig defoldBundleCfg_{};
+    DefoldBundleReport lastDefoldReport_{};
+    EmailDispatchResult lastCrashEmailResult_{};
+    std::string lastIdeStatusToast_;
+
+    // Modal / Window visibility flags
+    bool showProjectSettingsWindow_ = false;
+    bool showPreferencesWindow_ = false;
+    bool showCrashReporterWindow_ = false;
+    bool showSelectionOutline_ = true;
+    bool renderLivingNpcProxies_ = false;
+
     AudioEngine audio_;
     int voiceInstId_ = -1;
     int slashSfxInstId_ = -1;
@@ -133,12 +196,16 @@ private:
     std::vector<ScriptComponent> scripts_;
     char luaCommandBuf_[256] = "BurstParticles(1, 28); backlog_post('Triggered spirit sparks!')";
     char hierarchyFilter_[128] = "";
+    char consoleSearchBuf_[128] = "";
+    char nodeSearchBuf_[128] = "";
+    char newSceneNameBuf_[64] = "CustomShrineStage";
+    char crashEmailBuf_[128] = "crash-reports@sakuraengine.dev";
+    char crashNotesBuf_[256] = "ShaderGraph + VFX stress test diagnostic snapshot.";
 
     MultiplayerSession network_;
     RollbackFighterSession rollbackNet_;
     ClientPredictionReconciler netPredictor_;
 
-    // Phase-4 & Part-1 Vulkan 1.3 GPU-Driven Rendering, CSM, DDGI, Meshlets, VRS, VT & HDR10 Subsystems
     JobSystem jobSystem_{2u};
     vk13::Vulkan13RHI vk13Rhi_;
     vk13::PipelineStateCache psoCache_;
@@ -156,6 +223,7 @@ private:
     TerrainWorld terrainWorld_;
     MeshData cachedTerrainMesh_;
     MeshData cachedToriiMesh_;
+    MeshData cachedShaderSphereMesh_;
     JoltPhysicsWorld joltPhysics_;
     AnimStateMachine animFsm_;
     NavMesh navMesh_;
@@ -166,16 +234,15 @@ private:
     ClusteredLightGrid clusteredLights_;
     RmlUiSystem rmlHud_;
     ViewportTransformGizmo viewportGizmo_;
-    bool showRmlHudOverlay_ = true;
+    bool showRmlHudOverlay_ = false; // Default clutter-free clean 3D viewport! Toggleable anytime!
     bool showTerrainAndShrine_ = true;
-    bool showNavPathOverlay_ = true;
+    bool showNavPathOverlay_ = false;
 
     std::vector<ShaderGraph> shaderGraphs_;
     std::size_t activeGraphIdx_ = 0u;
     std::size_t positionedShaderGraphIdx_ = 999u;
     std::string cachedGlslSource_;
 
-    // v0.6.0 ImNodes Contexts, Branching Dialogue Graph, RmlUi 6.2 Suite, 3-Party VRM & YAML ArcSys Timeline
     ImNodesContext* shaderImNodesCtx_ = nullptr;
     ImNodesContext* dialogueImNodesCtx_ = nullptr;
     bool dialoguePositionsInitialized_ = false;
@@ -195,6 +262,9 @@ private:
     // Scene Entities
     Entity rootStageEntity_ = INVALID_ENTITY;
     Entity heroineEntity_ = INVALID_ENTITY;
+    Entity shaderOrbEntity_ = INVALID_ENTITY;
+    Entity campfireVfxEntity_ = INVALID_ENTITY;
+    Entity plasmaVfxEntity_ = INVALID_ENTITY;
     Entity headEntity_ = INVALID_ENTITY;
     Entity springHairEntity_ = INVALID_ENTITY;
     Entity katanaEntity_ = INVALID_ENTITY;
@@ -208,11 +278,13 @@ private:
     Entity animClipEntity_ = INVALID_ENTITY;
     Entity selectedEntity_ = INVALID_ENTITY;
 
-    // Walnut GPU/Software Images for Viewport, ShaderGraph Preview & Asset Browser Cards
+    // Walnut GPU/Software Images & Complete Asset Catalog
     std::shared_ptr<Walnut::Image> viewportImage_;
     std::shared_ptr<Walnut::Image> shaderPreviewImage_;
     std::shared_ptr<Walnut::Image> game1ViewportImage_;
     std::vector<std::shared_ptr<Walnut::Image>> assetThumbnails_;
+    std::vector<StudioAssetItem> studioAssets_;
+    int assetCategoryFilter_ = -1; // -1 = All
     ShrineArenaVerticalSlice game1Slice_;
     bool game1Initialized_ = false;
     int selectedAssetIdx_ = 0;
