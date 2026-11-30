@@ -52,7 +52,7 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 | --- | --- | --- |
 | DX12 and Metal renderers | **Open** | No D3D12/Metal SDK or device in this environment; a Metal path would mean MoltenVK or a Metal RHI plus a second shader variant set |
 | Console platforms (Xbox Series, PS5) | **Open** | Requires vendor SDKs and NDAs — cannot be built or verified here |
-| GPU integration of the new passes | **Partial** | The four compute passes (motion vectors, GTAO, bokeh DOF, TAA resolve) exist, compile to SPIR-V and are dispatched by `VulkanRenderer` between the scene pass and the composite; the chain has never been executed here (no Vulkan ICD in this image), so it ships behind `SAKURA_VULKAN_POSTFX` with an automatic fallback |
+| GPU integration of the new passes | **Partial** | The four compute passes (motion vectors, GTAO, bokeh DOF, TAA resolve) exist, compile to SPIR-V and are dispatched by `VulkanRenderer` between the scene pass and the composite; the water plain, the decal stickers and the height-fog shaft term are drawn in the scene/composite too. None of it has been executed here (no Vulkan ICD in this image), and each piece has an env kill-switch |
 | Reversed-Z, MSAA, FXAA | **Open** | Depth buffer and pipeline state changes; not attempted |
 | Planar & cubemap reflections, refractions | **Open** | No reflection pass; hybrid ray tracing covers some cases but not these |
 | Parallax occlusion, displacement, tessellation | **Open** | Material/shader features not present |
@@ -82,7 +82,7 @@ Vulkan ICD, and `CMakeLists.txt` silently skips `shaders/*.comp` when it cannot 
 compiles every shader to SPIR-V:
 
 ```
-node tools/validate_shaders.cjs        # 24 compiled, 4 skipped, 0 failed (28 shader files)
+node tools/validate_shaders.cjs        # 28 compiled, 4 skipped, 0 failed (32 shader files)
 ```
 
 Skipped: `meshlet.mesh`/`meshlet.task` (WASM glslang has no mesh/task stages) and
@@ -120,3 +120,15 @@ not frame-tested. Motion vectors are camera-only (skinned and instanced draws do
 previous-frame matrix yet), and the pass ordering assumes the G-buffer and scene colour are in
 `SHADER_READ_ONLY_OPTIMAL` when the chain starts — true for the current scene render pass, but not
 guarded if the attachment layouts change.
+
+### Environment: water, decals and light shafts
+
+| Feature | Where | State |
+| --- | --- | --- |
+| Stylized water plane | `shaders/water.vert`, `water.frag`, drawn by `VulkanRenderer` as one 128×128 procedural grid | **Wired**. Three Gerstner waves, analytic normals, Fresnel sky reflection, tight Blinn glint and Jacobian foam — constants asserted against `renderer::waterHeight`/`WaterSettings` by `testV0102EnvironmentPassesContract`. The stage stays dry (fragments inside the 14 m pedestal are discarded), so the plane reads as a flooded plain around the set |
+| Height fog + light shafts | `post.frag::applyHeightFog` / `henyeyGreenstein` | **Moved into the composite.** The ad-hoc per-object exponential in `vrm.frag` and the distance-haze mix in `post.frag` are gone; every surface is now fogged once with `renderer::fogOpticalDepth`'s analytic height integral and a Henyey-Greenstein sun in-scatter term. Fog densities/falloff/anisotropy are asserted against `FogSettings` |
+| Tiled decals | `shaders/decal.vert`, `decal.frag`, `decalPipelineLayout_` | **Wired as projected quads.** Six stickers on the stage floor (ring / burst / chevron evaluated as SDF masks, alpha blended, no depth writes, G-buffer writes masked off). The CPU `binDecals` tile lists are still the reference for a tiled forward variant — the GPU path draws per-decal quads instead of walking tiles |
+
+Honest caveat, unchanged: no frame of this has been rendered. The water plane is a stylized surface, not an
+FFT ocean — no caustics, no refraction of the objects beneath it, no planar reflection probe. The decal
+pass draws a fixed demo set; there is no decal authoring UI and no atlas upload path yet.

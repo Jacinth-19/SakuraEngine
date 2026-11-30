@@ -236,5 +236,8 @@ Everything above is exercised by `testV091CjkSurveillanceSmtpTlsAndMobilePackagi
 | In-game DOF matching the capture | `shaders/post.frag` (`thinLensCocPixels`, golden-angle gather) | **Added** — same formula as `renderer::circleOfConfusion` / `bokehDof` |
 | Shader compilation without a Vulkan SDK | `tools/validate_shaders.cjs` (glslang WASM) + `testV0102VulkanPostFxChainContract` | **Added** — 24 compiled / 4 skipped / 0 failed of 28 shader files |
 | Latent shader defects | `shaders/vrm.frag` (`pc.toonParams`, `scene.sunDirection`) | **Fixed** — `vrm.frag` did not compile before this round |
+| Stylized water plane on the Vulkan path | `shaders/water.vert`, `water.frag` + `waterPipeline_` | **Wired** — 3 Gerstner waves, Fresnel sky reflection, glint, Jacobian foam; constants locked to `renderer::waterHeight` by test |
+| Height fog + sun in-scatter (light shafts) | `shaders/post.frag::applyHeightFog` | **Added** — replaces the per-object fog in `vrm.frag`; matches `renderer::fogOpticalDepth` / `henyeyGreenstein` |
+| Tiled decals on the Vulkan path | `shaders/decal.vert`, `decal.frag` + `decalPipelineLayout_` | **Wired** — 6 procedural SDF stickers, alpha blended, no depth writes |
 
 Full audit against Wicked Engine's `features.txt`: [`WICKED_PARITY.md`](WICKED_PARITY.md).

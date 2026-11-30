@@ -47,6 +47,8 @@
 #include <cmath>
 #include <thread>
 #include <chrono>
+#include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -3741,12 +3743,30 @@ std::size_t memberAlign(const std::string& type) {
 // Parses `layout(push_constant) uniform Push { ... } pc;`.
 std::vector<Field> parsePushBlock(const std::string& source, const std::string& shaderName) {
     std::vector<Field> fields;
-    const std::string opener = "layout(push_constant) uniform Push {";
-    const std::size_t start = source.find(opener);
-    require(start != std::string::npos, ("no push-constant block in " + shaderName).c_str());
-    const std::size_t end = source.find("} pc;", start);
+    const std::string marker = "layout(push_constant) uniform ";
+    const std::size_t blockStart = source.find(marker);
+    require(blockStart != std::string::npos, ("no push-constant block in " + shaderName).c_str());
+    const std::size_t open = source.find('{', blockStart);
+    require(open != std::string::npos, ("unterminated push-constant block in " + shaderName).c_str());
+    // The block closes with `} <instance>;`, so find the first brace that is followed by an
+    // identifier and a semicolon (a member's own braces cannot be, they always end with `;`).
+    std::size_t end = std::string::npos;
+    for (std::size_t at = source.find('}', open); at != std::string::npos; at = source.find('}', at + 1)) {
+        std::size_t cursor = at + 1;
+        while (cursor < source.size() && std::isspace(static_cast<unsigned char>(source[cursor]))) ++cursor;
+        const std::size_t nameStart = cursor;
+        while (cursor < source.size() && (std::isalnum(static_cast<unsigned char>(source[cursor])) ||
+                                          source[cursor] == '_')) {
+            ++cursor;
+        }
+        while (cursor < source.size() && std::isspace(static_cast<unsigned char>(source[cursor]))) ++cursor;
+        if (cursor > nameStart && cursor < source.size() && source[cursor] == ';') {
+            end = at;
+            break;
+        }
+    }
     require(end != std::string::npos, ("unterminated push-constant block in " + shaderName).c_str());
-    std::string body = source.substr(start + opener.size(), end - start - opener.size());
+    std::string body = source.substr(open + 1, end - open - 1);
     const std::size_t comment = 0;
     (void)comment;
     std::string cleaned;
@@ -3791,6 +3811,27 @@ std::size_t pushBlockSize(const std::vector<Field>& fields) {
         offset += memberSize(field.type);
     }
     return (offset + structAlign - 1u) / structAlign * structAlign;
+}
+
+// Reads the numeric literal that follows `token`, e.g. extractFloat(source, "const float kWaveAmp0 = ").
+float extractFloat(const std::string& source, const std::string& token, const std::string& shaderName) {
+    const std::size_t at = source.find(token);
+    require(at != std::string::npos, ("missing constant " + token + " in " + shaderName).c_str());
+    const char* begin = source.c_str() + at + token.size();
+    char* end = nullptr;
+    const double value = std::strtod(begin, &end);
+    require(end != begin, ("unparsable constant " + token + " in " + shaderName).c_str());
+    return static_cast<float>(value);
+}
+
+bool decalPushMatches(const std::string& vertexSource, const std::string& fragmentSource) {
+    const std::vector<Field> a = parsePushBlock(vertexSource, "decal.vert");
+    const std::vector<Field> b = parsePushBlock(fragmentSource, "decal.frag");
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].type != b[i].type || a[i].name != b[i].name) return false;
+    }
+    return true;
 }
 
 std::size_t countOccurrences(const std::string& haystack, const std::string& needle) {
@@ -3877,6 +3918,81 @@ void testV0102VulkanPostFxChainContract() {
                  "4 compute shaders parsed, post.frag thin-lens CoC verified" << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.2 -- water plane, tiled decals and the height-fog port share their constants with the CPU
+// reference. The numbers below are read back out of the GLSL and compared against the structs the
+// capture uses, so a retune on one side fails the build on the other.
+// ---------------------------------------------------------------------------
+void testV0102EnvironmentPassesContract() {
+    using namespace shadercheck;
+
+    // The capture's stage waves and water styling.
+    const std::vector<sakura::renderer::GerstnerWave> waves{
+        {{1.0f, 0.0f}, 0.10f, 6.0f, 0.35f, 1.1f},
+        {{0.0f, 1.0f}, 0.07f, 3.8f, 0.30f, 1.5f},
+        {{0.7071f, 0.7071f}, 0.04f, 2.2f, 0.25f, 2.0f}};
+    const sakura::renderer::WaterSettings water{};
+
+    const std::string waterVertex = readShader("water.vert");
+    const std::string waterFragment = readShader("water.frag");
+    const std::string ampTokens[3] = {"const float kWaveAmp0 = ", "const float kWaveAmp1 = ", "const float kWaveAmp2 = "};
+    const std::string lenTokens[3] = {"const float kWaveLen0 = ", "const float kWaveLen1 = ", "const float kWaveLen2 = "};
+    const std::string speedTokens[3] = {"const float kWaveSpeed0 = ", "const float kWaveSpeed1 = ", "const float kWaveSpeed2 = "};
+    const std::string steepTokens[3] = {"const float kWaveSteep0 = ", "const float kWaveSteep1 = ", "const float kWaveSteep2 = "};
+    for (int i = 0; i < 3; ++i) {
+        const sakura::renderer::GerstnerWave& wave = waves[static_cast<std::size_t>(i)];
+        require(near(extractFloat(waterVertex, ampTokens[i], "water.vert"), wave.amplitude, 1.0e-6f),
+                "water.vert amplitude drifted from the capture's wave set");
+        require(near(extractFloat(waterVertex, lenTokens[i], "water.vert"), wave.wavelength, 1.0e-6f),
+                "water.vert wavelength drifted from the capture's wave set");
+        require(near(extractFloat(waterVertex, speedTokens[i], "water.vert"), wave.speed, 1.0e-6f),
+                "water.vert speed drifted from the capture's wave set");
+        require(near(extractFloat(waterFragment, steepTokens[i], "water.frag"), wave.steepness, 1.0e-6f),
+                "water.frag foam steepness drifted from the capture's wave set");
+    }
+    require(near(extractFloat(waterFragment, "const float kFoamThreshold = ", "water.frag"), water.foamThreshold, 1.0e-6f),
+            "water.frag foam threshold must match WaterSettings");
+    require(waterVertex.find("layout(push_constant)") == std::string::npos,
+            "the water pass animates from scene.envParams, so it needs no push constants");
+    require(waterFragment.find("outGBuffer = vec4(normal, viewDistance);") != std::string::npos,
+            "water.frag must write the same G-buffer contract as vrm.frag (world normal + linear distance)");
+
+    // Height fog: the composite must carry the FogSettings defaults.
+    const sakura::renderer::FogSettings fog{};
+    const std::string postSource = readShader("post.frag");
+    require(near(extractFloat(postSource, "const float kFogDensity = ", "post.frag"), fog.density, 1.0e-6f),
+            "post.frag fog density must match FogSettings");
+    require(near(extractFloat(postSource, "const float kFogHeightFalloff = ", "post.frag"), fog.heightFalloff, 1.0e-6f),
+            "post.frag fog height falloff must match FogSettings");
+    require(near(extractFloat(postSource, "const float kFogAnisotropy = ", "post.frag"), fog.anisotropy, 1.0e-6f),
+            "post.frag fog anisotropy must match FogSettings");
+    require(postSource.find("float henyeyGreenstein(float cosTheta, float g)") != std::string::npos,
+            "post.frag light shafts must use the Henyey-Greenstein phase function");
+    require(postSource.find("col = applyHeightFog(col, inUV, centerDepth);") != std::string::npos,
+            "post.frag must fog the composite through applyHeightFog");
+    const std::string vrmFrag = readShader("vrm.frag");
+    require(vrmFrag.find("scene.fogColor.a > 1e-4") == std::string::npos,
+            "per-object fog must not come back: the composite is the single fog source");
+
+    // HG must agree with the CPU reference at a few angles.
+    require(near(sakura::renderer::henyeyGreenstein(1.0f, 0.55f), 0.60931f, 2.0e-3f),
+            "henyeyGreenstein forward peak drifted");
+    require(near(sakura::renderer::henyeyGreenstein(-1.0f, 0.55f), 0.014908f, 5.0e-4f),
+            "henyeyGreenstein back lobe drifted");
+
+    // Decals: quad + per-decal matrix, 96-byte push block (asserted in VulkanRenderer.cpp too).
+    const std::string decalVertex = readShader("decal.vert");
+    const std::string decalFragment = readShader("decal.frag");
+    require(pushBlockSize(parsePushBlock(decalVertex, "decal.vert")) == 96u,
+            "decal.vert push constants must be 96 bytes (DecalPushConstants)");
+    require(decalPushMatches(decalVertex, decalFragment), "decal.vert and decal.frag must declare the same push block");
+    require(decalFragment.find("discard;") != std::string::npos,
+            "decal.frag must discard outside the sticker mask");
+
+    std::cout << "Environment passes: 3 Gerstner waves, WaterSettings and FogSettings match the CPU "
+                 "reference; decal push block 96 B" << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -3902,6 +4018,7 @@ int main() {
         testV010PostProcessStack();
         testV010SimulationAndEditorParity();
         testV0102VulkanPostFxChainContract();
+        testV0102EnvironmentPassesContract();
         std::cout << "SakuraEngine v0.10.2 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {

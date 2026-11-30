@@ -527,12 +527,8 @@ void main() {
         finalRgb += vec3(0.46, 0.32, 0.78) * ring * 0.38;
     }
 
-    if (scene.fogColor.a > 1e-4) {
-        float dist = length(scene.cameraPos.xyz - inWorldPos);
-        float fogDist = max(0.0, dist - scene.skyHorizonColor.a);
-        float fogFactor = 1.0 - exp(-fogDist * scene.fogColor.a);
-        finalRgb = mix(finalRgb, scene.fogColor.rgb, clamp(fogFactor, 0.0, 1.0));
-    }
+    // Distance fog is applied once, in the composite (post.frag::applyHeightFog), so it matches
+    // renderer::fogOpticalDepth instead of being a per-object exponential.
 
     outColor = vec4(finalRgb, alpha);
 }

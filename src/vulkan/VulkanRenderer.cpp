@@ -194,6 +194,17 @@ private:
     VkPipeline shadowPipeline_{VK_NULL_HANDLE};
     VkPipeline skyPipeline_{VK_NULL_HANDLE};
     VkPipeline floorPipeline_{VK_NULL_HANDLE};
+    VkPipeline waterPipeline_{VK_NULL_HANDLE};
+    VkPipeline decalPipeline_{VK_NULL_HANDLE};
+    VkPipelineLayout decalPipelineLayout_{VK_NULL_HANDLE};
+    bool waterEnabled_{true};   // SAKURA_VULKAN_WATER=0 hides the plain
+    bool decalsEnabled_{true};  // SAKURA_VULKAN_DECALS=0 hides the floor stickers
+    struct DecalPushConstants {
+        Mat4 decalToWorld{};
+        Vec4 tint{};
+        Vec4 params{};   // x = shape id: 0 ring, 1 burst, 2 chevron
+    };
+    static_assert(sizeof(DecalPushConstants) == 96, "decal.vert push-constant layout drifted");
     VkPipeline vrmPipeline_{VK_NULL_HANDLE};
     VkPipeline vrmVfxPipeline_{VK_NULL_HANDLE};
     VkPipeline outlinePipeline_{VK_NULL_HANDLE};
@@ -1323,6 +1334,18 @@ private:
         sceneInfo.pSetLayouts = &sceneSetLayout_;
         checkVk(vkCreatePipelineLayout(device_, &sceneInfo, nullptr, &scenePipelineLayout_), "vkCreatePipelineLayout(scene)");
 
+        // Decals are the only scene-pass draws that need per-draw constants (one push per sticker).
+        VkPushConstantRange decalPush{};
+        decalPush.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        decalPush.offset = 0;
+        decalPush.size = sizeof(DecalPushConstants);
+        VkPipelineLayoutCreateInfo decalInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        decalInfo.setLayoutCount = 1;
+        decalInfo.pSetLayouts = &sceneSetLayout_;
+        decalInfo.pushConstantRangeCount = 1;
+        decalInfo.pPushConstantRanges = &decalPush;
+        checkVk(vkCreatePipelineLayout(device_, &decalInfo, nullptr, &decalPipelineLayout_), "vkCreatePipelineLayout(decal)");
+
         const std::array<VkDescriptorSetLayout, 2> billboardLayouts{sceneSetLayout_, billboardSetLayout_};
         VkPushConstantRange billboardPush{};
         billboardPush.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1878,6 +1901,12 @@ private:
     }
 
     void createPipelines() {
+        if (const char* flag = std::getenv("SAKURA_VULKAN_WATER")) {
+            waterEnabled_ = std::string(flag) != "0" && std::string(flag) != "false";
+        }
+        if (const char* flag = std::getenv("SAKURA_VULKAN_DECALS")) {
+            decalsEnabled_ = std::string(flag) != "0" && std::string(flag) != "false";
+        }
         const std::vector<VkPipelineColorBlendAttachmentState> oneColor{opaqueBlendState()};
         const std::vector<VkPipelineColorBlendAttachmentState> twoOpaque{opaqueBlendState(), opaqueBlendState()};
         std::vector<VkPipelineColorBlendAttachmentState> floorBlend{alphaBlendState(), opaqueBlendState()};
@@ -1893,6 +1922,17 @@ private:
             false, 2, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, false, twoOpaque);
         floorPipeline_ = createGraphicsPipeline("floor.vert", "floor.frag", scenePipelineLayout_, sceneRenderPass_,
             false, 2, true, true, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, false, floorBlend);
+        if (waterEnabled_) {
+            waterPipeline_ = createGraphicsPipeline("water.vert", "water.frag", scenePipelineLayout_, sceneRenderPass_,
+                false, 2, true, true, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, false, twoOpaque);
+        }
+        if (decalsEnabled_) {
+            // Alpha-blended stickers: they write colour, never depth, and skip the G-buffer attachment.
+            std::vector<VkPipelineColorBlendAttachmentState> decalBlend{alphaBlendState(), opaqueBlendState()};
+            decalBlend[1].colorWriteMask = 0;
+            decalPipeline_ = createGraphicsPipeline("decal.vert", "decal.frag", decalPipelineLayout_, sceneRenderPass_,
+                false, 2, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, false, decalBlend);
+        }
         vrmPipeline_ = createGraphicsPipeline("vrm.vert", "vrm.frag", modelPipelineLayout_, sceneRenderPass_,
             true, 2, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, false, vrmBlend);
         vrmVfxPipeline_ = createGraphicsPipeline("vrm.vert", "vrm.frag", modelPipelineLayout_, sceneRenderPass_,
@@ -2617,6 +2657,45 @@ private:
         bindSceneDescriptor(frame.commandBuffer, scenePipelineLayout_, frame);
         vkCmdDraw(frame.commandBuffer, 6, 1, 0, 0);
 
+        // Decal stickers on the stage floor (procedural shapes, alpha blended, no depth writes).
+        if (decalPipeline_ != VK_NULL_HANDLE) {
+            struct DemoDecal {
+                Vec3 center;
+                float size;
+                float yawRadians;
+                Vec4 tint;
+                std::uint32_t shape;
+            };
+            const std::array<DemoDecal, 6> decals{{
+                {{-4.2f, 0.03f, 2.6f}, 1.15f, 0.35f, {0.90f, 0.15f, 0.25f, 0.85f}, 0u},
+                {{3.7f, 0.03f, -3.1f}, 1.35f, -0.6f, {0.16f, 0.84f, 0.77f, 0.80f}, 1u},
+                {{0.2f, 0.03f, 4.4f}, 1.05f, 0.0f, {0.96f, 0.73f, 0.23f, 0.78f}, 2u},
+                {{4.9f, 0.03f, 2.2f}, 0.90f, 1.1f, {0.78f, 0.66f, 1.00f, 0.72f}, 0u},
+                {{-3.9f, 0.03f, -4.0f}, 1.20f, -0.25f, {0.98f, 0.55f, 0.62f, 0.70f}, 1u},
+                {{-1.6f, 0.03f, -1.9f}, 0.85f, 0.8f, {0.62f, 0.92f, 0.99f, 0.66f}, 2u},
+            }};
+            vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipeline_);
+            bindSceneDescriptor(frame.commandBuffer, decalPipelineLayout_, frame);
+            for (const DemoDecal& decal : decals) {
+                DecalPushConstants push{};
+                push.decalToWorld = translation(decal.center) * rotationY(decal.yawRadians) *
+                                    scaling({decal.size, decal.size, 1.0f});
+                push.tint = decal.tint;
+                push.params = {static_cast<float>(decal.shape), 0.0f, 0.0f, 0.0f};
+                vkCmdPushConstants(frame.commandBuffer, decalPipelineLayout_,
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+                vkCmdDraw(frame.commandBuffer, 6, 1, 0, 0);
+            }
+        }
+
+        // Stylized water plain around the stage: one procedural grid, Gerstner-displaced.
+        if (waterPipeline_ != VK_NULL_HANDLE) {
+            constexpr std::uint32_t kWaterGridQuads = 128;
+            vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPipeline_);
+            bindSceneDescriptor(frame.commandBuffer, scenePipelineLayout_, frame);
+            vkCmdDraw(frame.commandBuffer, kWaterGridQuads * kWaterGridQuads * 6u, 1, 0, 0);
+        }
+
         const VkPipeline activeVrmPipeline = (vfxType_ == 1 || vfxType_ == 2) ? vrmVfxPipeline_ : vrmPipeline_;
         vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, activeVrmPipeline);
         const std::array<VkDescriptorSet, 2> baseModelSets{frame.sceneSet, skinSet_};
@@ -2885,9 +2964,9 @@ private:
 
     void destroyPipelines() noexcept {
         if (device_ == VK_NULL_HANDLE) return;
-        const std::array<VkPipeline*, 9> pipelines{
-            &shadowPipeline_, &skyPipeline_, &floorPipeline_, &vrmPipeline_, &vrmVfxPipeline_,
-            &outlinePipeline_, &billboardPipeline_, &postPipeline_, &rmlUiPipeline_};
+        const std::array<VkPipeline*, 11> pipelines{
+            &shadowPipeline_, &skyPipeline_, &floorPipeline_, &waterPipeline_, &decalPipeline_, &vrmPipeline_,
+            &vrmVfxPipeline_, &outlinePipeline_, &billboardPipeline_, &postPipeline_, &rmlUiPipeline_};
         for (VkPipeline* pipeline : pipelines) {
             if (*pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device_, *pipeline, nullptr);
             *pipeline = VK_NULL_HANDLE;
@@ -3006,7 +3085,9 @@ private:
         if (device_ != VK_NULL_HANDLE && billboardPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, billboardPipelineLayout_, nullptr);
         if (device_ != VK_NULL_HANDLE && postPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, postPipelineLayout_, nullptr);
         if (device_ != VK_NULL_HANDLE && rmlUiPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, rmlUiPipelineLayout_, nullptr);
+        if (device_ != VK_NULL_HANDLE && decalPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, decalPipelineLayout_, nullptr);
         modelPipelineLayout_ = scenePipelineLayout_ = billboardPipelineLayout_ = postPipelineLayout_ = rmlUiPipelineLayout_ = VK_NULL_HANDLE;
+        decalPipelineLayout_ = VK_NULL_HANDLE;
 
         if (device_ != VK_NULL_HANDLE && descriptorPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
         descriptorPool_ = VK_NULL_HANDLE;

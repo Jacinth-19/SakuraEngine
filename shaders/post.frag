@@ -471,6 +471,48 @@ vec4 computeWickedCartoonOutline(vec2 uv) {
     return vec4(scene.outlineOverride.rgb, edge * 0.88);
 }
 
+// ---------------------------------------------------------------------------
+// Height fog + sun in-scatter (light shafts)
+// ---------------------------------------------------------------------------
+// Same three functions as renderer::fogOpticalDepth / henyeyGreenstein / applyFog, with the same
+// FogSettings defaults, so the composite fogs every surface identically to the capture. The
+// forward-scatter lobe is what reads as a shaft when the sun sits behind the fog.
+const vec3 kFogInscatter = vec3(0.16, 0.18, 0.24);
+const float kFogDensity = 0.020;
+const float kFogHeightFalloff = 0.16;
+const float kFogGroundY = 0.0;
+const float kFogAnisotropy = 0.55;
+const float kFogSunStrength = 1.0;
+
+float henyeyGreenstein(float cosTheta, float g) {
+    const float gg = clamp(g, -0.95, 0.95);
+    const float denom = max(1e-4, 1.0 + gg * gg - 2.0 * gg * cosTheta);
+    return (1.0 - gg * gg) / (4.0 * 3.14159265 * denom * sqrt(denom));
+}
+
+float fogOpticalDepth(vec3 cameraPosition, vec3 worldPosition) {
+    const vec3 delta = worldPosition - cameraPosition;
+    const float segment = length(delta);
+    if (segment < 1e-5) return 0.0;
+    const float k = max(0.0, kFogHeightFalloff);
+    const float rho0 = max(0.0, kFogDensity) * exp(-k * (cameraPosition.y - kFogGroundY));
+    const float dy = delta.y;
+    if (k < 1e-4) return rho0 * segment;
+    const float factor = abs(dy) < 1e-4 ? segment : segment * (1.0 - exp(-k * dy)) / (k * dy);
+    return max(0.0, rho0 * factor);
+}
+
+vec3 applyHeightFog(vec3 radiance, vec2 uv, float linearDist) {
+    const vec3 worldPosition = reconstructWorldPos(uv, linearDist);
+    const float opticalDepth = fogOpticalDepth(scene.cameraPos.xyz, worldPosition);
+    const float transmittance = exp(-opticalDepth);
+    const vec3 viewDirection = normalize(worldPosition - scene.cameraPos.xyz);
+    const float phase = henyeyGreenstein(dot(viewDirection, normalize(scene.lightDir.xyz)), kFogAnisotropy) * 4.0;
+    const float sunTerm = kFogSunStrength * max(0.0, phase);
+    const vec3 inScatter = kFogInscatter * (1.0 + 0.75 * sunTerm);
+    return radiance * transmittance + inScatter * (1.0 - transmittance);
+}
+
 void main() {
     vec3 col = sampleHybridAA8(inUV);
     float centerDepth = texture(hdrGBufTex, inUV).w;
@@ -484,6 +526,11 @@ void main() {
         col = applyDepthOfField(inUV, col, centerDepth);
     }
 
+    // Height fog for every surface in front of the sky (the sky itself is never fogged).
+    if (centerDepth > 0.0 && centerDepth < 400.0) {
+        col = applyHeightFog(col, inUV, centerDepth);
+    }
+
     if (pp.grade1.w > 1e-4) {
         vec2 off = (inUV - 0.5) * pp.grade1.w * 0.012;
         col.r = texture(hdrSceneTex, inUV + off).r;
@@ -494,11 +541,6 @@ void main() {
         uint tier = scene.lightCounts.z;
         if (pp.flags.w != 0u) tier = pp.flags.w;
         applyAnimeRtx(inUV, col, tier);
-        if (centerDepth > 7.5 && centerDepth < 400.0) {
-            float aerial = clamp((centerDepth - 7.5) / 28.0, 0.0, 0.28);
-            vec3 aerialTint = mix(scene.skyHorizonColor.rgb, scene.fogColor.rgb, 0.5);
-            col = mix(col, aerialTint, aerial);
-        }
         col += computeAnimeSunLensFlare(inUV);
     }
 
