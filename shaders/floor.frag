@@ -46,6 +46,21 @@ layout(set = 0, binding = 0) uniform SceneUBO {
 } scene;
 
 layout(set = 0, binding = 1) uniform sampler2D shadowMapTex;
+layout(set = 0, binding = 5) uniform sampler2D envRadianceTex;
+layout(set = 0, binding = 6) uniform sampler2D envIrradianceTex;
+
+
+// --- shared environment helpers (same constants as renderer::directionToEquirect) -------------
+vec2 dirToEquirect(vec3 dir) {
+    const vec3 d = normalize(dir);
+    return vec2(fract(0.5 + atan(d.z, d.x) * 0.15915494309), clamp(0.5 - asin(clamp(d.y, -1.0, 1.0)) * 0.31830988618, 0.0, 1.0));
+}
+vec3 environmentRadiance(sampler2D envMap, vec3 dir, float roughness, float maxLod) {
+    return textureLod(envMap, dirToEquirect(dir), clamp(roughness, 0.0, 1.0) * maxLod).rgb;
+}
+vec3 environmentIrradiance(sampler2D envMap, vec3 normal) {
+    return texture(envMap, dirToEquirect(normal)).rgb;
+}
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outGBuffer;
@@ -202,11 +217,17 @@ void main() {
         }
     }
 
+    // Environment reflection: the same radiance map the sky draws, sampled through the roughness
+    // mip chain. The grid stays crisp in the polished zones and blurs where the surface is rough.
+    const float floorRoughness = mix(0.55, 0.06, reflStrength);
+    const vec3 envSpecular = environmentRadiance(envRadianceTex, R, floorRoughness, 7.0);
     if (reflStrength > 0.01) {
         float fres = pow(1.0 - clamp(V.y, 0.0, 1.0), 2.8);
-        vec3 reflCol = mix(scene.skyHorizonColor.rgb, scene.skyTopColor.rgb, clamp(R.y * 1.4, 0.0, 1.0));
-        col += reflCol * (0.10 + 0.75 * fres) * reflStrength;
+        col += envSpecular * (0.10 + 0.85 * fres) * reflStrength;
     }
+    // Diffuse ambient from the environment's cosine convolution instead of a flat constant.
+    const vec3 envDiffuse = environmentIrradiance(envIrradianceTex, N);
+    col = mix(col, col * (0.35 + 0.85 * envDiffuse), 0.55);
 
     float shadow = floorShadow(inLightClipPos);
 

@@ -21,6 +21,7 @@ this repository, not against older docs. Statuses mean:
 | Interactive water | Gerstner sum, analytic normals, Jacobian crest foam, Fresnel shading | `renderer::waterHeight/Normal/Foam/shadeWater` |
 | Tiled decals | projector UV + screen-tile binning (the lists a tiled forward pass uploads) | `renderer::projectIntoDecal`, `binDecals` |
 | Virtual textures | page table, ancestor-mip fallback, one-shot feedback queue, occupancy mip bias, flat GPU table + `vt_sample.comp` resolve + feedback readback | `renderer::VirtualTextureTable`, `vt_sample.comp` |
+| Material textures | procedural albedo / normal / roughness+AO per material, wired to the material samplers | `renderer::makeSurfaceSet`, material bindings 1/3/8 |
 | Lightmap baking | deterministic cosine-hemisphere gather with AABB occlusion, sRGB encode, `TextureUpload` plan, material sampling | `renderer::bakeLightmapIrradiance`, `vrm.frag` binding 7 |
 | Soft particles | depth fade + depth-buffer collision response | `renderer::softParticleFade`, `collideParticleWithDepth` |
 | Soft body | PBD lattice (structural + shear constraints, ground friction) | `SoftBodyLattice` |
@@ -54,7 +55,7 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 | Console platforms (Xbox Series, PS5) | **Open** | Requires vendor SDKs and NDAs — cannot be built or verified here |
 | GPU integration of the new passes | **Partial** | The four compute passes (motion vectors, GTAO, bokeh DOF, TAA resolve) exist, compile to SPIR-V and are dispatched by `VulkanRenderer` between the scene pass and the composite; the water plain, the decal stickers and the height-fog shaft term are drawn in the scene/composite too. None of it has been executed here (no Vulkan ICD in this image), and each piece has an env kill-switch |
 | Reversed-Z, MSAA, FXAA | **Open** | Depth buffer and pipeline state changes; not attempted |
-| Planar & cubemap reflections, refractions | **Open** | No reflection pass; hybrid ray tracing covers some cases but not these |
+| Environment reflections (probe/IBL) | **Added** | one lat-long radiance map with 8 prefiltered mip levels + an irradiance convolution, read by the sky quad, the floor, the water and every material; still no planar reflections and no per-scene probe array |
 | Parallax occlusion, displacement, tessellation | **Open** | Material/shader features not present |
 | Volumetric clouds | **Open** | Height fog + HG in-scatter only |
 | FFT ocean, SPH/fluid in-engine, caustics | **Partial** | Analytic water and a tested SPH solver exist, but neither is driven by scene nodes |
@@ -195,3 +196,55 @@ byte count) and the shader's binding 7 + coverage-alpha usage.
 the material projects the stage bake from above — and the atlas is not written as a `.sakutex` asset.
 The shader fade keeps a tall mesh from being lit by the texel under its feet, but that is an
 approximation, not a UV unwrap.
+
+## v0.10.3 — the content layer (why the studio read as a test scene)
+
+The previous rounds made the *pipeline* real. This one fixes the thing that actually made the frame
+look like a test: **the surfaces were placeholders.** Every material sampler was bound to a 1×1 white
+texel (or a 1×1 flat normal), every "reflection" was an analytic gradient, and the sun in the sky sat
+at a hard-coded screen UV that had nothing to do with the light.
+
+**What is now wired**
+
+1. `renderer::makeSurfaceSet(size, seed, ...)` builds a deterministic albedo / tangent-space normal /
+   roughness+AO map per material. `VulkanRenderer::ensureContentLayer()` uploads three 128×128 maps per
+   material and binds them at material bindings 1 (base colour), 3 (normal) and 8 (roughness in r,
+   AO in g). The samplers already existed — they were just being fed white.
+2. `renderer::makeSkyRadiance()` builds a 256×128 lat-long radiance map from the studio sky plus a sun
+   disc, with 8 prefiltered mip levels; `irradianceEquirect()` cosine-convolves a small copy into a
+   32×16 irradiance map. Both are uploaded through a real mip chain (`createMippedTexture`, one
+   `VkBufferImageCopy` per level at its own extent) and bound at scene bindings 5 and 6.
+3. One environment serves everything: `sky.frag` reconstructs the view ray and draws the radiance map
+   itself (and takes the sun disc from `scene.lightDir`), `floor.frag` reflects it through the
+   roughness mip chain and takes its ambient from the irradiance map, `water.frag` samples it, and
+   `vrm.frag` replaces the flat analytic ambient with `environmentIrradiance(envIrradianceTex, N)`
+   modulated by the material AO, while its specular reflection is the same map at `roughness * maxLod`.
+
+**Why the mip chain matters:** `textureLod(envRadianceTex, dirToEquirect(R), roughness * 7)` is a
+roughness convolution only if the levels are genuinely blurred. Each level is a 4×4 box blur of the
+previous level followed by a 2×2 reduction, so level 7 is a wide, low-resolution lobe. The unit test
+measures the luminance variance falling from level 0 to level 7 and fails if it does not.
+
+**The bug the tests caught:** the irradiance convolution weighted each equirect row by
+`sin(theta)` where `theta` is measured from the equator, which overweights the poles and inflated every
+irradiance value by ~1.57×. A uniform environment must integrate back to itself (`E/π = L`); that check
+now exists and the convolution uses `cos(theta)`.
+
+**Proof frame:** `--capture-pbr docs/renders/40_pbr_materials_ibl.png` renders five materials with their
+procedural albedo/normal/roughness maps, IBL diffuse + prefiltered specular, 2×2 supersampling, traced
+mirror reflections of the spheres in the floor, analytic contact darkening and aerial perspective into
+the horizon. It is a real frame of this content layer, not a mock-up.
+
+**What is still not true**
+
+- The maps are **procedural, not authored**. There is still no imported art in a material slot; the
+  `.sakutex` path exists and the descriptor set now reads per-material textures, but nothing ships a
+  painted albedo/normal set.
+- The environment is **LDR** (RGBA8 sRGB). A sun requiring values above 1.0 is clipped; an HDR target
+  with an RGBA16F upload is the next step, and bloom currently hides the difference.
+- **One** environment: no probe array, no capture-time probe baking, no SSR. Reflections are of the
+  environment plus, in the capture only, traced spheres — the Vulkan frame does not ray-trace props.
+- Normal mapping in `vrm.frag` is derivative-based (no tangent attribute), and the maps are 128×128:
+  enough to break up a highlight, not a substitute for authored 2K art.
+- Nothing here has been executed on a GPU in this image; the shaders compile to SPIR-V and the wiring
+  is asserted by `testV0103ContentLayerShaderContract`.

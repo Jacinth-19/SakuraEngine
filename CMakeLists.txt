@@ -130,6 +130,7 @@ add_library(sakura_core
     src/renderer/PostProcessStack.cpp
     src/engine/AdaptiveQuality.cpp
     src/editor/ViewportGizmoUndo.cpp
+    src/renderer/SurfaceLibrary.cpp
     src/renderer/SoftwareRenderer.cpp
     src/vulkan/Vulkan13ModernRHI.cpp
 )

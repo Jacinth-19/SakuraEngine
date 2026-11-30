@@ -16,6 +16,7 @@
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/TextureImport.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
+#include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 
@@ -67,6 +68,56 @@ Walnut::Application* Walnut::CreateApplication(int argc, char** argv) {
     });
     return app;
 }
+
+
+namespace {
+
+// Bilinear RGBA8 fetch with horizontal wrap / vertical clamp, used by the PBR capture for the
+// procedural material surfaces (the same maps the Vulkan path uploads).
+sakura::Vec3 sampleSurface(const sakura::renderer::SurfaceSet& set, const std::vector<std::uint8_t>& map,
+                           float u, float v) {
+    if (!set.valid() || map.empty()) return sakura::Vec3{1.0f, 1.0f, 1.0f};
+    const int size = static_cast<int>(set.size);
+    float fu = u * static_cast<float>(size) - 0.5f;
+    float fv = v * static_cast<float>(size) - 0.5f;
+    const int x0 = static_cast<int>(std::floor(fu));
+    const int y0 = static_cast<int>(std::floor(fv));
+    const float tx = fu - std::floor(fu);
+    const float ty = fv - std::floor(fv);
+    const auto at = [&](int x, int y) {
+        const int wx = ((x % size) + size) % size;
+        const int cy = std::clamp(y, 0, size - 1);
+        const std::size_t index = (static_cast<std::size_t>(cy) * static_cast<std::size_t>(size) +
+                                   static_cast<std::size_t>(wx)) * 4u;
+        return sakura::Vec3{static_cast<float>(map[index]) / 255.0f, static_cast<float>(map[index + 1u]) / 255.0f,
+                            static_cast<float>(map[index + 2u]) / 255.0f};
+    };
+    const sakura::Vec3 a = at(x0, y0);
+    const sakura::Vec3 b = at(x0 + 1, y0);
+    const sakura::Vec3 c = at(x0, y0 + 1);
+    const sakura::Vec3 d = at(x0 + 1, y0 + 1);
+    const sakura::Vec3 top = a + (b - a) * tx;
+    const sakura::Vec3 bottom = c + (d - c) * tx;
+    return top + (bottom - top) * ty;
+}
+
+// GGX specular for the direct key light (a compact fit -- the capture needs a believable highlight,
+// not a second renderer).
+float ggxSpecular(float NdotL, float NdotV, float roughness) {
+    const float a = std::max(roughness * roughness, 1.0e-3f);
+    const float a2 = a * a;
+    const float d = (NdotL * a2 - NdotL) * NdotL + 1.0f;
+    const float distribution = a2 / (3.14159265f * d * d);
+    const float k = a * 0.5f;
+    const float geometry = (NdotL / (NdotL * (1.0f - k) + k)) * (NdotV / (NdotV * (1.0f - k) + k));
+    return std::min(distribution * geometry * 0.25f / std::max(NdotL * NdotV, 1.0e-4f), 8.0f);
+}
+
+sakura::Vec3 fresnelSchlick(float cosTheta, sakura::Vec3 f0) {
+    const float f = std::pow(1.0f - std::clamp(cosTheta, 0.0f, 1.0f), 5.0f);
+    return f0 + (sakura::Vec3{1.0f, 1.0f, 1.0f} - f0) * f;
+}
+} // namespace
 
 int main(int argc, char** argv) {
     // Check if "--capture-suite <dir>" was requested to generate all Editor & VFX showcase media
@@ -880,6 +931,270 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (std::strcmp(argv[i], "--capture-pbr") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // The content layer, rendered: procedural material surfaces + one environment map serving
+            // reflections and IBL, with 2x2 supersampling so the result is not judged through aliasing.
+            using namespace sakura;
+            using namespace sakura::renderer;
+            constexpr std::uint32_t W = 1280u;
+            constexpr std::uint32_t H = 720u;
+
+            PostCamera cam{};
+            cam.position = {0.0f, 1.45f, -3.9f};
+            cam.forward = normalize(Vec3{0.0f, -0.085f, 1.0f});
+            cam.right = normalize(cross(cam.forward, Vec3{0.0f, 1.0f, 0.0f}));
+            cam.up = cross(cam.right, cam.forward);
+            cam.tanHalfFovY = std::tan(0.3927f); // 22.5 degrees
+            cam.aspect = static_cast<float>(W) / static_cast<float>(H);
+
+            const Vec3 skyTop{0.075f, 0.11f, 0.28f};
+            const Vec3 skyHorizon{0.82f, 0.46f, 0.57f};
+            const Vec3 skyGround{0.085f, 0.11f, 0.19f};
+            const Vec3 keyDir = normalize(Vec3{-4.8f, 7.0f, 5.5f} - Vec3{0.0f, 1.0f, 0.0f});
+            const Vec3 keyColor = Vec3{1.0f, 0.82f, 0.68f} * 1.22f;
+
+            const EnvironmentMap envRadiance = makeSkyRadiance(256u, 128u, skyTop, skyHorizon, skyGround, keyDir,
+                                                               Vec3{1.0f, 0.82f, 0.68f}, 8u, 4.0f, 600.0f);
+            const EnvironmentMap small = makeSkyRadiance(48u, 24u, skyTop, skyHorizon, skyGround, keyDir,
+                                                         Vec3{1.0f, 0.82f, 0.68f}, 1u, 4.0f, 600.0f);
+            EnvironmentMap envIrradiance{};
+            envIrradiance.width = 32u;
+            envIrradiance.height = 16u;
+            envIrradiance.levels.push_back({32u, 16u, encodeEquirectRgba8(irradianceEquirect(small, 32u, 16u))});
+            const float maxEnvLod = static_cast<float>(envRadiance.mipCount() - 1u);
+
+            struct Hero {
+                Vec3 centre;
+                float radius;
+                Vec3 tint;
+                float roughnessBias;
+                SurfaceSet surface;
+            };
+            std::vector<Hero> heroes;
+            const Vec3 tints[] = {{0.94f, 0.60f, 0.50f}, {0.90f, 0.92f, 0.96f}, {0.93f, 0.72f, 0.20f},
+                                  {0.12f, 0.60f, 0.58f}, {0.72f, 0.22f, 0.34f}};
+            const float radii[] = {0.70f, 0.56f, 0.64f, 0.60f, 0.53f};
+            const float biases[] = {0.02f, 0.20f, -0.06f, 0.28f, 0.10f};
+            for (int k = 0; k < 5; ++k) {
+                Hero hero{};
+                const float t = static_cast<float>(k) - 2.0f;
+                hero.centre = {t * 1.42f, radii[k], 5.2f + std::abs(t) * 0.40f};
+                hero.radius = radii[k];
+                hero.tint = tints[k];
+                hero.roughnessBias = biases[k];
+                hero.surface = makeSurfaceSet(128u, static_cast<std::uint32_t>(k) * 7919u + 13u, 6.0f, 0.35f);
+                heroes.push_back(std::move(hero));
+            }
+            const SurfaceSet floorSurface = makeSurfaceSet(192u, 4242u, 9.0f, 0.22f);
+            const Vec3 floorAlbedo{0.055f, 0.062f, 0.078f};
+
+            struct HitResult {
+                Vec3 radiance{};
+                float roughness = 0.0f;
+                bool floor = false;
+                bool mirror = false;
+            };
+
+            const auto trace = [&](Vec3 dir) {
+                HitResult result{};
+                float bestT = 1.0e30f;
+                int heroIndex = -1;
+                if (dir.y < -1.0e-4f) {
+                    const float t = (0.0f - cam.position.y) / dir.y;
+                    if (t > 0.0f) bestT = t;
+                }
+                for (std::size_t k = 0; k < heroes.size(); ++k) {
+                    const Vec3 oc = cam.position - heroes[k].centre;
+                    const float b = dot(oc, dir);
+                    const float c = dot(oc, oc) - heroes[k].radius * heroes[k].radius;
+                    const float discriminant = b * b - c;
+                    if (discriminant <= 0.0f) continue;
+                    const float t = -b - std::sqrt(discriminant);
+                    if (t <= 0.0f || t >= bestT) continue;
+                    bestT = t;
+                    heroIndex = static_cast<int>(k);
+                }
+
+                if (bestT > 1.0e29f) {
+                    result.radiance = sampleEquirect(envRadiance, dir, 0.0f);
+                    return result;
+                }
+
+                const Vec3 p = cam.position + dir * bestT;
+                const Vec3 V = -dir;
+                Vec3 normal{0.0f, 1.0f, 0.0f};
+                Vec3 tint{1.0f, 1.0f, 1.0f};
+                const SurfaceSet* surface = &floorSurface;
+                float roughnessBias = 0.0f;
+                const bool isFloor = (heroIndex < 0);
+                result.floor = isFloor;
+
+                if (!isFloor) {
+                    const Hero& hero = heroes[static_cast<std::size_t>(heroIndex)];
+                    normal = normalize(p - hero.centre);
+                    tint = hero.tint;
+                    surface = &hero.surface;
+                    roughnessBias = hero.roughnessBias;
+                }
+
+                float u = 0.0f;
+                float v = 0.0f;
+                if (isFloor) {
+                    u = p.x * 0.12f;
+                    v = p.z * 0.12f;
+                } else {
+                    u = 0.5f + std::atan2(normal.x, normal.z) / 6.2831853f;
+                    v = 0.5f - std::asin(std::clamp(normal.y, -1.0f, 1.0f)) / 3.14159265f;
+                    u *= 2.2f;
+                    v *= 2.2f;
+                }
+
+                const Vec3 detail = sampleSurface(*surface, surface->albedo, u, v);
+                const Vec3 normalSample =
+                    sampleSurface(*surface, surface->normal, u, v) * 2.0f - Vec3{1.0f, 1.0f, 1.0f};
+                const Vec3 roughAoSample = sampleSurface(*surface, surface->roughnessAo, u, v);
+
+                // A studio floor is polished: only a whisper of normal detail, low roughness. The
+                // material maps do their real work on the heroes.
+                const float normalStrength = isFloor ? 0.0f : 0.45f;
+                const float roughness = isFloor
+                    ? std::clamp(0.09f + roughAoSample.x * 0.12f, 0.06f, 0.32f)
+                    : std::clamp(roughAoSample.x * 0.55f + roughnessBias + 0.08f, 0.04f, 1.0f);
+                const float ao = roughAoSample.y;
+                result.roughness = roughness;
+
+                const Vec3 up = std::abs(normal.y) > 0.95f ? Vec3{1.0f, 0.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
+                const Vec3 tangent = normalize(cross(up, normal));
+                const Vec3 bitangent = cross(normal, tangent);
+                const Vec3 N = normalize(normal + (tangent * normalSample.x + bitangent * normalSample.y) * normalStrength);
+
+                const Vec3 albedo = isFloor
+                    ? Vec3{floorAlbedo.x, floorAlbedo.y, floorAlbedo.z} * (0.72f + 0.60f * detail.x)
+                    : Vec3{tint.x * detail.x, tint.y * detail.y, tint.z * detail.z};
+
+                const float NdotV = std::max(dot(N, V), 1.0e-3f);
+                const Vec3 R = reflect(-V, N);
+                const Vec3 envDiffuse = sampleEquirect(envIrradiance, N, 0.0f);
+                const Vec3 envSpecular = sampleEquirect(envRadiance, R, roughness * maxEnvLod);
+                const Vec3 f0 = Vec3{0.05f, 0.05f, 0.05f} + albedo * (isFloor ? 0.16f : 0.10f);
+                const Vec3 fresnel = fresnelSchlick(NdotV, f0);
+
+                Vec3 radiance = albedo * envDiffuse * ao;
+                const float NdotL = std::max(dot(N, keyDir), 0.0f);
+                const Vec3 halfVector = normalize(keyDir + V);
+                const float NdotH = std::max(dot(N, halfVector), 0.0f);
+                const float spec = ggxSpecular(NdotL, NdotV, roughness) * NdotH * 0.5f;
+                radiance = radiance + albedo * keyColor * (NdotL * 0.55f);
+                radiance = radiance + keyColor * (fresnel * (spec * NdotL));
+                radiance = radiance + envSpecular * (fresnel * (1.0f - roughness * 0.55f) * (isFloor ? 1.6f : 1.0f));
+
+                if (isFloor) {
+                    // Contact darkening from the heroes, then their mirror image traced along R.
+                    float contact = 1.0f;
+                    for (const Hero& hero : heroes) {
+                        const Vec3 toCentre = hero.centre - p;
+                        const float distance = std::max(length(toCentre), 1.0e-4f);
+                        const float horizon = std::sqrt(std::max(0.0f, 1.0f - (hero.radius * hero.radius) /
+                                                                            (distance * distance)));
+                        const float coverage = std::clamp((horizon - toCentre.y / distance * 0.5f) * 0.7f, 0.0f, 1.0f);
+                        contact *= 1.0f - coverage * 0.60f;
+                    }
+                    radiance = radiance * contact;
+
+                    float nearest = 1.0e30f;
+                    int hitHero = -1;
+                    const Vec3 mirrorDir = reflect(dir, N);
+                    for (std::size_t k = 0; k < heroes.size(); ++k) {
+                        const Vec3 oc = p - heroes[k].centre;
+                        const float b = dot(oc, mirrorDir);
+                        const float c = dot(oc, oc) - heroes[k].radius * heroes[k].radius;
+                        const float discriminant = b * b - c;
+                        if (discriminant <= 0.0f) continue;
+                        const float tHit = -b - std::sqrt(discriminant);
+                        if (tHit <= 0.0f || tHit >= nearest) continue;
+                        nearest = tHit;
+                        hitHero = static_cast<int>(k);
+                    }
+                    if (hitHero >= 0) {
+                        const Hero& hero = heroes[static_cast<std::size_t>(hitHero)];
+                        const Vec3 hitPoint = p + mirrorDir * nearest;
+                        const Vec3 hitNormal = normalize(hitPoint - hero.centre);
+                        const Vec3 reflectionEnv = sampleEquirect(envRadiance, hitNormal, 2.0f);
+                        const Vec3 reflected = hero.tint * (reflectionEnv + keyColor * std::max(dot(hitNormal, keyDir), 0.0f) * 0.30f);
+                        radiance = mix(radiance, reflected, (1.0f - roughness * 2.2f) * 0.62f);
+                        result.mirror = true;
+                    }
+                }
+                // Aerial perspective: blend the hit into the same radiance map the sky uses, so the
+                // floor meets the horizon instead of ending in a hard line.
+                const float fogFactor = 1.0f - std::exp(-std::max(bestT - 5.0f, 0.0f) * 0.018f);
+                if (fogFactor > 0.001f) {
+                    radiance = mix(radiance, sampleEquirect(envRadiance, dir, 2.5f), fogFactor * 0.92f);
+                }
+                result.radiance = radiance;
+                return result;
+            };
+
+            ImageRGBA8 image{};
+            image.width = W;
+            image.height = H;
+            image.pixels.assign(static_cast<std::size_t>(W) * H * 4u, 255u);
+
+            double mirrorPixels = 0.0;
+            double heroPixels = 0.0;
+            double roughnessSum = 0.0;
+            double maxLuma = 0.0;
+
+            for (std::uint32_t y = 0; y < H; ++y) {
+                for (std::uint32_t x = 0; x < W; ++x) {
+                    Vec3 accum{};
+                    for (int sy = 0; sy < 2; ++sy) {
+                        for (int sx = 0; sx < 2; ++sx) {
+                            const float px = static_cast<float>(x) + 0.25f + 0.5f * static_cast<float>(sx);
+                            const float py = static_cast<float>(y) + 0.25f + 0.5f * static_cast<float>(sy);
+                            const float ndcX = (2.0f * px / static_cast<float>(W) - 1.0f) * cam.tanHalfFovY * cam.aspect;
+                            const float ndcY = (1.0f - 2.0f * py / static_cast<float>(H)) * cam.tanHalfFovY;
+                            const Vec3 dir = normalize(cam.right * ndcX + cam.up * ndcY + cam.forward);
+                            const HitResult hit = trace(dir);
+                            accum = accum + hit.radiance;
+                            if (sx == 0 && sy == 0) {
+                                if (!hit.floor) ++heroPixels;
+                                if (hit.mirror) ++mirrorPixels;
+                                roughnessSum += hit.roughness;
+                            }
+                        }
+                    }
+                    const Vec3 radiance = accum * 0.25f;
+
+                    const auto tonemap = [](float value) {
+                        const float v = std::max(0.0f, value) * 0.9f;
+                        const float mapped = (v * (2.51f * v + 0.03f)) / (v * (2.43f * v + 0.59f) + 0.14f);
+                        return static_cast<std::uint8_t>(std::clamp(std::pow(mapped, 1.0f / 2.2f), 0.0f, 1.0f) * 255.0f + 0.5f);
+                    };
+                    maxLuma = std::max<double>(maxLuma, radiance.x + radiance.y + radiance.z);
+                    const std::size_t index = (static_cast<std::size_t>(y) * W + x) * 4u;
+                    image.pixels[index + 0u] = tonemap(radiance.x);
+                    image.pixels[index + 1u] = tonemap(radiance.y);
+                    image.pixels[index + 2u] = tonemap(radiance.z);
+                    image.pixels[index + 3u] = 255u;
+                }
+            }
+
+            const double sampledPixels = static_cast<double>(W) * H;
+            const std::string path = outDir + "/40_pbr_materials_ibl.png";
+            SoftwareRenderer::savePng(path, image);
+            std::cout << "[SakuraEngine v0.10.3] Captured " << path << " -- " << heroes.size()
+                      << " materials x procedural albedo/normal/roughnessAO, env " << envRadiance.width << "x"
+                      << envRadiance.height << " x" << envRadiance.mipCount() << " levels ("
+                      << envRadiance.totalBytes() << " B), 2x2 SSAA, mean roughness "
+                      << (roughnessSum / sampledPixels) << ", hero coverage " << (heroPixels / sampledPixels)
+                      << ", floor mirror " << (mirrorPixels / sampledPixels) << ", peak luma " << maxLuma << '\n';
+            return 0;
+        }
+
         if (std::strcmp(argv[i], "--capture-postfx") == 0 && i + 1 < argc) {
             const std::string outDir = argv[i + 1];
             std::filesystem::create_directories(outDir);
@@ -1084,7 +1399,7 @@ int main(int argc, char** argv) {
             sakura::renderer::SoftwareRenderer::savePng(path, image);
 
             const float meanAo = aoPixels == 0u ? 1.0f : static_cast<float>(aoSum / static_cast<double>(aoPixels));
-            std::cout << "[SakuraEngine v0.10.2] Captured " << path
+            std::cout << "[SakuraEngine v0.10.3] Captured " << path
                       << " -- GTAO mean " << meanAo << " / min " << aoMin
                       << " | DOF CoC@" << 20.0f << "m " << circleOfConfusion(20.0f, dof) << " px"
                       << " | fog tau@30m " << fogOpticalDepth(cam.position, cam.position + cam.forward * 30.0f, fog)
@@ -1125,7 +1440,7 @@ int main(int argc, char** argv) {
                 }
                 const std::string lightmapPath = outDir + "/39_lightmap_bake.png";
                 sakura::renderer::SoftwareRenderer::savePng(lightmapPath, lightmap);
-                std::cout << "[SakuraEngine v0.10.2] Captured " << lightmapPath << " -- bake 32x32 texels, peak "
+                std::cout << "[SakuraEngine v0.10.3] Captured " << lightmapPath << " -- bake 32x32 texels, peak "
                           << peak << " mean " << mean << " linear irradiance, " << rgba.size()
                           << " B RGBA8 (sRGB, coverage in alpha)\n";
             }

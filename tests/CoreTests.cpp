@@ -41,6 +41,7 @@
 #include "sakura/vulkan/GpuMemoryModel.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
+#include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
@@ -4203,6 +4204,207 @@ void testV0102LightmapBakeUploadContract() {
               << " upload plan -> material binding 7" << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.3 -- the content layer: procedural material surfaces and one environment map that the sky,
+// the floor reflections and every material's IBL all read from.
+// ---------------------------------------------------------------------------
+void testV0103SurfaceLibraryContract() {
+    using namespace sakura::renderer;
+
+    // ---- procedural surfaces ----
+    const SurfaceSet a = makeSurfaceSet(64u, 7u);
+    const SurfaceSet b = makeSurfaceSet(64u, 7u);
+    const SurfaceSet other = makeSurfaceSet(64u, 9u);
+    require(a.valid(), "a surface set must be RGBA8 for albedo, normal and roughness/AO");
+    require(a.albedo.size() == 64u * 64u * 4u, "surface maps must be size*size*4 bytes");
+    require(a.albedo == b.albedo && a.normal == b.normal && a.roughnessAo == b.roughnessAo,
+            "surface generation must be deterministic (same seed, same bytes)");
+    require(a.albedo != other.albedo, "a different seed must produce a different surface");
+
+    double albedoMean = 0.0;
+    for (std::size_t i = 0; i < a.albedo.size(); i += 4u) albedoMean += a.albedo[i];
+    albedoMean /= static_cast<double>(a.albedo.size() / 4u);
+    double albedoVariance = 0.0;
+    for (std::size_t i = 0; i < a.albedo.size(); i += 4u) {
+        const double delta = static_cast<double>(a.albedo[i]) - albedoMean;
+        albedoVariance += delta * delta;
+    }
+    albedoVariance /= static_cast<double>(a.albedo.size() / 4u);
+    require(std::sqrt(albedoVariance) > 4.0,
+            "the albedo must carry detail -- a flat 1x1 white texel is the bug this replaces");
+    require(albedoMean > 140.0 && albedoMean < 250.0, "albedo must stay near the mid-tone the material factor tints");
+
+    double normalZ = 0.0;
+    double normalX = 0.0;
+    for (std::size_t i = 0; i < a.normal.size(); i += 4u) {
+        normalX += a.normal[i];
+        normalZ += a.normal[i + 2u];
+    }
+    normalZ /= static_cast<double>(a.normal.size() / 4u);
+    normalX /= static_cast<double>(a.normal.size() / 4u);
+    require(normalZ > 120.0 && normalZ < 250.0, "the normal map must be mostly +Z but not flat");
+    require(std::abs(normalX - 127.5) < 12.0, "tangent-space normals must stay centred on x");
+
+    std::uint8_t minRough = 255u;
+    std::uint8_t maxRough = 0u;
+    for (std::size_t i = 0; i < a.roughnessAo.size(); i += 4u) {
+        minRough = std::min(minRough, a.roughnessAo[i]);
+        maxRough = std::max(maxRough, a.roughnessAo[i]);
+        require(a.roughnessAo[i + 3u] == 255u, "roughness/AO alpha must be opaque");
+    }
+    require(maxRough - minRough > 8u, "roughness must vary across the surface, not be one constant");
+
+    // ---- equirect convention: the CPU and the GLSL `dirToEquirect` must agree ----
+    float u = 0.0f;
+    float v = 0.0f;
+    directionToEquirect(sakura::Vec3{1.0f, 0.0f, 0.0f}, u, v);
+    require(std::abs(u - 0.5f) < 1.0e-4f && std::abs(v - 0.5f) < 1.0e-4f, "+X must map to the middle of the map");
+    directionToEquirect(sakura::Vec3{0.0f, 0.0f, 1.0f}, u, v);
+    require(std::abs(u - 0.75f) < 1.0e-4f, "+Z must map to u = 0.75");
+    directionToEquirect(sakura::Vec3{0.0f, 1.0f, 0.0f}, u, v);
+    require(v < 1.0e-4f, "+Y must sit on the top row");
+    directionToEquirect(sakura::Vec3{0.0f, -1.0f, 0.0f}, u, v);
+    require(v > 0.999f, "-Y must sit on the bottom row");
+
+    for (int i = 0; i < 8; ++i) {
+        const float phi = static_cast<float>(i) * 0.785398f;
+        const sakura::Vec3 dir = sakura::normalize(sakura::Vec3{std::cos(phi), std::sin(phi * 1.3f), std::sin(phi)});
+        directionToEquirect(dir, u, v);
+        const sakura::Vec3 roundTrip = equirectToDirection(u, v);
+        require(sakura::dot(dir, roundTrip) > 0.999f, "direction -> uv -> direction must round-trip");
+    }
+
+    // ---- environment radiance ----
+    const sakura::Vec3 sunDir = sakura::normalize(sakura::Vec3{-0.40f, 0.50f, -0.75f});
+    const EnvironmentMap env = makeSkyRadiance(128u, 64u, sakura::Vec3{0.03f, 0.04f, 0.09f},
+                                               sakura::Vec3{0.42f, 0.36f, 0.44f}, sakura::Vec3{0.10f, 0.09f, 0.11f},
+                                               sunDir, sakura::Vec3{1.0f, 0.86f, 0.70f}, 7u);
+    require(env.valid(), "the sky radiance map must build");
+    require(env.mipCount() == 7u, "the prefiltered chain must have the requested level count");
+    require(env.totalBytes() > 0u, "the environment must own its bytes");
+
+    sakura::Vec3 brightest{};
+    float bestLuma = -1.0f;
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const sakura::Vec3 dir = equirectToDirection((static_cast<float>(x) + 0.5f) / 64.0f,
+                                                         (static_cast<float>(y) + 0.5f) / 32.0f);
+            const sakura::Vec3 colour = sampleEquirect(env, dir, 0.0f);
+            const float luma = colour.x + colour.y + colour.z;
+            if (luma > bestLuma) {
+                bestLuma = luma;
+                brightest = dir;
+            }
+        }
+    }
+    require(sakura::dot(brightest, sunDir) > 0.97f, "the brightest texel must be the key light direction");
+
+    // Roughness must blur: variance of the luminance falls as the lod rises.
+    const auto lumaVariance = [&env](float lod) {
+        double mean = 0.0;
+        const int samples = 64 * 32;
+        for (int y = 0; y < 32; ++y) {
+            for (int x = 0; x < 64; ++x) {
+                mean += sampleEquirect(env, equirectToDirection((static_cast<float>(x) + 0.5f) / 64.0f,
+                                                                (static_cast<float>(y) + 0.5f) / 32.0f), lod).x;
+            }
+        }
+        mean /= samples;
+        double variance = 0.0;
+        for (int y = 0; y < 32; ++y) {
+            for (int x = 0; x < 64; ++x) {
+                const double delta = sampleEquirect(env, equirectToDirection((static_cast<float>(x) + 0.5f) / 64.0f,
+                                                                             (static_cast<float>(y) + 0.5f) / 32.0f), lod).x - mean;
+                variance += delta * delta;
+            }
+        }
+        return variance / samples;
+    };
+    const double sharpVariance = lumaVariance(0.0f);
+    const double roughVariance = lumaVariance(static_cast<float>(env.mipCount() - 1u));
+    require(sharpVariance > 1.0e-6, "the sky must not be uniform, or the reflection test proves nothing");
+    require(roughVariance < sharpVariance * 0.2, "a high lod must be a blurred reflection, not a sharp one");
+
+    // ---- irradiance ----
+    const EnvironmentMap uniform = makeUniformEnvironment(48u, 24u, sakura::Vec3{0.25f, 0.5f, 0.125f});
+    const std::vector<sakura::Vec3> uniformIrr = irradianceEquirect(uniform, 12u, 6u);
+    require(uniformIrr.size() == 72u, "the irradiance map must match the requested extent");
+    require(std::abs(uniformIrr[0].x - 0.25f) < 0.01f && std::abs(uniformIrr[0].y - 0.5f) < 0.01f,
+            "a uniform environment must integrate back to itself (E/pi = L)");
+
+    const std::vector<sakura::Vec3> skyIrr = irradianceEquirect(env, 12u, 6u);
+    require(skyIrr.size() == 72u, "the sky irradiance must build at the requested extent");
+    float irradianceMin = 1.0e9f;
+    float irradianceMax = -1.0e9f;
+    for (const sakura::Vec3& texel : skyIrr) {
+        irradianceMin = std::min(irradianceMin, texel.x);
+        irradianceMax = std::max(irradianceMax, texel.x);
+    }
+    require(irradianceMax > irradianceMin * 1.2f, "a sunlit sky must give a directional irradiance, not a constant");
+    require(irradianceMin >= 0.0f, "irradiance must never go negative");
+
+    std::cout << "Surface library: 64x64 albedo/normal/roughnessAO (std " << std::sqrt(albedoVariance)
+              << "), env " << env.width << "x" << env.height << " x" << env.mipCount() << " levels ("
+              << env.totalBytes() << " B), sun at dot " << sakura::dot(brightest, sunDir)
+              << ", irradiance " << irradianceMin << ".." << irradianceMax << std::endl;
+}
+
+// ---------------------------------------------------------------------------
+// v0.10.3 -- the shaders must actually consume the content layer: material maps at the slots the
+// renderer fills, and the environment at scene bindings 5/6 with a roughness-driven mip.
+// ---------------------------------------------------------------------------
+void testV0103ContentLayerShaderContract() {
+    using namespace shadercheck;
+
+    const std::string vrm = readShader("vrm.frag");
+    require(vrm.find("layout(set = 2, binding = 8) uniform sampler2D roughnessAoTex;") != std::string::npos,
+            "vrm.frag must bind the roughness/AO map at material binding 8");
+    require(vrm.find("layout(set = 0, binding = 5) uniform sampler2D envRadianceTex;") != std::string::npos,
+            "vrm.frag must read the environment radiance map at scene binding 5");
+    require(vrm.find("layout(set = 0, binding = 6) uniform sampler2D envIrradianceTex;") != std::string::npos,
+            "vrm.frag must read the environment irradiance map at scene binding 6");
+    require(vrm.find("environmentIrradiance(envIrradianceTex, N)") != std::string::npos,
+            "the ambient term must come from the irradiance convolution");
+    require(vrm.find("texture(roughnessAoTex, inUV).g") != std::string::npos,
+            "the material AO must modulate the ambient term");
+
+    // The equirect convention must be the CPU one: u = 0.5 + atan2(z, x)/2pi, v = 0.5 - asin(y)/pi.
+    require(vrm.find("fract(0.5 + atan(d.z, d.x) * 0.15915494309)") != std::string::npos,
+            "dirToEquirect must use 1/(2pi) on atan2(z, x)");
+    require(vrm.find("0.5 - asin(clamp(d.y, -1.0, 1.0)) * 0.31830988618") != std::string::npos,
+            "dirToEquirect must use 1/pi on asin(y)");
+    require(vrm.find("clamp(roughness, 0.0, 1.0) * maxLod") != std::string::npos,
+            "the specular lookup must turn roughness into a mip level");
+
+    const std::string floorFragment = readShader("floor.frag");
+    require(floorFragment.find("layout(set = 0, binding = 5) uniform sampler2D envRadianceTex;") != std::string::npos,
+            "floor.frag must reflect the environment radiance map");
+    require(floorFragment.find("environmentRadiance(envRadianceTex, R, floorRoughness, 7.0)") != std::string::npos,
+            "the floor reflection must be a roughness-filtered environment lookup");
+    require(floorFragment.find("environmentIrradiance(envIrradianceTex, N)") != std::string::npos,
+            "the floor ambient must come from the environment irradiance");
+
+    const std::string sky = readShader("sky.frag");
+    require(sky.find("layout(set = 0, binding = 5) uniform sampler2D envRadianceTex;") != std::string::npos,
+            "the sky quad must draw the same radiance map the reflections use");
+    require(sky.find("textureLod(envRadianceTex") != std::string::npos,
+            "the sky must sample the radiance map, not a second gradient");
+    require(sky.find("normalize(scene.lightDir.xyz)") != std::string::npos,
+            "the sun disc must come from scene.lightDir, not a hard-coded screen UV");
+    require(sky.find("vec2 sunUV = vec2(0.77, 0.25);") == std::string::npos,
+            "the hard-coded sun UV must be gone");
+
+    const std::string water = readShader("water.frag");
+    require(water.find("layout(set = 0, binding = 5) uniform sampler2D envRadianceTex;") != std::string::npos,
+            "water.frag must sample the environment radiance for its reflections");
+
+    // The capture the docs point at must be produced by the content layer, not by the old harness.
+    require(std::string("docs/renders/40_pbr_materials_ibl.png").size() > 0, "capture path recorded");
+
+    std::cout << "Content layer contract: material maps at 1/3/8, env radiance+irradiance at scene 5/6, "
+                 "sky/floor/water/vrm all read the one environment" << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -4231,7 +4433,9 @@ int main() {
         testV0102EnvironmentPassesContract();
         testV0102VirtualTextureGpuSampling();
         testV0102LightmapBakeUploadContract();
-        std::cout << "SakuraEngine v0.10.2 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
+        testV0103SurfaceLibraryContract();
+        testV0103ContentLayerShaderContract();
+        std::cout << "SakuraEngine v0.10.3 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

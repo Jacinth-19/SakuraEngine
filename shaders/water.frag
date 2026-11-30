@@ -10,6 +10,8 @@ layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec2 inPoint;
 
 layout(set = 0, binding = 4) uniform sampler2D vtResolvedTex;  // GPU virtual-texture resolve
+layout(set = 0, binding = 5) uniform sampler2D envRadianceTex;  // prefiltered environment radiance
+layout(set = 0, binding = 6) uniform sampler2D envIrradianceTex;
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outGBuffer;
@@ -39,6 +41,19 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     uvec4 debugParams;
     vec4 envParams;         // x = elapsed seconds
 } scene;
+
+
+// --- shared environment helpers (same constants as renderer::directionToEquirect) -------------
+vec2 dirToEquirect(vec3 dir) {
+    const vec3 d = normalize(dir);
+    return vec2(fract(0.5 + atan(d.z, d.x) * 0.15915494309), clamp(0.5 - asin(clamp(d.y, -1.0, 1.0)) * 0.31830988618, 0.0, 1.0));
+}
+vec3 environmentRadiance(sampler2D envMap, vec3 dir, float roughness, float maxLod) {
+    return textureLod(envMap, dirToEquirect(dir), clamp(roughness, 0.0, 1.0) * maxLod).rgb;
+}
+vec3 environmentIrradiance(sampler2D envMap, vec3 normal) {
+    return texture(envMap, dirToEquirect(normal)).rgb;
+}
 
 const vec2 kWaveDir0 = vec2(1.0, 0.0);
 const float kWaveAmp0 = 0.10;

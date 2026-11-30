@@ -6,6 +6,7 @@
 #include "sakura/engine/TextureImport.hpp"
 #include "sakura/engine/TextureUpload.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
+#include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/vulkan/GpuMemoryAllocator.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
@@ -240,6 +241,17 @@ private:
     static constexpr float kLightmapPlaneHeight = 0.03f;
     TextureResource lightmapTexture_{};
     bool lightmapReady_{false};
+    // Content layer (v0.10.3): one environment map for sky + reflections + IBL, and per-material
+    // procedural albedo / normal / roughness+AO maps so the material samplers stop being 1x1 white.
+    TextureResource envRadiance_{};
+    TextureResource envIrradiance_{};
+    bool contentLayerReady_{false};
+    struct MaterialSurface {
+        TextureResource albedo{};
+        TextureResource normal{};
+        TextureResource roughnessAo{};
+    };
+    std::vector<MaterialSurface> materialSurfaces_;
     std::uint32_t vtPageSize_{128};
     std::uint32_t vtTilesPerRow_{8};
     std::uint32_t vtAtlasSize_{1024};
@@ -1287,13 +1299,14 @@ private:
     }
 
     void createDescriptorSetLayouts() {
-        std::array<VkDescriptorSetLayoutBinding, 5> sceneBindings{};
+        std::array<VkDescriptorSetLayoutBinding, 7> sceneBindings{};
         sceneBindings[0].binding = 0;
         sceneBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         sceneBindings[0].descriptorCount = 1;
         sceneBindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        // 1 = sun shadow, 2 = studio matcap, 3 = studio noise, 4 = virtual-texture resolve.
-        for (std::uint32_t binding = 1; binding <= 4; ++binding) {
+        // 1 = sun shadow, 2 = studio matcap, 3 = studio noise, 4 = virtual-texture resolve,
+        // 5 = environment radiance (prefiltered mips), 6 = environment irradiance.
+        for (std::uint32_t binding = 1; binding <= 6; ++binding) {
             sceneBindings[binding].binding = binding;
             sceneBindings[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             sceneBindings[binding].descriptorCount = 1;
@@ -1316,13 +1329,14 @@ private:
         skinInfo.pBindings = skinBindings.data();
         checkVk(vkCreateDescriptorSetLayout(device_, &skinInfo, nullptr, &skinSetLayout_), "vkCreateDescriptorSetLayout(skin)");
 
-        std::array<VkDescriptorSetLayoutBinding, 8> materialBindings{};
+        std::array<VkDescriptorSetLayoutBinding, 9> materialBindings{};
         materialBindings[0].binding = 0;
         materialBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         materialBindings[0].descriptorCount = 1;
         materialBindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        // 1 base colour, 2 shade, 3 normal, 4 emissive, 5 rim, 6 matcap, 7 baked lightmap.
-        for (std::uint32_t binding = 1; binding <= 7; ++binding) {
+        // 1 base colour, 2 shade, 3 normal, 4 emissive, 5 rim, 6 matcap, 7 baked lightmap,
+        // 8 roughness (r) + ambient occlusion (g).
+        for (std::uint32_t binding = 1; binding <= 8; ++binding) {
             materialBindings[binding].binding = binding;
             materialBindings[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             materialBindings[binding].descriptorCount = 1;
@@ -1772,7 +1786,7 @@ private:
 
         for (FrameResource& frame : frames_) {
             VkDescriptorBufferInfo sceneBufferInfo{frame.sceneUniform.buffer, 0, sizeof(SceneUniform)};
-            std::array<VkWriteDescriptorSet, 5> sceneWrites{};
+            std::array<VkWriteDescriptorSet, 7> sceneWrites{};
             sceneWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             sceneWrites[0].dstSet = frame.sceneSet;
             sceneWrites[0].dstBinding = 0;
@@ -1787,9 +1801,14 @@ private:
             } else {
                 vtResolvedInfo = textureDescriptor(whiteTexture_);
             }
-            const std::array<const VkDescriptorImageInfo*, 4> sceneImages{&shadowInfo, &studioInfo, &noiseInfo,
-                                                                          &vtResolvedInfo};
-            for (std::uint32_t binding = 1; binding <= 4; ++binding) {
+            const VkDescriptorImageInfo envRadianceInfo = (contentLayerReady_ && envRadiance_.image.image != VK_NULL_HANDLE)
+                ? textureDescriptor(envRadiance_) : baseInfo;
+            const VkDescriptorImageInfo envIrradianceInfo = (contentLayerReady_ && envIrradiance_.image.image != VK_NULL_HANDLE)
+                ? textureDescriptor(envIrradiance_) : baseInfo;
+            const std::array<const VkDescriptorImageInfo*, 6> sceneImages{&shadowInfo, &studioInfo, &noiseInfo,
+                                                                          &vtResolvedInfo, &envRadianceInfo,
+                                                                          &envIrradianceInfo};
+            for (std::uint32_t binding = 1; binding <= 6; ++binding) {
                 sceneWrites[binding] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 sceneWrites[binding].dstSet = frame.sceneSet;
                 sceneWrites[binding].dstBinding = binding;
@@ -1842,16 +1861,27 @@ private:
             VkDescriptorBufferInfo materialBufferInfo{materials_[i].uniform.buffer, 0, sizeof(MaterialUniform)};
             const VkDescriptorImageInfo lightmapInfo =
                 lightmapReady_ ? textureDescriptor(lightmapTexture_) : baseInfo;
-            const std::array<VkDescriptorImageInfo, 7> materialImages{
-                baseInfo, baseInfo, normalInfo, baseInfo, baseInfo, matcapInfo, lightmapInfo};
-            std::array<VkWriteDescriptorSet, 8> materialWrites{};
+            // Per-material surfaces when the content layer exists: binding 1 = albedo, 3 = normal,
+            // 8 = roughness/AO. Without it the slots keep the 1x1 placeholders.
+            VkDescriptorImageInfo materialBase = baseInfo;
+            VkDescriptorImageInfo materialNormal = normalInfo;
+            VkDescriptorImageInfo materialRoughAo = baseInfo;
+            if (contentLayerReady_ && i < materialSurfaces_.size() &&
+                materialSurfaces_[i].albedo.image.image != VK_NULL_HANDLE) {
+                materialBase = textureDescriptor(materialSurfaces_[i].albedo);
+                materialNormal = textureDescriptor(materialSurfaces_[i].normal);
+                materialRoughAo = textureDescriptor(materialSurfaces_[i].roughnessAo);
+            }
+            const std::array<VkDescriptorImageInfo, 8> materialImages{
+                materialBase, baseInfo, materialNormal, baseInfo, baseInfo, matcapInfo, lightmapInfo, materialRoughAo};
+            std::array<VkWriteDescriptorSet, 9> materialWrites{};
             materialWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             materialWrites[0].dstSet = materials_[i].descriptor;
             materialWrites[0].dstBinding = 0;
             materialWrites[0].descriptorCount = 1;
             materialWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             materialWrites[0].pBufferInfo = &materialBufferInfo;
-            for (std::uint32_t binding = 1; binding <= 7; ++binding) {
+            for (std::uint32_t binding = 1; binding <= 8; ++binding) {
                 materialWrites[binding] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 materialWrites[binding].dstSet = materials_[i].descriptor;
                 materialWrites[binding].dstBinding = binding;
@@ -2095,6 +2125,7 @@ private:
 
         ensurePostFxChain();
         ensureVirtualTexture();
+        ensureContentLayer();
         ensureLightmap();
     }
 
@@ -2252,6 +2283,116 @@ private:
     }
 
     // Dispatches the resolve into vtResolved_ and clears the feedback counter for this frame.
+    // ---------------------------------------------------------------------------------------
+    // Content layer (v0.10.3): environment radiance + irradiance and per-material surface maps.
+    // ---------------------------------------------------------------------------------------
+    VkSampler createEnvironmentSampler(std::uint32_t mipLevels) {
+        VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        info.magFilter = VK_FILTER_LINEAR;
+        info.minFilter = VK_FILTER_LINEAR;
+        info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        info.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;      // longitude wraps
+        info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; // latitude does not
+        info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        info.minLod = 0.0f;
+        info.maxLod = static_cast<float>(mipLevels > 0u ? mipLevels - 1u : 0u);
+        info.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+        VkSampler sampler = VK_NULL_HANDLE;
+        checkVk(vkCreateSampler(device_, &info, nullptr, &sampler), "vkCreateSampler(environment)");
+        return sampler;
+    }
+
+    // Uploads a real mip chain: every level is its own VkBufferImageCopy at its own extent, so the
+    // GPU's trilinear sampler walks the prefiltered roughness levels the CPU built.
+    TextureResource createMippedTexture(const std::vector<const std::vector<std::uint8_t>*>& levels,
+                                        std::uint32_t width, std::uint32_t height, VkFormat format) {
+        std::vector<std::uint8_t> packed;
+        std::size_t total = 0;
+        for (const std::vector<std::uint8_t>* level : levels) total += level->size();
+        packed.reserve(total);
+        for (const std::vector<std::uint8_t>* level : levels) packed.insert(packed.end(), level->begin(), level->end());
+
+        BufferResource staging = createBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        writeBuffer(staging, packed.data(), static_cast<VkDeviceSize>(total));
+
+        TextureResource texture;
+        texture.image = createImageWithMips(width, height, static_cast<std::uint32_t>(levels.size()), format,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, "environment");
+        immediateSubmit([&](VkCommandBuffer commandBuffer) {
+            cmdImageBarrier(commandBuffer, texture.image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+            VkDeviceSize offset = 0;
+            for (std::uint32_t level = 0; level < levels.size(); ++level) {
+                VkBufferImageCopy region{};
+                region.bufferOffset = offset;
+                region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                region.imageSubresource.mipLevel = level;
+                region.imageSubresource.layerCount = 1;
+                region.imageExtent = {std::max(1u, width >> level), std::max(1u, height >> level), 1};
+                vkCmdCopyBufferToImage(commandBuffer, staging.buffer, texture.image.image,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                offset += static_cast<VkDeviceSize>(levels[level]->size());
+            }
+            cmdImageBarrier(commandBuffer, texture.image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        });
+        destroyBuffer(staging);
+        texture.sampler = createEnvironmentSampler(static_cast<std::uint32_t>(levels.size()));
+        return texture;
+    }
+
+    void ensureContentLayer() {
+        if (contentLayerReady_ || device_ == VK_NULL_HANDLE) return;
+        try {
+            // The studio sky, identical to the values updateSceneUniforms() writes, so the sky quad,
+            // the reflections and the IBL all describe one environment.
+            const sakura::Vec3 skyTop{0.075f, 0.11f, 0.28f};
+            const sakura::Vec3 skyHorizon{0.82f, 0.46f, 0.57f};
+            const sakura::Vec3 skyGround{0.085f, 0.11f, 0.19f};
+            const sakura::Vec3 keyDir = sakura::normalize(sakura::Vec3{-4.8f, 7.0f, 5.5f} - sakura::Vec3{0.0f, 1.0f, 0.0f});
+
+            const sakura::renderer::EnvironmentMap radiance = sakura::renderer::makeSkyRadiance(
+                256u, 128u, skyTop, skyHorizon, skyGround, keyDir, sakura::Vec3{1.0f, 0.82f, 0.68f}, 8u, 5.0f, 700.0f);
+            if (!radiance.valid()) throw std::runtime_error("environment radiance generation failed");
+
+            std::vector<const std::vector<std::uint8_t>*> radianceLevels;
+            for (const auto& level : radiance.levels) radianceLevels.push_back(&level.pixels);
+            envRadiance_ = createMippedTexture(radianceLevels, radiance.width, radiance.height, VK_FORMAT_R8G8B8A8_SRGB);
+
+            // Diffuse irradiance: the cosine convolution of a small copy of the sky.
+            const sakura::renderer::EnvironmentMap small = sakura::renderer::makeSkyRadiance(
+                48u, 24u, skyTop, skyHorizon, skyGround, keyDir, sakura::Vec3{1.0f, 0.82f, 0.68f}, 1u, 5.0f, 700.0f);
+            const std::vector<sakura::Vec3> irradiance = sakura::renderer::irradianceEquirect(small, 32u, 16u);
+            std::vector<std::uint8_t> irradianceBytes =
+                sakura::renderer::encodeEquirectRgba8(irradiance);
+            envIrradiance_ = createTexture(32u, 16u, irradianceBytes, VK_FORMAT_R8G8B8A8_SRGB,
+                                           VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+
+            // Per-material surfaces: the map carries detail, the material colour factor still tints it.
+            materialSurfaces_.assign(materials_.size(), {});
+            for (std::size_t i = 0; i < materials_.size(); ++i) {
+                const sakura::renderer::SurfaceSet set = sakura::renderer::makeSurfaceSet(
+                    128u, static_cast<std::uint32_t>(i) * 7919u + 13u, 6.0f, 0.35f,
+                    sakura::Vec3{1.0f, 0.97f, 0.94f});
+                materialSurfaces_[i].albedo = createTexture(128u, 128u, set.albedo, VK_FORMAT_R8G8B8A8_UNORM);
+                materialSurfaces_[i].normal = createTexture(128u, 128u, set.normal, VK_FORMAT_R8G8B8A8_UNORM);
+                materialSurfaces_[i].roughnessAo = createTexture(128u, 128u, set.roughnessAo, VK_FORMAT_R8G8B8A8_UNORM);
+            }
+
+            contentLayerReady_ = true;
+            std::cout << "[vulkan] content layer ready: environment " << radiance.width << "x" << radiance.height
+                      << " x" << radiance.mipCount() << " levels (" << radiance.totalBytes() << " B), irradiance 32x16, "
+                      << materialSurfaces_.size() << " materials x 3 surface maps (128x128)\n";
+        } catch (const std::exception& error) {
+            std::cerr << "[vulkan] content layer unavailable (" << error.what() << "); materials fall back to white\n";
+            contentLayerReady_ = false;
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Baked lightmap: bakeLightmapIrradiance() -> encodeLightmapRgba8() -> planTextureUpload() ->
     // a sampled material texture. The bake is a real hemisphere bake (occluders supported); the demo
@@ -3488,6 +3629,16 @@ private:
             destroyTexture(spriteTexture_);
             destroyTexture(lightmapTexture_);
             lightmapReady_ = false;
+            // Content layer: one environment pair plus three surface maps per material.
+            destroyTexture(envRadiance_);
+            destroyTexture(envIrradiance_);
+            for (MaterialSurface& surface : materialSurfaces_) {
+                destroyTexture(surface.albedo);
+                destroyTexture(surface.normal);
+                destroyTexture(surface.roughnessAo);
+            }
+            materialSurfaces_.clear();
+            contentLayerReady_ = false;
             // Virtual texturing owns an atlas, a resolved image, two buffers and a compute pipeline.
             destroyTexture(vtAtlas_);
             destroyImage(vtResolved_);
