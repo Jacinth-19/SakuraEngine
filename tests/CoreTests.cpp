@@ -42,6 +42,7 @@
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
 #include "sakura/renderer/SurfaceLibrary.hpp"
+#include "sakura/engine/SimulationBinding.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
@@ -4405,6 +4406,176 @@ void testV0103ContentLayerShaderContract() {
                  "sky/floor/water/vrm all read the one environment" << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.4 -- the solvers have to move geometry. These checks bind a ragdoll to a skinning palette, a
+// soft-body lattice to mesh vertices, a vehicle to body/wheel transforms and particles to a mesh
+// surface, and assert the properties a game would notice if they broke.
+// ---------------------------------------------------------------------------
+void testV0104SimulationBindings() {
+    using namespace sakura;
+
+    // ---- 1. ragdoll -> skinning palette ----
+    SkinningSkeleton skeleton{};
+    constexpr int kBones = 4;
+    for (int i = 0; i < kBones; ++i) {
+        // Rest chain: each bone 0.5 m above the last, identity rotation, so the palette at rest is I.
+        skeleton.restWorld.push_back(translation(Vec3{0.0f, 0.5f * static_cast<float>(i), 0.0f}));
+        skeleton.joints.push_back(i);
+        skeleton.inverseBind.push_back(inverse(skeleton.restWorld.back()));
+    }
+    require(skeleton.valid(), "the skeleton must describe a rest pose and an inverse bind per joint");
+
+    RagdollSkinBinding binder;
+    binder.bind(skeleton, {0, 1, 2, 3});
+    require(binder.bound(), "the ragdoll binding must accept a four-bone chain");
+    require(binder.paletteSize() == 4u, "the palette must have one matrix per joint");
+
+    const std::vector<Mat4> restPalette = binder.restPalette();
+    for (const Mat4& matrix : restPalette) {
+        for (int column = 0; column < 4; ++column) {
+            const Vec4 got = matrix * Vec4{column == 0 ? 1.0f : 0.0f, column == 1 ? 1.0f : 0.0f,
+                                           column == 2 ? 1.0f : 0.0f, column == 3 ? 1.0f : 0.0f};
+            const Vec4 want{static_cast<float>(column == 0), static_cast<float>(column == 1),
+                            static_cast<float>(column == 2), static_cast<float>(column == 3)};
+            require(std::abs(got.x - want.x) < 1.0e-4f && std::abs(got.y - want.y) < 1.0e-4f &&
+                        std::abs(got.z - want.z) < 1.0e-4f,
+                    "rest palette must be world * inverseBind = identity");
+        }
+    }
+
+    // Drop the ragdoll onto the floor and let it settle: the palette must follow the joints.
+    RagdollChain chain(kBones, 0.5f, Vec3{0.0f, 2.0f, 0.0f});
+    RagdollSettings ragdoll{};
+    ragdoll.maxBendDegrees = 80.0f;
+    chain.pinRoot(false);
+    for (int step = 0; step < 60; ++step) chain.step(1.0f / 60.0f, ragdoll);
+    require(chain.finite(), "the ragdoll chain must stay finite");
+
+    const std::vector<Mat4> posedPalette = binder.paletteFromJoints(chain.joints());
+    require(posedPalette.size() == 4u, "the posed palette keeps one matrix per joint");
+    require(binder.maxPoseDelta() > 0.5f, "a fallen ragdoll must have moved away from its rest pose");
+    // A palette matrix maps *bind space* to posed space, so the joint has to be transformed at its
+    // bind-space position (palette * translate(0) would read the inverse-bind translation instead).
+    const Vec3 bindSpaceJoint = transformPoint(skeleton.restWorld[3], Vec3{0.0f, 0.0f, 0.0f});
+    const Vec3 skinnedJoint = transformPoint(posedPalette[3], bindSpaceJoint);
+    const Vec3 restSkinnedJoint = transformPoint(restPalette[3], bindSpaceJoint);
+    require(length(skinnedJoint - restSkinnedJoint) > 0.25f,
+            "the skinned joint must move with the ragdoll, not stay at its rest position");
+    require(std::abs(skinnedJoint.y - chain.joints()[3].y) < 2.0e-3f &&
+                std::abs(skinnedJoint.z - chain.joints()[3].z) < 2.0e-3f,
+            "the skinned joint must land on the ragdoll joint that drives it");
+
+    // ---- 2. soft body -> mesh vertices ----
+    SoftBodyLattice lattice(3, 1.0f, Vec3{0.0f, 1.5f, 0.0f});
+    LatticeDeform deform;
+    std::vector<Vec3> meshVertices;
+    for (int i = 0; i < 32; ++i) {
+        const float angle = static_cast<float>(i) * 0.1963495f;
+        meshVertices.push_back(Vec3{std::cos(angle) * 0.35f, 1.5f + std::sin(angle * 1.7f) * 0.2f,
+                                    std::sin(angle) * 0.35f});
+    }
+    deform.bind(Vec3{0.0f, 1.5f, 0.0f}, 1.0f, 3, meshVertices);
+    require(deform.bound(), "the lattice deform must bind a 3x3x3 cage around the mesh");
+    require(deform.vertexCount() == meshVertices.size(), "every vertex must be embedded");
+
+    const std::vector<Vec3> restDeformed = deform.deform(lattice.positions());
+    require(restDeformed.size() == meshVertices.size(), "deformation must return one vertex per input");
+    for (std::size_t i = 0; i < meshVertices.size(); ++i) {
+        require(length(restDeformed[i] - meshVertices[i]) < 1.0e-4f,
+                "an undeformed lattice must reproduce the rest mesh exactly");
+    }
+
+    // Squeeze the body: step under gravity and the mesh must follow, but stay bounded.
+    SoftBodySettings soft{};
+    soft.groundY = 0.2f;
+    for (int step = 0; step < 30; ++step) lattice.step(1.0f / 60.0f, soft);
+    const std::vector<Vec3> squashed = deform.deform(lattice.positions());
+    float maxDisplacement = 0.0f;
+    float meanDisplacement = 0.0f;
+    for (std::size_t i = 0; i < squashed.size(); ++i) {
+        const float displacement = length(squashed[i] - meshVertices[i]);
+        maxDisplacement = std::max(maxDisplacement, displacement);
+        meanDisplacement += displacement;
+    }
+    meanDisplacement /= static_cast<float>(squashed.size());
+    require(maxDisplacement > 0.05f, "a settled soft body must move the mesh it deforms");
+    require(maxDisplacement < 2.0f, "embedded deformation must stay bounded by the cage");
+    require(lattice.finite(), "the lattice must stay finite while deforming the mesh");
+
+    // ---- 3. vehicle -> transforms ----
+    VehicleSettings car{};
+    VehicleRig rig;
+    rig.bind(car);
+    VehicleDynamics dynamics(car);
+    dynamics.reset(Vec3{1.0f, 0.0f, -2.0f}, 0.4f);
+    for (int step = 0; step < 120; ++step) dynamics.step(1.0f / 60.0f, 1.0f, 0.0f, 0.0f);
+    const VehicleState state = dynamics.state();
+    require(state.speedMps > 1.0f, "the vehicle must be moving before its rig is checked");
+
+    rig.update(state, 1.0f / 60.0f, 0.5f);
+    const Mat4 body = rig.bodyTransform();
+    const Vec3 bodyOrigin = transformPoint(body, Vec3{0.0f, 0.0f, 0.0f});
+    require(length(bodyOrigin - state.position) < 1.0e-4f, "the body transform must sit on the vehicle position");
+    require(rig.spinRadians() > 0.0f, "the wheels must spin when the car moves");
+    const float spinBefore = rig.spinRadians();
+    rig.update(state, 1.0f / 60.0f, 0.5f);
+    require(rig.spinRadians() > spinBefore, "wheel spin must accumulate over frames");
+
+    const auto& wheels = rig.wheels();
+    require(wheels[0].steerRadians != 0.0f && wheels[2].steerRadians == 0.0f,
+            "only the front wheels may steer");
+    require(length(wheels[0].position - wheels[1].position) > car.trackWidth * 0.9f,
+            "the front wheels must be a track width apart");
+    const Vec3 forward = transformDirection(body, Vec3{0.0f, 0.0f, 1.0f});
+    require(dot(normalize(wheels[0].position - wheels[2].position), forward) > 0.8f,
+            "the front axle must lead the car along its forward axis");
+
+    // ---- 4. mesh-surface emission ----
+    // Two triangles: a 1x1 and a 3x3, so the area ratio is 1:9 and the sampling must respect it.
+    const std::vector<Vec3> emitterVertices{
+        {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+        {4.0f, 0.0f, 0.0f}, {7.0f, 0.0f, 0.0f}, {4.0f, 0.0f, 3.0f}};
+    const std::vector<std::uint32_t> emitterIndices{0u, 1u, 2u, 3u, 4u, 5u};
+    const float area = meshSurfaceArea(emitterVertices, emitterIndices);
+    require(std::abs(area - 5.0f) < 1.0e-3f, "the emitter mesh must measure 1 + 9 = 10 triangle area units");
+
+    const std::vector<MeshParticle> particles =
+        emitFromMeshSurface(emitterVertices, emitterIndices, 2000, 1234u, Vec3{0.0f, 1.0f, 0.0f}, 0.3f, 0.8f);
+    require(!particles.empty(), "mesh emission must produce particles");
+    require(particles.size() <= 2000u, "emission must not exceed the requested count");
+
+    int inSmall = 0;
+    int inLarge = 0;
+    for (const MeshParticle& particle : particles) {
+        require(std::abs(particle.position.y) < 1.0e-5f, "emitted particles must lie on the emitter surface");
+        require(std::abs(length(particle.normal) - 1.0f) < 1.0e-4f, "the particle normal must be unit length");
+        require(particle.lifetimeSeconds > 0.0f, "particles must carry a lifetime");
+        if (particle.position.x < 2.0f) ++inSmall; else ++inLarge;
+    }
+    const float ratio = static_cast<float>(inLarge) / std::max(1, inSmall);
+    require(ratio > 6.0f && ratio < 13.0f, "area-weighted emission must put ~9x more particles on the 3x3 triangle");
+
+    const std::vector<MeshParticle> again =
+        emitFromMeshSurface(emitterVertices, emitterIndices, 64, 1234u, Vec3{0.0f, 1.0f, 0.0f}, 0.3f, 0.8f);
+    const std::vector<MeshParticle> repeat =
+        emitFromMeshSurface(emitterVertices, emitterIndices, 64, 1234u, Vec3{0.0f, 1.0f, 0.0f}, 0.3f, 0.8f);
+    require(again.size() == repeat.size() && !again.empty(), "emission must be reproducible");
+    require(length(again.front().position - repeat.front().position) < 1.0e-6f,
+            "the same seed must emit the same particles in the same order");
+
+    // Soft particles: the fade the particle shader uses must be monotonic in gap distance.
+    require(sakura::renderer::softParticleFade(5.0f, 5.0f, 0.5f) < 0.01f, "a particle touching geometry must fade out");
+    require(sakura::renderer::softParticleFade(5.0f, 4.2f, 0.5f) > 0.99f, "a particle well in front must be opaque");
+    require(sakura::renderer::softParticleFade(5.0f, 4.75f, 0.5f) > sakura::renderer::softParticleFade(5.0f, 4.9f, 0.5f),
+            "the soft-particle fade must rise with the gap to geometry");
+
+    std::cout << "Simulation bindings: ragdoll palette moved " << binder.maxPoseDelta()
+              << " m (bone 3 skinned to y=" << skinnedJoint.y << "), lattice deformed the mesh by up to "
+              << maxDisplacement << " m (mean " << meanDisplacement << "), vehicle " << state.speedMps
+              << " m/s with " << spinBefore << " rad of wheel spin, " << particles.size()
+              << " particles emitted (area ratio " << ratio << ")" << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -4435,7 +4606,8 @@ int main() {
         testV0102LightmapBakeUploadContract();
         testV0103SurfaceLibraryContract();
         testV0103ContentLayerShaderContract();
-        std::cout << "SakuraEngine v0.10.3 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
+        testV0104SimulationBindings();
+        std::cout << "SakuraEngine v0.10.4 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

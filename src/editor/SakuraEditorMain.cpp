@@ -17,6 +17,7 @@
 #include "sakura/engine/TextureImport.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
 #include "sakura/renderer/SurfaceLibrary.hpp"
+#include "sakura/engine/SimulationBinding.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 
@@ -116,6 +117,161 @@ float ggxSpecular(float NdotL, float NdotV, float roughness) {
 sakura::Vec3 fresnelSchlick(float cosTheta, sakura::Vec3 f0) {
     const float f = std::pow(1.0f - std::clamp(cosTheta, 0.0f, 1.0f), 5.0f);
     return f0 + (sakura::Vec3{1.0f, 1.0f, 1.0f} - f0) * f;
+}
+} // namespace
+
+
+namespace {
+
+// Minimal depth-sorted point/line painter: enough to show that the simulation bindings produce
+// geometry, without dragging a second renderer into the capture tool.
+struct PaintCamera {
+    sakura::Vec3 position{0.0f, 2.4f, -6.5f};
+    sakura::Vec3 target{0.0f, 0.8f, 0.4f};
+    float tanHalfFovY = 0.42f;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+struct PaintPoint {
+    float depth = 0.0f;
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 3.0f;
+    sakura::Vec3 colour{};
+    float alpha = 1.0f;
+};
+
+// Projects a world point to pixels; returns false when behind the camera.
+bool paintProject(const PaintCamera& camera, const sakura::Vec3& world, PaintPoint& out) {
+    const sakura::Vec3 forward = sakura::normalize(camera.target - camera.position);
+    const sakura::Vec3 right = sakura::normalize(sakura::cross(forward, sakura::Vec3{0.0f, 1.0f, 0.0f}));
+    const sakura::Vec3 up = sakura::cross(right, forward);
+    const sakura::Vec3 relative = world - camera.position;
+    const float depth = sakura::dot(relative, forward);
+    if (depth <= 0.05f) return false;
+    const float aspect = static_cast<float>(camera.width) / static_cast<float>(camera.height);
+    const float ndcX = sakura::dot(relative, right) / (depth * camera.tanHalfFovY * aspect);
+    const float ndcY = sakura::dot(relative, up) / (depth * camera.tanHalfFovY);
+    out.x = (ndcX * 0.5f + 0.5f) * static_cast<float>(camera.width);
+    out.y = (0.5f - ndcY * 0.5f) * static_cast<float>(camera.height);
+    out.depth = depth;
+    return out.x > -64.0f && out.x < static_cast<float>(camera.width) + 64.0f &&
+           out.y > -64.0f && out.y < static_cast<float>(camera.height) + 64.0f;
+}
+
+void paintDisc(sakura::renderer::ImageRGBA8& image, float cx, float cy, float radius, sakura::Vec3 colour,
+               float alpha) {
+    const int minX = std::max(0, static_cast<int>(cx - radius));
+    const int maxX = std::min(static_cast<int>(image.width) - 1, static_cast<int>(cx + radius));
+    const int minY = std::max(0, static_cast<int>(cy - radius));
+    const int maxY = std::min(static_cast<int>(image.height) - 1, static_cast<int>(cy + radius));
+    for (int y = minY; y <= maxY; ++y) {
+        for (int x = minX; x <= maxX; ++x) {
+            const float dx = static_cast<float>(x) + 0.5f - cx;
+            const float dy = static_cast<float>(y) + 0.5f - cy;
+            const float distance = std::sqrt(dx * dx + dy * dy);
+            if (distance > radius) continue;
+            const float coverage = std::clamp(radius - distance, 0.0f, 1.0f) * alpha;
+            const std::size_t index = (static_cast<std::size_t>(y) * image.width + static_cast<std::size_t>(x)) * 4u;
+            const float channels[3] = {colour.x, colour.y, colour.z};
+            for (int c = 0; c < 3; ++c) {
+                const float base = static_cast<float>(image.pixels[index + static_cast<std::size_t>(c)]);
+                const float tinted = channels[c] * 255.0f;
+                image.pixels[index + static_cast<std::size_t>(c)] =
+                    static_cast<std::uint8_t>(std::clamp(base * (1.0f - coverage) + tinted * coverage, 0.0f, 255.0f));
+            }
+        }
+    }
+}
+
+void paintLine(sakura::renderer::ImageRGBA8& image, const PaintPoint& a, const PaintPoint& b,
+               sakura::Vec3 colour, float alpha, float thickness) {
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const int steps = std::max(1, static_cast<int>(std::sqrt(dx * dx + dy * dy)));
+    for (int i = 0; i <= steps; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(steps);
+        paintDisc(image, a.x + dx * t, a.y + dy * t, thickness, colour, alpha);
+    }
+}
+
+
+// A 5x7 bitmap font: just enough to label a capture plate, no font dependency. Named arrays, so a
+// wrong glyph index cannot silently swap letters (the first version of this table dropped R/S/T).
+const std::uint8_t* glyphFor(char c) {
+    static const std::uint8_t A[7]{0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
+    static const std::uint8_t B[7]{0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
+    static const std::uint8_t C[7]{0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
+    static const std::uint8_t D[7]{0x1C,0x12,0x11,0x11,0x11,0x12,0x1C};
+    static const std::uint8_t E[7]{0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+    static const std::uint8_t F[7]{0x1F,0x10,0x10,0x1E,0x10,0x10,0x10};
+    static const std::uint8_t G[7]{0x0E,0x11,0x10,0x17,0x11,0x11,0x0F};
+    static const std::uint8_t H[7]{0x11,0x11,0x11,0x1F,0x11,0x11,0x11};
+    static const std::uint8_t I[7]{0x0E,0x04,0x04,0x04,0x04,0x04,0x0E};
+    static const std::uint8_t J[7]{0x07,0x02,0x02,0x02,0x02,0x12,0x0C};
+    static const std::uint8_t K[7]{0x11,0x12,0x14,0x18,0x14,0x12,0x11};
+    static const std::uint8_t L[7]{0x10,0x10,0x10,0x10,0x10,0x10,0x1F};
+    static const std::uint8_t M[7]{0x11,0x1B,0x15,0x15,0x11,0x11,0x11};
+    static const std::uint8_t N[7]{0x11,0x19,0x19,0x15,0x13,0x13,0x11};
+    static const std::uint8_t O[7]{0x0E,0x11,0x11,0x11,0x11,0x11,0x0E};
+    static const std::uint8_t P[7]{0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+    static const std::uint8_t R[7]{0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
+    static const std::uint8_t S[7]{0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E};
+    static const std::uint8_t T[7]{0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+    static const std::uint8_t U[7]{0x11,0x11,0x11,0x11,0x11,0x11,0x0E};
+    static const std::uint8_t V[7]{0x11,0x11,0x11,0x11,0x11,0x0A,0x04};
+    static const std::uint8_t W[7]{0x11,0x11,0x11,0x15,0x15,0x15,0x0A};
+    static const std::uint8_t X[7]{0x11,0x11,0x0A,0x04,0x0A,0x11,0x11};
+    static const std::uint8_t Y[7]{0x11,0x11,0x0A,0x04,0x04,0x04,0x04};
+    static const std::uint8_t Z[7]{0x1F,0x01,0x02,0x04,0x08,0x10,0x1F};
+    static const std::uint8_t d0[7]{0x0E,0x11,0x13,0x15,0x19,0x11,0x0E};
+    static const std::uint8_t d1[7]{0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
+    static const std::uint8_t d2[7]{0x0E,0x11,0x01,0x02,0x04,0x08,0x1F};
+    static const std::uint8_t d3[7]{0x0E,0x11,0x01,0x06,0x01,0x11,0x0E};
+    static const std::uint8_t d4[7]{0x02,0x06,0x0A,0x12,0x1F,0x02,0x02};
+    static const std::uint8_t d5[7]{0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E};
+    static const std::uint8_t d6[7]{0x06,0x08,0x10,0x1E,0x11,0x11,0x0E};
+    static const std::uint8_t d7[7]{0x1F,0x01,0x02,0x04,0x04,0x04,0x04};
+    static const std::uint8_t d8[7]{0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E};
+    static const std::uint8_t d9[7]{0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C};
+    static const std::uint8_t dot[7]{0x00,0x00,0x00,0x00,0x00,0x0C,0x0C};
+    static const std::uint8_t plus[7]{0x00,0x04,0x04,0x1F,0x04,0x04,0x00};
+    switch (c) {
+    case 'A': return A; case 'B': return B; case 'C': return C; case 'D': return D;
+    case 'E': return E; case 'F': return F; case 'G': return G; case 'H': return H;
+    case 'I': return I; case 'J': return J; case 'K': return K; case 'L': return L;
+    case 'M': return M; case 'N': return N; case 'O': return O; case 'P': return P;
+    case 'R': return R; case 'S': return S; case 'T': return T; case 'U': return U;
+    case 'V': return V; case 'W': return W; case 'X': return X; case 'Y': return Y;
+    case 'Z': return Z;
+    case '0': return d0; case '1': return d1; case '2': return d2; case '3': return d3;
+    case '4': return d4; case '5': return d5; case '6': return d6; case '7': return d7;
+    case '8': return d8; case '9': return d9;
+    case '.': return dot; case '+': return plus;
+    default: return nullptr;
+    }
+}
+
+void paintText(sakura::renderer::ImageRGBA8& image, float x, float y, const std::string& text,
+               sakura::Vec3 colour, float scale, float alpha) {
+    float cursor = x;
+    for (char raw : text) {
+        const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(raw)));
+        const std::uint8_t* glyph = glyphFor(c);
+        if (glyph == nullptr) {
+            cursor += 4.0f * scale;
+            continue;
+        }
+        for (int row = 0; row < 7; ++row) {
+            for (int col = 0; col < 5; ++col) {
+                if ((glyph[row] & (0x10 >> col)) == 0) continue;
+                paintDisc(image, cursor + static_cast<float>(col) * scale + scale * 0.5f,
+                          y + static_cast<float>(row) * scale + scale * 0.5f, scale * 0.62f, colour, alpha);
+            }
+        }
+        cursor += 6.0f * scale;
+    }
 }
 } // namespace
 
@@ -928,6 +1084,232 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            return 0;
+        }
+
+        if (std::strcmp(argv[i], "--capture-simulation") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // Four panels, one scene: the ragdoll's skinned joints, the soft body's deformed mesh, the
+            // vehicle's rigged wheels and particles emitted from a mesh surface. Every polygon here comes
+            // out of src/engine/SimulationBinding.cpp -- the same code a game frame would call.
+            using namespace sakura;
+            constexpr std::uint32_t W = 1280u;
+            constexpr std::uint32_t H = 720u;
+
+            renderer::ImageRGBA8 image{};
+            image.width = W;
+            image.height = H;
+            image.pixels.assign(static_cast<std::size_t>(W) * H * 4u, 0u);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(W) * H; ++p) {
+                const float v = static_cast<float>(p / W) / static_cast<float>(H);
+                image.pixels[p * 4u + 0u] = static_cast<std::uint8_t>(16.0f + 22.0f * (1.0f - v));
+                image.pixels[p * 4u + 1u] = static_cast<std::uint8_t>(15.0f + 20.0f * (1.0f - v));
+                image.pixels[p * 4u + 2u] = static_cast<std::uint8_t>(30.0f + 34.0f * (1.0f - v));
+                image.pixels[p * 4u + 3u] = 255u;
+            }
+
+            PaintCamera camera{};
+            camera.position = {0.0f, 2.55f, -8.4f};
+            camera.target = {0.05f, 1.25f, 0.4f};
+            camera.tanHalfFovY = 0.52f;
+            camera.width = W;
+            camera.height = H;
+
+            std::vector<PaintPoint> discs;
+            discs.reserve(4096);
+
+            const Vec3 inkCrimson{0.90f, 0.15f, 0.25f};
+            const Vec3 inkTeal{0.18f, 0.84f, 0.76f};
+            const Vec3 inkGold{0.96f, 0.73f, 0.23f};
+            const Vec3 inkLavender{0.66f, 0.62f, 0.96f};
+            const Vec3 inkCream{0.97f, 0.93f, 0.88f};
+
+            // ---- panel 1: ragdoll, skinned through the palette ----
+            SkinningSkeleton skeleton{};
+            constexpr int kBones = 5;
+            for (int b = 0; b < kBones; ++b) {
+                skeleton.restWorld.push_back(translation(Vec3{-2.9f, 1.9f + 0.34f * static_cast<float>(b), 0.0f}));
+                skeleton.joints.push_back(b);
+                skeleton.inverseBind.push_back(inverse(skeleton.restWorld.back()));
+            }
+            RagdollSkinBinding binder;
+            binder.bind(skeleton, {0, 1, 2, 3, 4});
+            RagdollChain chain(kBones, 0.34f, Vec3{-2.9f, 1.9f, 0.0f});
+            chain.pinRoot(false);
+            RagdollSettings ragdoll{};
+            ragdoll.maxBendDegrees = 78.0f;
+            ragdoll.groundY = 0.0f;
+            for (int step = 0; step < 90; ++step) chain.step(1.0f / 60.0f, ragdoll);
+            const std::vector<Mat4> palette = binder.paletteFromJoints(chain.joints());
+
+            PaintPoint previous{};
+            bool hasPrevious = false;
+            for (std::size_t b = 0; b < chain.joints().size(); ++b) {
+                PaintPoint joint{};
+                if (!paintProject(camera, chain.joints()[b], joint)) continue;
+                joint.radius = 7.0f;
+                joint.colour = inkCrimson;
+                discs.push_back(joint);
+                if (hasPrevious) {
+                    const int steps = 6;
+                    for (int k = 1; k < steps; ++k) {
+                        const float t = static_cast<float>(k) / static_cast<float>(steps);
+                        PaintPoint along = previous;
+                        along.x = previous.x + (joint.x - previous.x) * t;
+                        along.y = previous.y + (joint.y - previous.y) * t;
+                        along.radius = 2.0f;
+                        along.colour = Vec3{0.62f, 0.14f, 0.22f};
+                        discs.push_back(along);
+                    }
+                }
+                previous = joint;
+                hasPrevious = true;
+            }
+            // Bone-space probe points skinned through the palette: these are the "vertices".
+            for (std::size_t b = 1; b < skeleton.restWorld.size(); ++b) {
+                for (int probe = 0; probe < 5; ++probe) {
+                    const float angle = static_cast<float>(probe) * 1.2566f + static_cast<float>(b);
+                    const Vec3 bindSpace = transformPoint(skeleton.restWorld[b], Vec3{}) +
+                                           Vec3{std::cos(angle) * 0.16f, 0.17f, std::sin(angle) * 0.16f};
+                    const Vec3 skinned = transformPoint(palette[b], bindSpace);
+                    PaintPoint dot{};
+                    if (!paintProject(camera, skinned, dot)) continue;
+                    dot.radius = 3.2f;
+                    dot.colour = Vec3{0.98f, 0.55f, 0.60f};
+                    discs.push_back(dot);
+                }
+            }
+
+            // ---- panel 2: soft body lattice + the mesh it deforms ----
+            SoftBodyLattice soft(3, 1.15f, Vec3{0.0f, 1.35f, 0.0f});
+            LatticeDeform deform;
+            std::vector<Vec3> ring;
+            for (int v = 0; v < 40; ++v) {
+                const float angle = static_cast<float>(v) * 0.1570796f;
+                ring.push_back(Vec3{std::cos(angle) * 0.52f, 1.35f + std::sin(angle * 2.0f) * 0.22f,
+                                    std::sin(angle) * 0.52f});
+            }
+            deform.bind(Vec3{0.0f, 1.35f, 0.0f}, 1.15f, 3, ring);
+            SoftBodySettings softSettings{};
+            softSettings.groundY = 0.12f;
+            for (int step = 0; step < 50; ++step) soft.step(1.0f / 60.0f, softSettings);
+            const std::vector<Vec3> deformed = deform.deform(soft.positions());
+            for (const Vec3& particle : soft.positions()) {
+                PaintPoint dot{};
+                if (!paintProject(camera, particle, dot)) continue;
+                dot.radius = 2.6f;
+                dot.colour = Vec3{0.12f, 0.45f, 0.44f};
+                discs.push_back(dot);
+            }
+            for (const Vec3& vertex : deformed) {
+                PaintPoint dot{};
+                if (!paintProject(camera, vertex, dot)) continue;
+                dot.radius = 4.0f;
+                dot.colour = inkTeal;
+                discs.push_back(dot);
+            }
+
+            // ---- panel 3: vehicle rig ----
+            VehicleSettings car{};
+            VehicleRig rig;
+            rig.bind(car);
+            VehicleDynamics dynamics(car);
+            dynamics.reset(Vec3{2.35f, 0.0f, -3.1f}, 0.35f);
+            for (int step = 0; step < 42; ++step) dynamics.step(1.0f / 60.0f, 1.0f, 0.0f, step > 26 ? 0.8f : 0.1f);
+            rig.update(dynamics.state(), 1.0f / 60.0f, 0.45f);
+            const Mat4 body = rig.bodyTransform();
+            const Vec3 corners[4] = {{-0.78f, 0.55f, 1.31f}, {0.78f, 0.55f, 1.31f},
+                                     {0.78f, 0.55f, -1.31f}, {-0.78f, 0.55f, -1.31f}};
+            PaintPoint outline[4];
+            bool outlineOk = true;
+            for (int c = 0; c < 4; ++c) {
+                if (!paintProject(camera, transformPoint(body, corners[c]), outline[c])) outlineOk = false;
+            }
+            if (outlineOk) {
+                for (int c = 0; c < 4; ++c) {
+                    paintLine(image, outline[c], outline[(c + 1) % 4], inkGold, 0.55f, 2.0f);
+                }
+            }
+            for (const WheelTransform& wheel : rig.wheels()) {
+                PaintPoint hub{};
+                if (!paintProject(camera, wheel.position, hub)) continue;
+                hub.radius = 8.0f - wheel.compression * 6.0f;
+                hub.colour = inkGold;
+                discs.push_back(hub);
+                PaintPoint marker{};
+                const Vec3 spinOffset = Vec3{std::cos(wheel.spinRadians) * 0.22f, std::sin(wheel.spinRadians) * 0.22f, 0.0f};
+                if (paintProject(camera, wheel.position + spinOffset, marker)) {
+                    paintLine(image, hub, marker, Vec3{0.98f, 0.9f, 0.62f}, 0.8f, 1.6f);
+                }
+            }
+
+            // ---- panel 4: particles emitted from a mesh surface ----
+            std::vector<Vec3> sphereVertices;
+            std::vector<std::uint32_t> sphereIndices;
+            constexpr int kRings = 10;
+            constexpr int kSegments = 16;
+            for (int r = 0; r <= kRings; ++r) {
+                const float phi = 3.14159265f * static_cast<float>(r) / static_cast<float>(kRings);
+                for (int sgm = 0; sgm < kSegments; ++sgm) {
+                    const float theta = 6.2831853f * static_cast<float>(sgm) / static_cast<float>(kSegments);
+                    sphereVertices.push_back(Vec3{std::sin(phi) * std::cos(theta), std::cos(phi),
+                                                  std::sin(phi) * std::sin(theta)} * 0.55f +
+                                             Vec3{-1.35f, 2.35f, 0.9f});
+                }
+            }
+            for (int r = 0; r < kRings; ++r) {
+                for (int sgm = 0; sgm < kSegments; ++sgm) {
+                    const std::uint32_t a = static_cast<std::uint32_t>(r * kSegments + sgm);
+                    const std::uint32_t b = static_cast<std::uint32_t>(r * kSegments + (sgm + 1) % kSegments);
+                    const std::uint32_t c = static_cast<std::uint32_t>((r + 1) * kSegments + sgm);
+                    const std::uint32_t d = static_cast<std::uint32_t>((r + 1) * kSegments + (sgm + 1) % kSegments);
+                    sphereIndices.insert(sphereIndices.end(), {a, c, b, b, c, d});
+                }
+            }
+            const std::vector<MeshParticle> emitted =
+                emitFromMeshSurface(sphereVertices, sphereIndices, 700, 90210u, Vec3{0.0f, 0.35f, 0.0f}, 0.5f, 1.4f);
+            for (const MeshParticle& particle : emitted) {
+                // Advance each particle along its velocity so the burst reads as motion, not a shell.
+                const Vec3 drifted = particle.position + particle.velocity * 0.55f;
+                PaintPoint dot{};
+                if (!paintProject(camera, drifted, dot)) continue;
+                dot.radius = 1.8f;
+                dot.colour = inkLavender;
+                dot.alpha = 0.8f;
+                discs.push_back(dot);
+            }
+            for (const Vec3& vertex : sphereVertices) {
+                PaintPoint dot{};
+                if (!paintProject(camera, vertex, dot)) continue;
+                dot.radius = 1.2f;
+                dot.colour = Vec3{0.32f, 0.30f, 0.48f};
+                discs.push_back(dot);
+            }
+
+            // Painter's algorithm: far to near, so the panels read in depth.
+            std::sort(discs.begin(), discs.end(),
+                      [](const PaintPoint& a, const PaintPoint& b) { return a.depth > b.depth; });
+            for (const PaintPoint& disc : discs) paintDisc(image, disc.x, disc.y, disc.radius, disc.colour, disc.alpha);
+
+            // Labels: each panel says what is being proven.
+            paintText(image, 118.0f, 586.0f, "VEHICLE RIG", inkGold, 3.0f, 0.95f);
+            paintText(image, 118.0f, 614.0f, "4 WHEELS + SPIN", Vec3{0.72f, 0.55f, 0.30f}, 2.0f, 0.9f);
+            paintText(image, 556.0f, 586.0f, "SOFT BODY", inkTeal, 3.0f, 0.95f);
+            paintText(image, 556.0f, 614.0f, "27 CAGE + 40 VERTS", Vec3{0.14f, 0.52f, 0.50f}, 2.0f, 0.9f);
+            paintText(image, 838.0f, 586.0f, "RAGDOLL SKIN", inkCrimson, 3.0f, 0.95f);
+            paintText(image, 838.0f, 614.0f, "5 JOINTS SKINNED", Vec3{0.62f, 0.18f, 0.26f}, 2.0f, 0.9f);
+            paintText(image, 610.0f, 62.0f, "MESH EMIT 700", inkLavender, 2.0f, 0.85f);
+            paintText(image, 40.0f, 30.0f, "SIMULATION BINDINGS V0.10.4", inkCream, 3.0f, 0.9f);
+
+            const std::string path = outDir + "/41_simulation_bindings.png";
+            renderer::SoftwareRenderer::savePng(path, image);
+            std::cout << "[SakuraEngine v0.10.4] Captured " << path << " -- ragdoll " << chain.joints().size()
+                      << " joints skinned (max pose delta " << binder.maxPoseDelta() << " m), lattice "
+                      << soft.positions().size() << " particles deforming " << deform.vertexCount()
+                      << " vertices, vehicle at " << dynamics.state().speedMps << " m/s with wheel spin "
+                      << rig.spinRadians() << " rad, " << emitted.size() << " mesh-emitted particles\n";
             return 0;
         }
 

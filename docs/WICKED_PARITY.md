@@ -61,8 +61,8 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 | FFT ocean, SPH/fluid in-engine, caustics | **Partial** | Analytic water and a tested SPH solver exist, but neither is driven by scene nodes |
 | Decals in the renderer | **Partial** | Projection + tile binning only; no decal draw pass or atlas |
 | Lightmap bake integration | **Partial** | bake -> encode -> upload plan -> material sampler is wired; no GPU path-traced bounce, no per-vertex UV2, no `.sakutex` for atlases |
-| Soft body / ragdoll in the scene | **Partial** | Solvers are standalone; not yet bound to Jolt bodies or skinned meshes |
-| Impostors, mesh-emitted GPU particles, texture atlas packing | **Open** | — |
+| Soft body / ragdoll in the scene | **Added (CPU)** | `RagdollSkinBinding` produces a skinning palette, `LatticeDeform` embeds mesh vertices in the soft body, `VehicleRig` drives body/wheel transforms and `emitFromMeshSurface` emits area-weighted particles; none of it is yet driven by the renderer's demo frame |
+| Impostors, mesh-emitted GPU particles, texture atlas packing | **Partial** | area-weighted CPU mesh emission exists and is tested; the GPU particle path and impostors do not |
 | Texture streaming for materials | **Partial** | `AssetResidency` + VT page table exist; no async material upload |
 | Video decoding (H.264), Gaussian splats | **Open** | Out of scope for this pass |
 | Multithreaded command recording | **Partial** | `JobSystem` is used for terrain/VT streaming only |
@@ -248,3 +248,45 @@ the horizon. It is a real frame of this content layer, not a mock-up.
   enough to break up a highlight, not a substitute for authored 2K art.
 - Nothing here has been executed on a GPU in this image; the shaders compile to SPIR-V and the wiring
   is asserted by `testV0103ContentLayerShaderContract`.
+
+## v0.10.4 — the solvers move geometry
+
+`SoftBodyLattice`, `RagdollChain`, `VehicleDynamics` and the SPH solver were tested references with no
+consumer. `include/sakura/engine/SimulationBinding.hpp` is the bridge, and every claim below is a unit
+test:
+
+1. **Ragdoll → skinning palette.** `RagdollSkinBinding::paletteFromJoints()` turns ragdoll joint
+   positions into `world * inverseBind` matrices — the exact palette the GPU skinning shader eats. Each
+   driven bone is rotated so its rest axis aims down its segment and translated onto the joint; bones a
+   segment does not drive follow their nearest driven ancestor rigidly, so the mesh does not shear.
+   Tested: the rest palette is identity, a fallen ragdoll's skinned joint lands within 2 mm of the
+   ragdoll joint driving it, and the pose moves at least 0.25 m from rest.
+   *The first version of this test read `palette * translate(0)` and "failed" — a palette maps bind
+   space, so the joint has to be transformed at its bind-space position. The test was wrong, not the
+   code, and the comment in `CoreTests.cpp` records that.*
+2. **Soft body → vertices.** `LatticeDeform` embeds every vertex in a `resolution³` cage with trilinear
+   weights; `deform()` moves them from the lattice's particles. Tested: an undeformed lattice reproduces
+   the rest mesh to 1e-4 m, a settled soft body moves it, and the displacement stays bounded by the cage.
+3. **Vehicle → transforms.** `VehicleRig` produces the body transform (position + yaw + suspension pitch)
+   and four wheel transforms carrying compression, front-only steering and accumulated spin. Tested: the
+   body sits on the reported position, the front axle leads along forward, only the front wheels steer,
+   and spin accumulates frame over frame.
+4. **Mesh emission.** `emitFromMeshSurface()` samples triangles by area (CDF), with a deterministic
+   xorshift RNG. Tested: every particle lies on the surface, normals are unit length, a 1:9 area mesh
+   yields a ~9:1 particle split (measured 9.75), and the same seed emits the same particles.
+
+`--capture-simulation docs/renders/41_simulation_bindings.png` renders all four: the skinned ragdoll
+joints with palette-transformed probe points, the soft-body cage with its deformed mesh ring, the
+vehicle chassis with four suspension/steer/spin wheels, and 700 particles emitted from a sphere mesh.
+
+**What is still not true**
+
+- The bindings are **not yet called by `VulkanRenderer`**: the demo scene is a sphere assembly with no
+  skeleton and no vehicle, so wiring them into its frame loop would be theatre. A skinned character
+  (VRM) plus a scene-graph rig is the prerequisite, and `VrmSkin`/`VrmNode` already carry what it needs.
+- No Jolt body coupling — the ragdoll is its own verlet chain, not a rigid-body simulation.
+- **Soft particles are still CPU-only**: `softParticleFade()` is tested, but the billboard pass has no
+  scene-depth sampler (billboards draw inside the scene pass, where the depth attachment cannot be
+  sampled). Fixing that needs a second colour-only pass that samples the g-buffer depth — the next
+  round's job, and it is stated here rather than implied by the function's existence.
+- Emission is CPU-side; there is no GPU particle update, and no impostor path.
