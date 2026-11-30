@@ -665,6 +665,15 @@ void SakuraEditorLayer::RefreshGame1ViewportRender() {
         game1Slice_.input().setButtonRaw(InputButton::KeyTab, true);
         game1Slice_.stepFrame(1.0f / 60.0f);
         game1Slice_.input().setButtonRaw(InputButton::KeyTab, false);
+        // KeyTab is shared by Lock-On and Pause, so that first edge parks the slice on the pause
+        // overlay. Hop back into the live arena before the warmup, otherwise the whole input clip
+        // (hits, combo and finisher feedback) plays hidden behind the pause screen.
+        if (game1Slice_.currentPhase() != RenderPathPhase::ActiveArena3DPath) {
+            game1Slice_.activatePath(RenderPathPhase::ActiveArena3DPath, false);
+            game1Slice_.stepFrame(1.0f / 60.0f);
+        }
+        game1Slice_.fadeManager().startTransition(0.10f, FadeStyle::SmoothColorFade);
+        game1Slice_.fadeManager().update(0.20f); // Snap the residual pause fade shut (alpha -> 0)
         for (int i = 0; i < 84; ++i) {
             game1Slice_.input().setButtonRaw(InputButton::KeyW, i < 42);
             game1Slice_.input().setButtonRaw(InputButton::KeyJ, (i == 36 || i == 54));
@@ -674,6 +683,12 @@ void SakuraEditorLayer::RefreshGame1ViewportRender() {
         game1Slice_.input().setButtonRaw(InputButton::KeyW, false);
         game1Slice_.input().setButtonRaw(InputButton::KeyJ, false);
         game1Slice_.input().setButtonRaw(InputButton::KeyK, false);
+        // Safety net: the studio viewport must never capture the pause screen.
+        if (game1Slice_.currentPhase() != RenderPathPhase::ActiveArena3DPath) {
+            game1Slice_.activatePath(RenderPathPhase::ActiveArena3DPath, false);
+        }
+        game1Slice_.fadeManager().startTransition(0.10f, FadeStyle::SmoothColorFade);
+        game1Slice_.fadeManager().update(0.20f);
         game1Initialized_ = true;
     }
     const renderer::ImageRGBA8 frame = game1Slice_.renderFrame(960u, 540u, false);
@@ -2437,6 +2452,52 @@ void SakuraEditorLayer::DrawGame1SystemsInspectorPanel() {
     const auto& sc = game1Slice_.score();
     ImGui::Text("Wave %d/%d  |  Combo %dx  |  Burst %d%%  |  Score %d",
                 sc.currentWave, sc.totalWaves, sc.currentComboHits, sc.burstGauge, sc.totalScore);
+
+    // ---- Live Game #1 "Sakura Shrine Arena" vertical slice telemetry ----
+    ImGui::SeparatorText("Game #1 Vertical Slice Inspector");
+
+    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "1. RenderPath & RmlUi Draw Stream");
+    ImGui::BulletText("Active Phase: %s", renderPathPhaseName(game1Slice_.currentPhase()));
+    ImGui::BulletText("CanvasScaler: virtual %ux%u  |  DPR %.2f  |  physical %ux%u",
+                      game1Slice_.canvas().virtualWidth, game1Slice_.canvas().virtualHeight,
+                      game1Slice_.canvas().effectiveDpRatio(),
+                      game1Slice_.canvas().physicalWidth(), game1Slice_.canvas().physicalHeight());
+    ImGui::BulletText("Localization: [%s] %s", game1Slice_.localization().activeLanguage().c_str(),
+                      game1Slice_.localization().get("ui.game_title").c_str());
+
+    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "2. Capsule Hitboxes & Spring Arm");
+    ImGui::BulletText("Locked Enemy: %u  |  Combatants: %zu  |  Lock-On: %s",
+                      game1Slice_.lockedEnemyEntity(), game1Slice_.combat().combatants().size(),
+                      game1Slice_.springCamera().isLockOnActive() ? "ACTIVE" : "FREE");
+    ImGui::BulletText("Spring Arm: arm %.2f m  |  pitch %.1f deg  |  yaw %.1f deg  |  %s",
+                      game1Slice_.springCamera().currentArmLength(),
+                      game1Slice_.springCamera().pitchRadians * 57.29578f,
+                      game1Slice_.springCamera().yawRadians * 57.29578f,
+                      game1Slice_.springCamera().wasClippedLastFrame() ? "WALL CLIPPED" : "CLEAR");
+
+    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "3. Prefabs, VoxelNavGrid & Enemy AI");
+    ImGui::BulletText("VoxelNavGrid %dx%d  |  Blocked Cells: %zu",
+                      game1Slice_.voxelNav().resX(), game1Slice_.voxelNav().resZ(),
+                      game1Slice_.voxelNav().blockedCellCount());
+    ImGui::BulletText("Spawned Prefab Instances: %zu", game1Slice_.spawnedInstances().size());
+    for (const auto& inst : game1Slice_.spawnedInstances()) {
+        ImGui::BulletText("  %s  ->  %s", inst.prefabName.c_str(), enemyAIStateName(inst.aiState));
+    }
+    if (ImGui::SmallButton("Save Arena State to YAML")) {
+        PrefabRegistry::saveSceneInstancesYaml("assets/scenes/shrine_arena_wave1.yaml",
+                                               "SakuraShrineArena_Wave1", game1Slice_.spawnedInstances());
+        lua_.backlog().post(BackLogLevel::Info,
+                            "Saved arena prefab state to assets/scenes/shrine_arena_wave1.yaml", simTime_);
+    }
+
+    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "4. EventBus Timeline");
+    ImGui::TextDisabled("Total Published: %llu",
+                        static_cast<unsigned long long>(game1Slice_.eventBus().totalPublishedCount()));
+    const auto& hist = game1Slice_.eventBus().recentHistory();
+    const std::size_t histStart = hist.size() > 6u ? hist.size() - 6u : 0u;
+    for (std::size_t i = histStart; i < hist.size(); ++i) {
+        ImGui::BulletText("[%s] %s", hist[i].name.c_str(), hist[i].payload.c_str());
+    }
     ImGui::End();
 }
 
