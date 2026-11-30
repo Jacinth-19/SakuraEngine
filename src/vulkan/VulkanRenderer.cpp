@@ -195,16 +195,27 @@ private:
     VkPipeline skyPipeline_{VK_NULL_HANDLE};
     VkPipeline floorPipeline_{VK_NULL_HANDLE};
     VkPipeline waterPipeline_{VK_NULL_HANDLE};
-    VkPipeline decalPipeline_{VK_NULL_HANDLE};
-    VkPipelineLayout decalPipelineLayout_{VK_NULL_HANDLE};
     bool waterEnabled_{true};   // SAKURA_VULKAN_WATER=0 hides the plain
-    bool decalsEnabled_{true};  // SAKURA_VULKAN_DECALS=0 hides the floor stickers
-    struct DecalPushConstants {
-        Mat4 decalToWorld{};
+    bool decalsEnabled_{true};  // SAKURA_VULKAN_DECALS=0 hides the projected decals
+
+    // Projected decals live in the composite: the depth buffer supplies a world position per pixel,
+    // so a decal wraps whatever geometry its volume intersects (the scene pass has no prepass depth
+    // to clip against, and sampling an attachment it is writing would be a feedback loop).
+    struct PostDecalGpu {
+        Mat4 worldToDecal{};
         Vec4 tint{};
         Vec4 params{};   // x = shape id: 0 ring, 1 burst, 2 chevron
     };
-    static_assert(sizeof(DecalPushConstants) == 96, "decal.vert push-constant layout drifted");
+    struct PostDecalHeader {
+        std::uint32_t count{0};
+        std::uint32_t pad0{0};
+        std::uint32_t pad1{0};
+        std::uint32_t pad2{0};
+    };
+    static_assert(sizeof(PostDecalGpu) == 96, "post.frag DecalGpu stride drifted");
+    static_assert(sizeof(PostDecalHeader) == 16, "post.frag decal header drifted");
+    static constexpr std::uint32_t kMaxPostDecals = 16;
+    std::array<BufferResource, kFramesInFlight> postDecalBuffer_{};
     VkPipeline vrmPipeline_{VK_NULL_HANDLE};
     VkPipeline vrmVfxPipeline_{VK_NULL_HANDLE};
     VkPipeline outlinePipeline_{VK_NULL_HANDLE};
@@ -312,6 +323,7 @@ private:
     std::array<std::array<VkDescriptorSet, 3>, kFramesInFlight> postFxCompositeSet_{};
     VkSampler shadowSampler_{VK_NULL_HANDLE};
     VkSampler offscreenSampler_{VK_NULL_HANDLE};
+    VkSampler postShadowSampler_{VK_NULL_HANDLE};
 
     TextureResource whiteTexture_{};
     TextureResource flatNormalTexture_{};
@@ -1279,7 +1291,7 @@ private:
         materialInfo.pBindings = materialBindings.data();
         checkVk(vkCreateDescriptorSetLayout(device_, &materialInfo, nullptr, &materialSetLayout_), "vkCreateDescriptorSetLayout(material)");
 
-        std::array<VkDescriptorSetLayoutBinding, 3> postBindings{};
+        std::array<VkDescriptorSetLayoutBinding, 5> postBindings{};
         postBindings[0].binding = 0;
         postBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         postBindings[0].descriptorCount = 1;
@@ -1290,6 +1302,12 @@ private:
         postBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         postBindings[2].descriptorCount = 1;
         postBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        postBindings[3] = postBindings[0];
+        postBindings[3].binding = 3;   // sun shadow map, for the light-shaft march
+        postBindings[4].binding = 4;
+        postBindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        postBindings[4].descriptorCount = 1;
+        postBindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;   // projected decals
         VkDescriptorSetLayoutCreateInfo postInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         postInfo.bindingCount = static_cast<std::uint32_t>(postBindings.size());
         postInfo.pBindings = postBindings.data();
@@ -1334,17 +1352,6 @@ private:
         sceneInfo.pSetLayouts = &sceneSetLayout_;
         checkVk(vkCreatePipelineLayout(device_, &sceneInfo, nullptr, &scenePipelineLayout_), "vkCreatePipelineLayout(scene)");
 
-        // Decals are the only scene-pass draws that need per-draw constants (one push per sticker).
-        VkPushConstantRange decalPush{};
-        decalPush.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        decalPush.offset = 0;
-        decalPush.size = sizeof(DecalPushConstants);
-        VkPipelineLayoutCreateInfo decalInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        decalInfo.setLayoutCount = 1;
-        decalInfo.pSetLayouts = &sceneSetLayout_;
-        decalInfo.pushConstantRangeCount = 1;
-        decalInfo.pPushConstantRanges = &decalPush;
-        checkVk(vkCreatePipelineLayout(device_, &decalInfo, nullptr, &decalPipelineLayout_), "vkCreatePipelineLayout(decal)");
 
         const std::array<VkDescriptorSetLayout, 2> billboardLayouts{sceneSetLayout_, billboardSetLayout_};
         VkPushConstantRange billboardPush{};
@@ -1508,6 +1515,22 @@ private:
         spriteTexture_ = createTexture(1, 1, std::vector<std::uint8_t>{255, 220, 238, 255}, VK_FORMAT_R8G8B8A8_SRGB,
             VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
         offscreenSampler_ = createColorSampler(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+
+        // Depth images are not guaranteed to support linear filtering, and the shaft march only needs
+        // a binary lit/shadowed answer, so this sampler is nearest + opaque-white outside the frustum.
+        VkSamplerCreateInfo postShadowInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        postShadowInfo.magFilter = VK_FILTER_NEAREST;
+        postShadowInfo.minFilter = VK_FILTER_NEAREST;
+        postShadowInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        postShadowInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        postShadowInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        postShadowInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        postShadowInfo.anisotropyEnable = VK_FALSE;
+        postShadowInfo.compareEnable = VK_FALSE;
+        postShadowInfo.minLod = 0.0f;
+        postShadowInfo.maxLod = 0.0f;
+        postShadowInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        checkVk(vkCreateSampler(device_, &postShadowInfo, nullptr, &postShadowSampler_), "vkCreateSampler(postShadow)");
     }
 
     void createDemoResources() {
@@ -1550,6 +1573,9 @@ private:
             frames_[i].rmlUiVertices = createBuffer(sizeof(RmlGpuVertex) * 8192u, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             frames_[i].rmlUiIndices = createBuffer(sizeof(std::uint32_t) * 24576u, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            postDecalBuffer_[i] = createBuffer(sizeof(PostDecalHeader) + kMaxPostDecals * sizeof(PostDecalGpu),
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         }
         rmlHud_.initialize(static_cast<int>(swapchainExtent_.width), static_cast<int>(swapchainExtent_.height));
@@ -1722,7 +1748,12 @@ private:
             }
             vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(sceneWrites.size()), sceneWrites.data(), 0, nullptr);
 
-            std::array<VkWriteDescriptorSet, 3> postWrites{};
+            VkDescriptorImageInfo shadowInfo = offscreenDescriptor(shadowMap_);
+            shadowInfo.sampler = postShadowSampler_;
+            shadowInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            VkDescriptorBufferInfo decalInfo{postDecalBuffer_[static_cast<std::size_t>(&frame - frames_.data())].buffer, 0,
+                sizeof(PostDecalHeader) + kMaxPostDecals * sizeof(PostDecalGpu)};
+            std::array<VkWriteDescriptorSet, 5> postWrites{};
             postWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             postWrites[0].dstSet = frame.postSet;
             postWrites[0].dstBinding = 0;
@@ -1741,6 +1772,18 @@ private:
             postWrites[2].descriptorCount = 1;
             postWrites[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             postWrites[2].pBufferInfo = &sceneBufferInfo;
+            postWrites[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            postWrites[3].dstSet = frame.postSet;
+            postWrites[3].dstBinding = 3;
+            postWrites[3].descriptorCount = 1;
+            postWrites[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            postWrites[3].pImageInfo = &shadowInfo;
+            postWrites[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            postWrites[4].dstSet = frame.postSet;
+            postWrites[4].dstBinding = 4;
+            postWrites[4].descriptorCount = 1;
+            postWrites[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            postWrites[4].pBufferInfo = &decalInfo;
             vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(postWrites.size()), postWrites.data(), 0, nullptr);
         }
 
@@ -1925,13 +1968,6 @@ private:
         if (waterEnabled_) {
             waterPipeline_ = createGraphicsPipeline("water.vert", "water.frag", scenePipelineLayout_, sceneRenderPass_,
                 false, 2, true, true, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, false, twoOpaque);
-        }
-        if (decalsEnabled_) {
-            // Alpha-blended stickers: they write colour, never depth, and skip the G-buffer attachment.
-            std::vector<VkPipelineColorBlendAttachmentState> decalBlend{alphaBlendState(), opaqueBlendState()};
-            decalBlend[1].colorWriteMask = 0;
-            decalPipeline_ = createGraphicsPipeline("decal.vert", "decal.frag", decalPipelineLayout_, sceneRenderPass_,
-                false, 2, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, false, decalBlend);
         }
         vrmPipeline_ = createGraphicsPipeline("vrm.vert", "vrm.frag", modelPipelineLayout_, sceneRenderPass_,
             true, 2, true, true, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, false, vrmBlend);
@@ -2135,8 +2171,14 @@ private:
         const std::array<VkDescriptorImageInfo, 2> historyDepthSample{postFxSampledInfo(postFxHistoryDepth_[0]),
                                                                       postFxSampledInfo(postFxHistoryDepth_[1])};
 
+        VkDescriptorImageInfo shadowSample = offscreenDescriptor(shadowMap_);
+        shadowSample.sampler = postShadowSampler_;
+        shadowSample.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
         for (std::size_t f = 0; f < postFxRig_.size(); ++f) {
             const VkDescriptorBufferInfo rigInfo{postFxRig_[f].buffer, 0, sizeof(PostFxRig)};
+            const VkDescriptorBufferInfo decalInfo{postDecalBuffer_[f].buffer, 0,
+                sizeof(PostDecalHeader) + kMaxPostDecals * sizeof(PostDecalGpu)};
 
             std::array<VkWriteDescriptorSet, 3> motionWrites{};
             motionWrites[0] = postFxWrite(postFxVelocitySet_[f], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gbufferSample, nullptr);
@@ -2167,10 +2209,12 @@ private:
             const VkDescriptorBufferInfo sceneBufferInfo{frames_[f].sceneUniform.buffer, 0, sizeof(SceneUniform)};
             std::array<const VkDescriptorImageInfo*, 3> compositeColors{&dofSample, &resolvedSample[0], &resolvedSample[1]};
             for (std::uint32_t variant = 0; variant < 3; ++variant) {
-                std::array<VkWriteDescriptorSet, 3> compositeWrites{};
+    std::array<VkWriteDescriptorSet, 5> compositeWrites{};
                 compositeWrites[0] = postFxWrite(postFxCompositeSet_[f][variant], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, compositeColors[variant], nullptr);
                 compositeWrites[1] = postFxWrite(postFxCompositeSet_[f][variant], 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gbufferSample, nullptr);
                 compositeWrites[2] = postFxWrite(postFxCompositeSet_[f][variant], 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &sceneBufferInfo);
+                compositeWrites[3] = postFxWrite(postFxCompositeSet_[f][variant], 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shadowSample, nullptr);
+                compositeWrites[4] = postFxWrite(postFxCompositeSet_[f][variant], 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &decalInfo);
                 vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(compositeWrites.size()), compositeWrites.data(), 0, nullptr);
             }
         }
@@ -2289,6 +2333,45 @@ private:
 
     // Records the chain. Called between the scene pass and the composite, with the G-buffer and the
     // scene colour already in SHADER_READ_ONLY_OPTIMAL.
+    // Six stickers on the stage floor. Kept data-side (not baked into the shader) so the same set can
+    // later come from a scene node list; `SAKURA_VULKAN_DECALS=0` writes a zero count instead.
+    void writePostDecalBuffer(std::size_t frameIndex) {
+        struct DemoDecal {
+            Vec3 center;
+            float size;
+            float yawRadians;
+            Vec4 tint;
+            std::uint32_t shape;
+        };
+        const std::array<DemoDecal, 6> decals{{
+            {{-4.2f, 0.03f, 2.6f}, 1.15f, 0.35f, {0.90f, 0.15f, 0.25f, 0.85f}, 0u},
+            {{3.7f, 0.03f, -3.1f}, 1.35f, -0.6f, {0.16f, 0.84f, 0.77f, 0.80f}, 1u},
+            {{0.2f, 0.03f, 4.4f}, 1.05f, 0.0f, {0.96f, 0.73f, 0.23f, 0.78f}, 2u},
+            {{4.9f, 0.03f, 2.2f}, 0.90f, 1.1f, {0.78f, 0.66f, 1.00f, 0.72f}, 0u},
+            {{-3.9f, 0.03f, -4.0f}, 1.20f, -0.25f, {0.98f, 0.55f, 0.62f, 0.70f}, 1u},
+            {{-1.6f, 0.03f, -1.9f}, 0.85f, 0.8f, {0.62f, 0.92f, 0.99f, 0.66f}, 2u},
+        }};
+
+        PostDecalHeader header{};
+        header.count = decalsEnabled_ ? static_cast<std::uint32_t>(decals.size()) : 0u;
+        std::array<PostDecalGpu, kMaxPostDecals> items{};
+        for (std::size_t i = 0; i < decals.size() && i < items.size(); ++i) {
+            const DemoDecal& decal = decals[i];
+            // The volume is a flattened cube: wide on the floor, shallow vertically, so the sticker
+            // also climbs the bottom of anything standing inside it.
+            const Mat4 toWorld = translation(decal.center) * rotationY(decal.yawRadians) *
+                                 scaling({decal.size, decal.size * 0.35f, decal.size});
+            items[i].worldToDecal = inverse(toWorld);
+            items[i].tint = decal.tint;
+            items[i].params = {static_cast<float>(decal.shape), 0.0f, 0.0f, 0.0f};
+        }
+        // One upload: header then the stride-aligned decal array.
+        std::vector<std::uint8_t> payload(sizeof(PostDecalHeader) + sizeof(items));
+        std::memcpy(payload.data(), &header, sizeof(header));
+        std::memcpy(payload.data() + sizeof(PostDecalHeader), items.data(), sizeof(items));
+        writeBuffer(postDecalBuffer_[frameIndex], payload.data(), payload.size());
+    }
+
     void recordPostFx(VkCommandBuffer commandBuffer, std::size_t frameIndex, float elapsedSeconds) {
         const SceneUniform scene = makeSceneUniform(elapsedSeconds);
         PostFxRig rig{};
@@ -2657,37 +2740,6 @@ private:
         bindSceneDescriptor(frame.commandBuffer, scenePipelineLayout_, frame);
         vkCmdDraw(frame.commandBuffer, 6, 1, 0, 0);
 
-        // Decal stickers on the stage floor (procedural shapes, alpha blended, no depth writes).
-        if (decalPipeline_ != VK_NULL_HANDLE) {
-            struct DemoDecal {
-                Vec3 center;
-                float size;
-                float yawRadians;
-                Vec4 tint;
-                std::uint32_t shape;
-            };
-            const std::array<DemoDecal, 6> decals{{
-                {{-4.2f, 0.03f, 2.6f}, 1.15f, 0.35f, {0.90f, 0.15f, 0.25f, 0.85f}, 0u},
-                {{3.7f, 0.03f, -3.1f}, 1.35f, -0.6f, {0.16f, 0.84f, 0.77f, 0.80f}, 1u},
-                {{0.2f, 0.03f, 4.4f}, 1.05f, 0.0f, {0.96f, 0.73f, 0.23f, 0.78f}, 2u},
-                {{4.9f, 0.03f, 2.2f}, 0.90f, 1.1f, {0.78f, 0.66f, 1.00f, 0.72f}, 0u},
-                {{-3.9f, 0.03f, -4.0f}, 1.20f, -0.25f, {0.98f, 0.55f, 0.62f, 0.70f}, 1u},
-                {{-1.6f, 0.03f, -1.9f}, 0.85f, 0.8f, {0.62f, 0.92f, 0.99f, 0.66f}, 2u},
-            }};
-            vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipeline_);
-            bindSceneDescriptor(frame.commandBuffer, decalPipelineLayout_, frame);
-            for (const DemoDecal& decal : decals) {
-                DecalPushConstants push{};
-                push.decalToWorld = translation(decal.center) * rotationY(decal.yawRadians) *
-                                    scaling({decal.size, decal.size, 1.0f});
-                push.tint = decal.tint;
-                push.params = {static_cast<float>(decal.shape), 0.0f, 0.0f, 0.0f};
-                vkCmdPushConstants(frame.commandBuffer, decalPipelineLayout_,
-                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-                vkCmdDraw(frame.commandBuffer, 6, 1, 0, 0);
-            }
-        }
-
         // Stylized water plain around the stage: one procedural grid, Gerstner-displaced.
         if (waterPipeline_ != VK_NULL_HANDLE) {
             constexpr std::uint32_t kWaterGridQuads = 128;
@@ -2881,6 +2933,7 @@ private:
 
         const SceneUniform scene = makeSceneUniform(elapsedSeconds);
         writeBuffer(frame.sceneUniform, &scene, sizeof(scene));
+        writePostDecalBuffer(static_cast<std::size_t>(&frame - frames_.data()));
         prepareRmlUiGpuStream(frame, elapsedSeconds);
         checkVk(vkResetFences(device_, 1, &frame.inFlight), "vkResetFences");
         checkVk(vkResetCommandBuffer(frame.commandBuffer, 0), "vkResetCommandBuffer");
@@ -2964,9 +3017,9 @@ private:
 
     void destroyPipelines() noexcept {
         if (device_ == VK_NULL_HANDLE) return;
-        const std::array<VkPipeline*, 11> pipelines{
-            &shadowPipeline_, &skyPipeline_, &floorPipeline_, &waterPipeline_, &decalPipeline_, &vrmPipeline_,
-            &vrmVfxPipeline_, &outlinePipeline_, &billboardPipeline_, &postPipeline_, &rmlUiPipeline_};
+        const std::array<VkPipeline*, 10> pipelines{
+            &shadowPipeline_, &skyPipeline_, &floorPipeline_, &waterPipeline_, &vrmPipeline_, &vrmVfxPipeline_,
+            &outlinePipeline_, &billboardPipeline_, &postPipeline_, &rmlUiPipeline_};
         for (VkPipeline* pipeline : pipelines) {
             if (*pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device_, *pipeline, nullptr);
             *pipeline = VK_NULL_HANDLE;
@@ -3085,9 +3138,7 @@ private:
         if (device_ != VK_NULL_HANDLE && billboardPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, billboardPipelineLayout_, nullptr);
         if (device_ != VK_NULL_HANDLE && postPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, postPipelineLayout_, nullptr);
         if (device_ != VK_NULL_HANDLE && rmlUiPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, rmlUiPipelineLayout_, nullptr);
-        if (device_ != VK_NULL_HANDLE && decalPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, decalPipelineLayout_, nullptr);
         modelPipelineLayout_ = scenePipelineLayout_ = billboardPipelineLayout_ = postPipelineLayout_ = rmlUiPipelineLayout_ = VK_NULL_HANDLE;
-        decalPipelineLayout_ = VK_NULL_HANDLE;
 
         if (device_ != VK_NULL_HANDLE && descriptorPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
         descriptorPool_ = VK_NULL_HANDLE;
@@ -3113,6 +3164,7 @@ private:
                 destroyBuffer(frame.sceneUniform);
                 destroyBuffer(frame.rmlUiVertices);
                 destroyBuffer(frame.rmlUiIndices);
+                destroyBuffer(postDecalBuffer_[static_cast<std::size_t>(&frame - frames_.data())]);
             }
             for (MeshResource& mesh : meshes_) {
                 destroyBuffer(mesh.vertices);
@@ -3133,7 +3185,8 @@ private:
             destroyTexture(spriteTexture_);
             if (shadowSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, shadowSampler_, nullptr);
             if (offscreenSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, offscreenSampler_, nullptr);
-            shadowSampler_ = offscreenSampler_ = VK_NULL_HANDLE;
+            if (postShadowSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, postShadowSampler_, nullptr);
+            shadowSampler_ = offscreenSampler_ = postShadowSampler_ = VK_NULL_HANDLE;
             destroyImage(shadowMap_);
             destroySceneSizeTargets();
             destroyPresentReadySemaphores();

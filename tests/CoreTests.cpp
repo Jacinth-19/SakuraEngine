@@ -3740,35 +3740,9 @@ std::size_t memberAlign(const std::string& type) {
     return std::min<std::size_t>(size, 16u);
 }
 
-// Parses `layout(push_constant) uniform Push { ... } pc;`.
-std::vector<Field> parsePushBlock(const std::string& source, const std::string& shaderName) {
+// Field list of a GLSL block body, comments stripped.
+std::vector<Field> parseFieldList(const std::string& body, const std::string& name) {
     std::vector<Field> fields;
-    const std::string marker = "layout(push_constant) uniform ";
-    const std::size_t blockStart = source.find(marker);
-    require(blockStart != std::string::npos, ("no push-constant block in " + shaderName).c_str());
-    const std::size_t open = source.find('{', blockStart);
-    require(open != std::string::npos, ("unterminated push-constant block in " + shaderName).c_str());
-    // The block closes with `} <instance>;`, so find the first brace that is followed by an
-    // identifier and a semicolon (a member's own braces cannot be, they always end with `;`).
-    std::size_t end = std::string::npos;
-    for (std::size_t at = source.find('}', open); at != std::string::npos; at = source.find('}', at + 1)) {
-        std::size_t cursor = at + 1;
-        while (cursor < source.size() && std::isspace(static_cast<unsigned char>(source[cursor]))) ++cursor;
-        const std::size_t nameStart = cursor;
-        while (cursor < source.size() && (std::isalnum(static_cast<unsigned char>(source[cursor])) ||
-                                          source[cursor] == '_')) {
-            ++cursor;
-        }
-        while (cursor < source.size() && std::isspace(static_cast<unsigned char>(source[cursor]))) ++cursor;
-        if (cursor > nameStart && cursor < source.size() && source[cursor] == ';') {
-            end = at;
-            break;
-        }
-    }
-    require(end != std::string::npos, ("unterminated push-constant block in " + shaderName).c_str());
-    std::string body = source.substr(open + 1, end - open - 1);
-    const std::size_t comment = 0;
-    (void)comment;
     std::string cleaned;
     for (std::size_t i = 0; i < body.size(); ++i) {
         if (body[i] == '/' && i + 1 < body.size() && body[i + 1] == '/') {
@@ -3783,7 +3757,7 @@ std::vector<Field> parsePushBlock(const std::string& source, const std::string& 
     std::vector<std::string> pending;
     while (stream >> token) {
         if (token == ";") {
-            require(pending.size() == 2u, ("malformed push-constant declaration in " + shaderName).c_str());
+            require(pending.size() == 2u, ("malformed declaration in " + name).c_str());
             fields.push_back({pending[0], pending[1]});
             pending.clear();
             continue;
@@ -3791,7 +3765,7 @@ std::vector<Field> parsePushBlock(const std::string& source, const std::string& 
         if (!token.empty() && token.back() == ';') {
             token.pop_back();
             pending.push_back(token);
-            require(pending.size() == 2u, ("malformed push-constant declaration in " + shaderName).c_str());
+            require(pending.size() == 2u, ("malformed declaration in " + name).c_str());
             fields.push_back({pending[0], pending[1]});
             pending.clear();
             continue;
@@ -3799,6 +3773,40 @@ std::vector<Field> parsePushBlock(const std::string& source, const std::string& 
         pending.push_back(token);
     }
     return fields;
+}
+
+// Body of the block that starts with `marker`: from the first '{' to the brace that is followed by
+// an identifier and a semicolon (`} instance;` or `};`).
+std::string findBlockBody(const std::string& source, const std::string& marker, const std::string& name) {
+    const std::size_t blockStart = source.find(marker);
+    require(blockStart != std::string::npos, ("missing block " + marker + " in " + name).c_str());
+    const std::size_t open = source.find('{', blockStart);
+    require(open != std::string::npos, ("unterminated block in " + name).c_str());
+    std::size_t end = std::string::npos;
+    for (std::size_t at = source.find('}', open); at != std::string::npos; at = source.find('}', at + 1)) {
+        std::size_t cursor = at + 1;
+        while (cursor < source.size() && std::isspace(static_cast<unsigned char>(source[cursor]))) ++cursor;
+        if (cursor < source.size() && source[cursor] == ';') {  // `};` closes a struct
+            end = at;
+            break;
+        }
+        const std::size_t nameStart = cursor;
+        while (cursor < source.size() && (std::isalnum(static_cast<unsigned char>(source[cursor])) ||
+                                          source[cursor] == '_')) {
+            ++cursor;
+        }
+        while (cursor < source.size() && std::isspace(static_cast<unsigned char>(source[cursor]))) ++cursor;
+        if (cursor > nameStart && cursor < source.size() && source[cursor] == ';') {
+            end = at;
+            break;
+        }
+    }
+    require(end != std::string::npos, ("unterminated block in " + name).c_str());
+    return source.substr(open + 1, end - open - 1);
+}
+
+std::vector<Field> parsePushBlock(const std::string& source, const std::string& shaderName) {
+    return parseFieldList(findBlockBody(source, "layout(push_constant) uniform ", shaderName), shaderName);
 }
 
 std::size_t pushBlockSize(const std::vector<Field>& fields) {
@@ -3822,16 +3830,6 @@ float extractFloat(const std::string& source, const std::string& token, const st
     const double value = std::strtod(begin, &end);
     require(end != begin, ("unparsable constant " + token + " in " + shaderName).c_str());
     return static_cast<float>(value);
-}
-
-bool decalPushMatches(const std::string& vertexSource, const std::string& fragmentSource) {
-    const std::vector<Field> a = parsePushBlock(vertexSource, "decal.vert");
-    const std::vector<Field> b = parsePushBlock(fragmentSource, "decal.frag");
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i].type != b[i].type || a[i].name != b[i].name) return false;
-    }
-    return true;
 }
 
 std::size_t countOccurrences(const std::string& haystack, const std::string& needle) {
@@ -3980,17 +3978,33 @@ void testV0102EnvironmentPassesContract() {
     require(near(sakura::renderer::henyeyGreenstein(-1.0f, 0.55f), 0.014908f, 5.0e-4f),
             "henyeyGreenstein back lobe drifted");
 
-    // Decals: quad + per-decal matrix, 96-byte push block (asserted in VulkanRenderer.cpp too).
-    const std::string decalVertex = readShader("decal.vert");
-    const std::string decalFragment = readShader("decal.frag");
-    require(pushBlockSize(parsePushBlock(decalVertex, "decal.vert")) == 96u,
-            "decal.vert push constants must be 96 bytes (DecalPushConstants)");
-    require(decalPushMatches(decalVertex, decalFragment), "decal.vert and decal.frag must declare the same push block");
-    require(decalFragment.find("discard;") != std::string::npos,
-            "decal.frag must discard outside the sticker mask");
+    // Decals: now projected in the composite. The struct the GPU reads must keep the 96-byte stride
+    // VulkanRenderer's PostDecalGpu uses, and the march/sampler plumbing must be present.
+    const std::size_t decalStruct = postSource.find("struct DecalGpu {");
+    require(decalStruct != std::string::npos, "post.frag must declare the DecalGpu struct");
+    const std::vector<Field> decalFields = parseFieldList(findBlockBody(postSource, "struct DecalGpu {", "post.frag"), "DecalGpu");
+    require(pushBlockSize(decalFields) == 96u, "post.frag DecalGpu must be 96 bytes (PostDecalGpu stride)");
+    require(postSource.find("readonly buffer DecalBuffer") != std::string::npos,
+            "post.frag must read the decal buffer as a storage buffer");
+    require(postSource.find("vec3 applyDecals(vec3 color, vec3 worldPosition)") != std::string::npos,
+            "post.frag must project decals onto the reconstructed world position");
+    require(postSource.find("any(greaterThan(abs(local), vec3(1.0)))") != std::string::npos,
+            "decals must be clipped by their unit cube volume");
+
+    // Light shafts: shadow-marched in-scatter, not just a phase function.
+    require(postSource.find("layout(set = 0, binding = 3) uniform sampler2D hdrShadowTex;") != std::string::npos,
+            "post.frag must bind the sun shadow map for the shaft march");
+    require(near(extractFloat(postSource, "const int kShaftSteps = ", "post.frag"), 8.0f, 1.0e-6f),
+            "the shaft march step count moved without updating the docs");
+    require(postSource.find("float sunShadowVisibility(vec3 worldPosition)") != std::string::npos &&
+                postSource.find("float shaftLitFraction(vec3 cameraPosition, vec3 worldPosition)") != std::string::npos,
+            "post.frag must attenuate the sun in-scatter by the shadowed fraction of the ray");
+    require(postSource.find("mix(1.0, shaftLitFraction(") != std::string::npos,
+            "the shaft term must be gated by the same shadow strength the surfaces use");
 
     std::cout << "Environment passes: 3 Gerstner waves, WaterSettings and FogSettings match the CPU "
-                 "reference; decal push block 96 B" << std::endl;
+                 "reference; decals project through the depth buffer; shafts are shadow-marched ("
+              << 8 << " taps)" << std::endl;
 }
 
 int main() {

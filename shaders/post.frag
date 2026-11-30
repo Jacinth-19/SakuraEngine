@@ -16,6 +16,21 @@ struct AreaLightData {
 
 layout(set = 0, binding = 0) uniform sampler2D hdrSceneTex;
 layout(set = 0, binding = 1) uniform sampler2D hdrGBufTex;
+layout(set = 0, binding = 3) uniform sampler2D hdrShadowTex;   // sun shadow map (depth)
+
+struct DecalGpu {
+    mat4 worldToDecal;   // unit cube in decal space -> discard outside it
+    vec4 tint;           // rgb + opacity
+    vec4 params;         // x = shape id: 0 ring, 1 burst, 2 chevron
+};
+
+layout(set = 0, binding = 4) readonly buffer DecalBuffer {
+    uint decalCount;
+    uint decalPad0;
+    uint decalPad1;
+    uint decalPad2;
+    DecalGpu decals[];
+} decalBuffer;
 layout(set = 0, binding = 2) uniform SceneUBO {
     mat4 view;
     mat4 proj;
@@ -472,6 +487,49 @@ vec4 computeWickedCartoonOutline(vec2 uv) {
 }
 
 // ---------------------------------------------------------------------------
+// Projected decals
+// ---------------------------------------------------------------------------
+// Screen-space projected decals: the depth buffer gives every pixel a world position, so a sticker
+// wraps whatever geometry the decal volume intersects instead of only the flat floor plane. The
+// shapes are the same procedural masks the old scene-pass quad used.
+float decalRingMask(vec2 p) {
+    const float band = abs(length(p) - 0.72);
+    return 1.0 - smoothstep(0.06, 0.12, band);
+}
+
+float decalBurstMask(vec2 p) {
+    const float angle = atan(p.y, p.x);
+    const float radius = length(p);
+    const float spikes = 0.42 + 0.30 * pow(abs(cos(angle * 2.0)), 3.0);
+    return 1.0 - smoothstep(spikes - 0.06, spikes + 0.04, radius);
+}
+
+float decalChevronMask(vec2 p) {
+    const float band = abs(p.y - 0.34 * abs(p.x) + 0.18);
+    return (1.0 - smoothstep(0.08, 0.15, band)) * step(abs(p.x), 0.92);
+}
+
+vec3 applyDecals(vec3 color, vec3 worldPosition) {
+    const uint count = min(decalBuffer.decalCount, 16u);
+    for (uint i = 0u; i < count; ++i) {
+        const DecalGpu decal = decalBuffer.decals[i];
+        const vec3 local = (decal.worldToDecal * vec4(worldPosition, 1.0)).xyz;
+        if (any(greaterThan(abs(local), vec3(1.0)))) continue;
+        const uint shape = uint(max(decal.params.x, 0.0));
+        float mask = decalRingMask(local.xy);
+        if (shape == 1u) mask = decalBurstMask(local.xy);
+        else if (shape == 2u) mask = decalChevronMask(local.xy);
+        // Fade at the decal volume's rim so a piece clipped by geometry does not end in a hard edge.
+        const float rim = 1.0 - smoothstep(0.86, 1.0, max(abs(local.x), abs(local.y)));
+        const float alpha = mask * rim * clamp(decal.tint.a, 0.0, 1.0);
+        if (alpha < 0.004) continue;
+        const float falloff = 1.0 - 0.25 * clamp(length(local.xy), 0.0, 1.0);
+        color = mix(color, decal.tint.rgb * falloff, alpha);
+    }
+    return color;
+}
+
+// ---------------------------------------------------------------------------
 // Height fog + sun in-scatter (light shafts)
 // ---------------------------------------------------------------------------
 // Same three functions as renderer::fogOpticalDepth / henyeyGreenstein / applyFog, with the same
@@ -483,11 +541,27 @@ const float kFogHeightFalloff = 0.16;
 const float kFogGroundY = 0.0;
 const float kFogAnisotropy = 0.55;
 const float kFogSunStrength = 1.0;
+const int kShaftSteps = 8;      // shadow taps along the view ray
 
 float henyeyGreenstein(float cosTheta, float g) {
     const float gg = clamp(g, -0.95, 0.95);
     const float denom = max(1e-4, 1.0 + gg * gg - 2.0 * gg * cosTheta);
     return (1.0 - gg * gg) / (4.0 * 3.14159265 * denom * sqrt(denom));
+}
+
+// 1 = lit, 0 = shadowed by the sun's shadow map. The march only needs a binary answer, so this is a
+// single tap per step rather than the PCF octet the surfaces use.
+float sunShadowVisibility(vec3 worldPosition) {
+    if (scene.debugParams.z == 0u) return 1.0;
+    const vec4 lightClip = scene.lightViewProj * vec4(worldPosition, 1.0);
+    if (lightClip.w <= 1e-5) return 1.0;
+    const vec3 projected = lightClip.xyz / lightClip.w;
+    const vec2 uv = projected.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || projected.z < 0.0 || projected.z > 1.0) {
+        return 1.0;
+    }
+    const float stored = texture(hdrShadowTex, uv).r;
+    return (projected.z - scene.lightDir.w > stored) ? 0.0 : 1.0;
 }
 
 float fogOpticalDepth(vec3 cameraPosition, vec3 worldPosition) {
@@ -502,13 +576,28 @@ float fogOpticalDepth(vec3 cameraPosition, vec3 worldPosition) {
     return max(0.0, rho0 * factor);
 }
 
+// Marches the camera->surface segment and accumulates the fraction of the fog the sun actually
+// reaches: where geometry blocks the light, the in-scatter drops, and the lit breaks between shadows
+// read as shafts. renderer::applyFog is the unshadowed form of the same integral.
+float shaftLitFraction(vec3 cameraPosition, vec3 worldPosition) {
+    if (scene.debugParams.z == 0u) return 1.0;
+    float lit = 0.0;
+    for (int i = 0; i < kShaftSteps; ++i) {
+        const float t = (float(i) + 0.5) / float(kShaftSteps);
+        lit += sunShadowVisibility(mix(cameraPosition, worldPosition, t));
+    }
+    return lit / float(kShaftSteps);
+}
+
 vec3 applyHeightFog(vec3 radiance, vec2 uv, float linearDist) {
     const vec3 worldPosition = reconstructWorldPos(uv, linearDist);
     const float opticalDepth = fogOpticalDepth(scene.cameraPos.xyz, worldPosition);
     const float transmittance = exp(-opticalDepth);
     const vec3 viewDirection = normalize(worldPosition - scene.cameraPos.xyz);
     const float phase = henyeyGreenstein(dot(viewDirection, normalize(scene.lightDir.xyz)), kFogAnisotropy) * 4.0;
-    const float sunTerm = kFogSunStrength * max(0.0, phase);
+    const float shadowed = mix(1.0, shaftLitFraction(scene.cameraPos.xyz, worldPosition),
+                               clamp(scene.backLightDir.w, 0.0, 1.0));
+    const float sunTerm = kFogSunStrength * max(0.0, phase) * shadowed;
     const vec3 inScatter = kFogInscatter * (1.0 + 0.75 * sunTerm);
     return radiance * transmittance + inScatter * (1.0 - transmittance);
 }
@@ -526,8 +615,10 @@ void main() {
         col = applyDepthOfField(inUV, col, centerDepth);
     }
 
-    // Height fog for every surface in front of the sky (the sky itself is never fogged).
+    // Projected decals and height fog for every surface in front of the sky (the sky is neither
+    // decal-receiving nor fogged).
     if (centerDepth > 0.0 && centerDepth < 400.0) {
+        col = applyDecals(col, reconstructWorldPos(inUV, centerDepth));
         col = applyHeightFog(col, inUV, centerDepth);
     }
 

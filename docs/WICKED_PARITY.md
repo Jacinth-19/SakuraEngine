@@ -82,7 +82,7 @@ Vulkan ICD, and `CMakeLists.txt` silently skips `shaders/*.comp` when it cannot 
 compiles every shader to SPIR-V:
 
 ```
-node tools/validate_shaders.cjs        # 28 compiled, 4 skipped, 0 failed (32 shader files)
+node tools/validate_shaders.cjs        # 26 compiled, 4 skipped, 0 failed (30 shader files)
 ```
 
 Skipped: `meshlet.mesh`/`meshlet.task` (WASM glslang has no mesh/task stages) and
@@ -126,9 +126,11 @@ guarded if the attachment layouts change.
 | Feature | Where | State |
 | --- | --- | --- |
 | Stylized water plane | `shaders/water.vert`, `water.frag`, drawn by `VulkanRenderer` as one 128×128 procedural grid | **Wired**. Three Gerstner waves, analytic normals, Fresnel sky reflection, tight Blinn glint and Jacobian foam — constants asserted against `renderer::waterHeight`/`WaterSettings` by `testV0102EnvironmentPassesContract`. The stage stays dry (fragments inside the 14 m pedestal are discarded), so the plane reads as a flooded plain around the set |
-| Height fog + light shafts | `post.frag::applyHeightFog` / `henyeyGreenstein` | **Moved into the composite.** The ad-hoc per-object exponential in `vrm.frag` and the distance-haze mix in `post.frag` are gone; every surface is now fogged once with `renderer::fogOpticalDepth`'s analytic height integral and a Henyey-Greenstein sun in-scatter term. Fog densities/falloff/anisotropy are asserted against `FogSettings` |
-| Tiled decals | `shaders/decal.vert`, `decal.frag`, `decalPipelineLayout_` | **Wired as projected quads.** Six stickers on the stage floor (ring / burst / chevron evaluated as SDF masks, alpha blended, no depth writes, G-buffer writes masked off). The CPU `binDecals` tile lists are still the reference for a tiled forward variant — the GPU path draws per-decal quads instead of walking tiles |
+| Height fog + light shafts | `post.frag`: `applyHeightFog`, `henyeyGreenstein`, `sunShadowVisibility`, `shaftLitFraction` | **Moved into the composite and shadow-marched.** The per-object exponential in `vrm.frag` and the distance-haze mix are gone; every surface is fogged once with `renderer::fogOpticalDepth`'s analytic height integral plus a Henyey-Greenstein sun term attenuated by an 8-tap march through the sun's shadow map (`kShaftSteps`), which is what turns the in-scatter into visible beams. Densities/falloff/anisotropy are asserted against `FogSettings` |
+| Tiled decals | `post.frag::applyDecals` + the per-frame decal buffer (`PostDecalGpu`, 96 B stride) | **Wired as projected decals.** Six stickers (ring / burst / chevron SDF masks) are projected onto the reconstructed world position from the depth buffer, clipped by their unit-cube volume, so a sticker wraps whatever geometry it intersects instead of only the flat floor. `SAKURA_VULKAN_DECALS=0` empties the buffer. The CPU `binDecals` tile lists remain the reference for a tiled forward variant; the GPU path loops the decal buffer per pixel |
 
 Honest caveat, unchanged: no frame of this has been rendered. The water plane is a stylized surface, not an
 FFT ocean — no caustics, no refraction of the objects beneath it, no planar reflection probe. The decal
-pass draws a fixed demo set; there is no decal authoring UI and no atlas upload path yet.
+buffer holds a fixed demo set; there is no decal authoring UI and no atlas upload path yet, and the decal
+loop is per-pixel (16 decals maximum) rather than tile-binned. The shaft march stops at the shadow map's
+resolution — it has no blue-noise or temporal filter, so a moving light will shimmer.
