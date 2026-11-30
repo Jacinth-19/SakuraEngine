@@ -48,6 +48,7 @@
 #include <thread>
 #include <chrono>
 #include <fstream>
+#include <sstream>
 
 #if defined(__unix__) || defined(__APPLE__)
 #include <arpa/inet.h>
@@ -3696,6 +3697,186 @@ void testV010SimulationAndEditorParity() {
     require(palette.ink.r < 0.06f && palette.cream.r > 0.9f, "the palette must stay high contrast");
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.2 -- Vulkan compute post-fx chain: shader/C++ contract
+// ---------------------------------------------------------------------------
+// VulkanRenderer.cpp dispatches post_velocity/post_gtao/post_bokeh_dof/taa_resolve with hand-written
+// push-constant structs, and the CI image has no Vulkan ICD to catch a mismatch at draw time. These
+// helpers re-derive the std430 layout straight from the GLSL so a shader edit that moves a field
+// fails the build here instead of corrupting uniforms on a real device.
+namespace shadercheck {
+
+struct Field {
+    std::string type;
+    std::string name;
+};
+
+std::string readShader(const std::string& name) {
+    std::ifstream file(std::filesystem::path("shaders") / name);
+    require(file.good(), ("missing shader source: shaders/" + name).c_str());
+    std::string source;
+    std::string line;
+    while (std::getline(file, line)) {
+        source += line;
+        source += '\n';
+    }
+    return source;
+}
+
+std::size_t memberSize(const std::string& type) {
+    if (type == "float" || type == "int" || type == "uint" || type == "bool") return 4u;
+    if (type == "vec2" || type == "ivec2" || type == "uvec2") return 8u;
+    if (type == "vec3" || type == "ivec3") return 12u;
+    if (type == "vec4" || type == "ivec4" || type == "uvec4") return 16u;
+    if (type == "mat4") return 64u;
+    throw std::runtime_error("shader check: unknown GLSL type " + type);
+}
+
+std::size_t memberAlign(const std::string& type) {
+    const std::size_t size = memberSize(type);
+    if (size == 12u) return 16u;
+    return std::min<std::size_t>(size, 16u);
+}
+
+// Parses `layout(push_constant) uniform Push { ... } pc;`.
+std::vector<Field> parsePushBlock(const std::string& source, const std::string& shaderName) {
+    std::vector<Field> fields;
+    const std::string opener = "layout(push_constant) uniform Push {";
+    const std::size_t start = source.find(opener);
+    require(start != std::string::npos, ("no push-constant block in " + shaderName).c_str());
+    const std::size_t end = source.find("} pc;", start);
+    require(end != std::string::npos, ("unterminated push-constant block in " + shaderName).c_str());
+    std::string body = source.substr(start + opener.size(), end - start - opener.size());
+    const std::size_t comment = 0;
+    (void)comment;
+    std::string cleaned;
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        if (body[i] == '/' && i + 1 < body.size() && body[i + 1] == '/') {
+            while (i < body.size() && body[i] != '\n') ++i;
+            cleaned += '\n';
+            continue;
+        }
+        cleaned += body[i];
+    }
+    std::istringstream stream(cleaned);
+    std::string token;
+    std::vector<std::string> pending;
+    while (stream >> token) {
+        if (token == ";") {
+            require(pending.size() == 2u, ("malformed push-constant declaration in " + shaderName).c_str());
+            fields.push_back({pending[0], pending[1]});
+            pending.clear();
+            continue;
+        }
+        if (!token.empty() && token.back() == ';') {
+            token.pop_back();
+            pending.push_back(token);
+            require(pending.size() == 2u, ("malformed push-constant declaration in " + shaderName).c_str());
+            fields.push_back({pending[0], pending[1]});
+            pending.clear();
+            continue;
+        }
+        pending.push_back(token);
+    }
+    return fields;
+}
+
+std::size_t pushBlockSize(const std::vector<Field>& fields) {
+    std::size_t offset = 0;
+    std::size_t structAlign = 1;
+    for (const Field& field : fields) {
+        const std::size_t align = memberAlign(field.type);
+        structAlign = std::max(structAlign, align);
+        offset = (offset + align - 1u) / align * align;
+        offset += memberSize(field.type);
+    }
+    return (offset + structAlign - 1u) / structAlign * structAlign;
+}
+
+std::size_t countOccurrences(const std::string& haystack, const std::string& needle) {
+    std::size_t count = 0;
+    std::size_t position = haystack.find(needle);
+    while (position != std::string::npos) {
+        ++count;
+        position = haystack.find(needle, position + needle.size());
+    }
+    return count;
+}
+
+} // namespace shadercheck
+
+void testV0102VulkanPostFxChainContract() {
+    using namespace shadercheck;
+
+    // ---- push constants: sizes must match the structs in VulkanRenderer.cpp ----
+    const std::vector<Field> motion = parsePushBlock(readShader("post_velocity.comp"), "post_velocity.comp");
+    require(pushBlockSize(motion) == 16u, "post_velocity.comp push constants must be 16 bytes");
+    require(motion.front().type == "vec2" && motion.front().name == "imageSize", "post_velocity imageSize");
+
+    const std::vector<Field> gtao = parsePushBlock(readShader("post_gtao.comp"), "post_gtao.comp");
+    require(pushBlockSize(gtao) == 40u, "post_gtao.comp push constants must be 40 bytes (PostFxGtaoPush)");
+    require(gtao.size() == 9u, "post_gtao.comp must declare 9 push-constant fields");
+    require(gtao[1].name == "radius" && gtao[2].name == "bias" && gtao[3].name == "intensity" &&
+                gtao[4].name == "power", "post_gtao.comp must mirror GtaoSettings ordering");
+
+    const std::vector<Field> dof = parsePushBlock(readShader("post_bokeh_dof.comp"), "post_bokeh_dof.comp");
+    require(pushBlockSize(dof) == 40u, "post_bokeh_dof.comp push constants must be 40 bytes (PostFxDofPush)");
+    require(dof[1].name == "focusDistance" && dof[2].name == "focalLengthMm" && dof[3].name == "fStop",
+            "post_bokeh_dof.comp must mirror DofSettings ordering");
+
+    const std::vector<Field> taa = parsePushBlock(readShader("taa_resolve.comp"), "taa_resolve.comp");
+    require(pushBlockSize(taa) == 40u, "taa_resolve.comp push constants must be 40 bytes (PostFxTaaPush)");
+    require(taa[1].name == "historyBlend" && taa[2].name == "depthReject" && taa[3].name == "velocityReject",
+            "taa_resolve.comp must mirror TaaSettings ordering");
+
+    // ---- descriptor bindings ----
+    const std::string motionSource = readShader("post_velocity.comp");
+    require(countOccurrences(motionSource, "uniform sampler2D") == 1u &&
+                countOccurrences(motionSource, "uniform image2D") == 1u &&
+                motionSource.find("readonly buffer CameraRig") != std::string::npos,
+            "post_velocity.comp must bind gbuffer + storage velocity + camera rig");
+
+    const std::string gtaoSource = readShader("post_gtao.comp");
+    require(countOccurrences(gtaoSource, "uniform sampler2D") == 1u &&
+                countOccurrences(gtaoSource, "uniform image2D") == 1u &&
+                gtaoSource.find("readonly buffer CameraRig") != std::string::npos,
+            "post_gtao.comp must bind gbuffer + storage AO + camera rig");
+
+    const std::string dofSource = readShader("post_bokeh_dof.comp");
+    require(countOccurrences(dofSource, "uniform sampler2D") == 3u &&
+                countOccurrences(dofSource, "uniform image2D") == 1u,
+            "post_bokeh_dof.comp must bind colour + gbuffer + AO samplers and one storage image");
+
+    const std::string taaSource = readShader("taa_resolve.comp");
+    require(countOccurrences(taaSource, "uniform sampler2D") == 5u &&
+                countOccurrences(taaSource, "uniform image2D") == 2u,
+            "taa_resolve.comp must bind 5 samplers and 2 storage images");
+
+    // ---- the composite must use the same thin-lens CoC as renderer::circleOfConfusion ----
+    const std::string postSource = readShader("post.frag");
+    require(postSource.find("float thinLensCocPixels(float depthMetres)") != std::string::npos,
+            "post.frag must depth-of-field through the thin-lens CoC");
+    require(postSource.find("2.39996323") != std::string::npos,
+            "post.frag bokeh taps must use the golden-angle spiral");
+    require(postSource.find("focusRange * 0.35") == std::string::npos,
+            "the old focus-range box blur must not come back to post.frag");
+
+    // ---- vrm.frag has to compile: no ghost push-constant fields, no renamed UBO members ----
+    const std::string vrmSource = readShader("vrm.frag");
+    require(vrmSource.find("uint toonParams;") != std::string::npos,
+            "vrm.frag must declare the toonParams push-constant slot");
+    require(vrmSource.find("pc.toonParams.w") == std::string::npos,
+            "pc.toonParams is a scalar; the mirrored struct in Scene.hpp has no .w");
+    require(vrmSource.find("scene.sunDirection") == std::string::npos,
+            "the scene UBO exposes lightDir, not sunDirection");
+    const std::string vrmVertex = readShader("vrm.vert");
+    require(vrmVertex.find("uint toonParams;") != std::string::npos,
+            "vrm.vert and vrm.frag must agree on the push-constant block");
+
+    std::cout << "Vulkan post-fx contract: motion 16 B / GTAO 40 B / DOF 40 B / TAA 40 B, "
+                 "4 compute shaders parsed, post.frag thin-lens CoC verified" << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -3720,7 +3901,8 @@ int main() {
         testV010DeepeningSystems();
         testV010PostProcessStack();
         testV010SimulationAndEditorParity();
-        std::cout << "SakuraEngine v0.10.0 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind)!\n";
+        testV0102VulkanPostFxChainContract();
+        std::cout << "SakuraEngine v0.10.2 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

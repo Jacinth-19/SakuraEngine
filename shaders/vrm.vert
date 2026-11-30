@@ -69,8 +69,8 @@ layout(push_constant) uniform PushConstants {
     uint morphDeltaOffset;
     uint morphWeightOffset;
     uint activeMorphCount;
-    uint pad0;
-    uint pad1;
+    uint pad0;         // outline-selection flag
+    uint toonParams;   // 1 = apply the 2D SDF face shadow (mirrors Scene.hpp)
     vec4 vfxParams;
     vec4 vfxTint;
 } pc;

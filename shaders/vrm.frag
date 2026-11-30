@@ -81,7 +81,7 @@ layout(push_constant) uniform PushConstants {
     uint morphWeightOffset;
     uint activeMorphCount;
     uint pad0;
-    uint pad1;
+    uint toonParams; // 1 = apply the 2D SDF face shadow
     vec4 vfxParams; // x = vfxType (0..6), y = progress/time, z = intensity, w = blushAmount
     vec4 vfxTint;   // rgb = vfxTint, w = headWorldY
 } pc;
@@ -510,8 +510,8 @@ void main() {
     }
 
     // AAA Anime 2D SDF Face Shadow + Kajiya-Kay Dual-Shift + View-Space MatCap Angel Ring parity with SoftwareRenderer
-    if (pc.toonParams.w > 0.5 && inWorldPos.y > (pc.vfxTint.w - 0.16)) {
-        vec3 Lxz = normalize(vec3(scene.sunDirection.x, 0.0, scene.sunDirection.z) + vec3(1e-5, 0.0, 1e-5));
+    if (pc.toonParams > 0u && inWorldPos.y > (pc.vfxTint.w - 0.16)) {
+        vec3 Lxz = normalize(vec3(scene.lightDir.x, 0.0, scene.lightDir.z) + vec3(1e-5, 0.0, 1e-5));
         float fDotL = clamp(Lxz.z, -1.0, 1.0);
         float rDotL = Lxz.x;
         float lx = inWorldPos.x * (rDotL >= 0.0 ? 1.0 : -1.0);

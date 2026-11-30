@@ -1,0 +1,72 @@
+// SakuraEngine -- temporal antialiasing resolve.
+//
+// Mirrors renderer::taaResolve: neighbourhood-clamped history blend, with hard rejection on depth
+// discontinuities (disocclusion) and on velocities that leave the reprojection window. The camera
+// jitter that feeds this pass comes from renderer::haltonJitter (same sequence, same wrap).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uColor;         // RGBA16F current frame
+layout(set = 0, binding = 1) uniform sampler2D uHistory;       // RGBA16F previous resolve
+layout(set = 0, binding = 2) uniform sampler2D uGBuffer;       // rgb = view normal, a = linear metres
+layout(set = 0, binding = 3) uniform sampler2D uHistoryDepth;  // R32F previous linear depth
+layout(set = 0, binding = 4) uniform sampler2D uVelocity;      // RG16F pixels
+layout(set = 0, binding = 5, rgba16f) uniform image2D oColor;
+layout(set = 0, binding = 6, r32f) uniform image2D oHistoryDepth;
+
+layout(push_constant) uniform Push {
+    vec2 imageSize;
+    float historyBlend;      // weight of the new frame
+    float depthReject;       // relative depth delta treated as a disocclusion
+    float velocityReject;    // pixels
+    int neighbourhoodClamp;  // 0/1
+    int historyValid;        // 0 on the first frame or after a resolution change
+    int pad0;
+    int pad1;
+} pc;
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.imageSize.x) || pixel.y >= int(pc.imageSize.y)) return;
+
+    vec2 uv = (vec2(pixel) + vec2(0.5)) / pc.imageSize;
+    vec3 current = texture(uColor, uv).rgb;
+    float depth = texture(uGBuffer, uv).w;
+    vec3 result = current;
+
+    // Reproject the history with this pixel's motion vector (pixels, current -> previous).
+    vec2 velocity = texture(uVelocity, uv).rg;
+    bool onScreen = abs(velocity.x) <= pc.velocityReject && abs(velocity.y) <= pc.velocityReject;
+    vec2 historyUv = uv - velocity * (vec2(1.0) / pc.imageSize);
+    onScreen = onScreen && all(greaterThanEqual(historyUv, vec2(0.0))) &&
+               all(lessThanEqual(historyUv, vec2(1.0)));
+
+    if (pc.historyValid != 0 && depth > 0.0 && onScreen) {
+        float historyDepth = texture(uHistoryDepth, historyUv).r;
+        float relative = abs(depth - historyDepth) / max(depth, 1e-4);
+        if (historyDepth > 0.0 && relative <= pc.depthReject) {
+            vec3 historic = texture(uHistory, historyUv).rgb;
+            if (pc.neighbourhoodClamp != 0) {
+                // Clamp the history into the 3x3 neighbourhood of the current frame: this is what
+                // kills ghosting when the depth test alone is not enough (thin geometry, particles).
+                vec3 lo = current;
+                vec3 hi = current;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        ivec2 tap = clamp(pixel + ivec2(dx, dy), ivec2(0), ivec2(pc.imageSize) - 1);
+                        vec3 c = texture(uColor, (vec2(tap) + vec2(0.5)) / pc.imageSize).rgb;
+                        lo = min(lo, c);
+                        hi = max(hi, c);
+                    }
+                }
+                historic = clamp(historic, lo, hi);
+            }
+            float blend = clamp(pc.historyBlend, 0.0, 1.0);
+            result = mix(historic, current, blend);
+        }
+    }
+
+    imageStore(oColor, pixel, vec4(result, 1.0));
+    imageStore(oHistoryDepth, pixel, vec4(depth));
+}

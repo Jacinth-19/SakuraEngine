@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -218,6 +219,86 @@ private:
     ImageResource hdrScene_{};
     ImageResource hdrGBuffer_{};
     ImageResource sceneDepth_{};
+
+    // --- compute post-fx chain: GTAO -> bokeh DOF (applies the occlusion) -> TAA resolve ------
+    struct PostFxRig {
+        Mat4 previousViewProj{};
+        Mat4 currentViewProj{};
+        Mat4 inverseViewProj{};
+        Vec4 cameraPosition{};
+    };
+    struct PostFxVelocityPush {
+        Vec2 imageSize{};
+        std::int32_t pad0{0};
+        std::int32_t pad1{0};
+    };
+    struct PostFxGtaoPush {
+        Vec2 imageSize{};
+        float radius{1.2f};          // GtaoSettings defaults, kept in sync with the CPU reference
+        float bias{0.02f};
+        float intensity{1.6f};
+        float power{1.8f};
+        std::int32_t slices{6};
+        std::int32_t steps{4};
+        float depthCutoff{0.25f};
+        std::int32_t pad0{0};
+    };
+    struct PostFxDofPush {
+        Vec2 imageSize{};
+        float focusDistance{4.6f};
+        float focalLengthMm{50.0f};  // DofSettings defaults
+        float fStop{2.0f};
+        float maxCocPixels{5.5f};
+        float imageHeightPixels{720.0f};
+        std::int32_t tapCount{16};
+        std::int32_t pad0{0};
+        std::int32_t pad1{0}; // GLSL rounds the block up to the vec2 alignment
+    };
+    struct PostFxTaaPush {
+        Vec2 imageSize{};
+        float historyBlend{0.10f};   // TaaSettings defaults: weight of the new frame
+        float depthReject{0.02f};
+        float velocityReject{24.0f};
+        std::int32_t neighbourhoodClamp{1};
+        std::int32_t historyValid{0};
+        std::int32_t pad0{0};
+        std::int32_t pad1{0};
+        std::int32_t pad2{0}; // GLSL rounds the block up to the vec2 alignment
+    };
+    static_assert(sizeof(PostFxGtaoPush) == 40, "post_gtao.comp push-constant layout drifted");
+    static_assert(sizeof(PostFxDofPush) == 40, "post_bokeh_dof.comp push-constant layout drifted");
+    static_assert(sizeof(PostFxTaaPush) == 40, "taa_resolve.comp push-constant layout drifted");
+
+    bool postFxEnabled_{true};
+    bool postFxReady_{false};
+    bool postFxHistoryValid_{false};
+    std::uint32_t postFxParity_{0};
+    VkDescriptorSet postFxFrameSet_{VK_NULL_HANDLE};
+    Mat4 previousViewProjection_{};
+    bool previousViewProjectionValid_{false};
+    ImageResource postFxVelocity_{};
+    ImageResource postFxAo_{};
+    ImageResource postFxDofColor_{};
+    std::array<ImageResource, 2> postFxResolved_{};
+    std::array<ImageResource, 2> postFxHistoryDepth_{};
+    VkDescriptorSetLayout postFxVelocitySetLayout_{VK_NULL_HANDLE};
+    VkDescriptorSetLayout postFxGtaoSetLayout_{VK_NULL_HANDLE};
+    VkDescriptorSetLayout postFxDofSetLayout_{VK_NULL_HANDLE};
+    VkDescriptorSetLayout postFxTaaSetLayout_{VK_NULL_HANDLE};
+    VkPipelineLayout postFxVelocityPipelineLayout_{VK_NULL_HANDLE};
+    VkPipelineLayout postFxGtaoPipelineLayout_{VK_NULL_HANDLE};
+    VkPipelineLayout postFxDofPipelineLayout_{VK_NULL_HANDLE};
+    VkPipelineLayout postFxTaaPipelineLayout_{VK_NULL_HANDLE};
+    VkPipeline postFxVelocityPipeline_{VK_NULL_HANDLE};
+    VkPipeline postFxGtaoPipeline_{VK_NULL_HANDLE};
+    VkPipeline postFxDofPipeline_{VK_NULL_HANDLE};
+    VkPipeline postFxTaaPipeline_{VK_NULL_HANDLE};
+    std::array<BufferResource, kFramesInFlight> postFxRig_{};
+    std::array<VkDescriptorSet, kFramesInFlight> postFxVelocitySet_{};
+    std::array<VkDescriptorSet, kFramesInFlight> postFxGtaoSet_{};
+    VkDescriptorSet postFxDofSet_{VK_NULL_HANDLE};
+    std::array<std::array<VkDescriptorSet, 2>, kFramesInFlight> postFxTaaSet_{};
+    std::array<std::array<VkDescriptorSet, 3>, kFramesInFlight> postFxCompositeSet_{};
     VkSampler shadowSampler_{VK_NULL_HANDLE};
     VkSampler offscreenSampler_{VK_NULL_HANDLE};
 
@@ -1882,6 +1963,384 @@ private:
                 throw;
             }
         }
+
+        ensurePostFxChain();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Compute post-fx chain: GTAO -> bokeh DOF (which also applies the occlusion) -> TAA resolve.
+    //
+    // The passes run between the scene render pass and the tone-mapped composite, and the composite
+    // then samples the chain's resolved RGBA16F image instead of the raw scene colour. Set
+    // SAKURA_VULKAN_POSTFX=0 to keep the in-shader approximations; a missing .spv or a failed
+    // pipeline create falls back the same way instead of taking the frame down.
+    // ---------------------------------------------------------------------------------------
+    VkDescriptorSetLayout createPostFxSetLayout(const std::vector<VkDescriptorType>& types) {
+        std::vector<VkDescriptorSetLayoutBinding> bindings(types.size());
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            bindings[i].binding = static_cast<std::uint32_t>(i);
+            bindings[i].descriptorType = types[i];
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        info.bindingCount = static_cast<std::uint32_t>(bindings.size());
+        info.pBindings = bindings.data();
+        VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+        checkVk(vkCreateDescriptorSetLayout(device_, &info, nullptr, &layout), "vkCreateDescriptorSetLayout(postFx)");
+        return layout;
+    }
+
+    VkPipelineLayout createPostFxPipelineLayout(VkDescriptorSetLayout setLayout, std::uint32_t pushSize) {
+        VkPushConstantRange range{};
+        range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        range.offset = 0;
+        range.size = pushSize;
+        VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        info.setLayoutCount = 1;
+        info.pSetLayouts = &setLayout;
+        info.pushConstantRangeCount = 1;
+        info.pPushConstantRanges = &range;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        checkVk(vkCreatePipelineLayout(device_, &info, nullptr, &layout), "vkCreatePipelineLayout(postFx)");
+        return layout;
+    }
+
+    VkPipeline createComputePipeline(const std::string& file, VkPipelineLayout layout) {
+        VkShaderModule module = createShaderModule(file);
+        VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        info.stage.module = module;
+        info.stage.pName = "main";
+        info.layout = layout;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        const VkResult result = vkCreateComputePipelines(device_, pipelineCache_, 1, &info, nullptr, &pipeline);
+        vkDestroyShaderModule(device_, module, nullptr);
+        checkVk(result, "vkCreateComputePipelines(postFx)");
+        return pipeline;
+    }
+
+    // Post-fx images live in VK_IMAGE_LAYOUT_GENERAL for their whole life: they are written with
+    // imageStore and sampled straight afterwards, and skipping the per-frame layout round-trips
+    // keeps the barrier list down to memory barriers between dispatches.
+    VkDescriptorImageInfo postFxSampledInfo(const ImageResource& image) const {
+        VkDescriptorImageInfo info{};
+        info.sampler = offscreenSampler_;
+        info.imageView = image.view;
+        info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        return info;
+    }
+
+    VkDescriptorImageInfo postFxStorageInfo(const ImageResource& image) const {
+        VkDescriptorImageInfo info{};
+        info.imageView = image.view;
+        info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        return info;
+    }
+
+    static VkWriteDescriptorSet postFxWrite(VkDescriptorSet set, std::uint32_t binding, VkDescriptorType type,
+                                            const VkDescriptorImageInfo* image, const VkDescriptorBufferInfo* buffer) {
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = set;
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
+        write.descriptorType = type;
+        write.pImageInfo = image;
+        write.pBufferInfo = buffer;
+        return write;
+    }
+
+    void createPostFxImages() {
+        const std::uint32_t width = std::max(1u, swapchainExtent_.width);
+        const std::uint32_t height = std::max(1u, swapchainExtent_.height);
+        const VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        postFxVelocity_ = createImage(width, height, VK_FORMAT_R16G16_SFLOAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, "postfx.motion");
+        postFxAo_ = createImage(width, height, VK_FORMAT_R32_SFLOAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, "postfx.ao");
+        postFxDofColor_ = createImage(width, height, hdrFormat_, usage, VK_IMAGE_ASPECT_COLOR_BIT, "postfx.color");
+        for (std::size_t i = 0; i < postFxResolved_.size(); ++i) {
+            postFxResolved_[i] = createImage(width, height, hdrFormat_, usage, VK_IMAGE_ASPECT_COLOR_BIT, "postfx.resolved");
+            postFxHistoryDepth_[i] = createImage(width, height, VK_FORMAT_R32_SFLOAT, usage, VK_IMAGE_ASPECT_COLOR_BIT, "postfx.history");
+        }
+        const std::array<ImageResource*, 7> images{&postFxVelocity_, &postFxAo_, &postFxDofColor_,
+            &postFxResolved_[0], &postFxResolved_[1], &postFxHistoryDepth_[0], &postFxHistoryDepth_[1]};
+        for (ImageResource* image : images) {
+            initializeImageLayout(*image, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+        for (std::size_t f = 0; f < postFxRig_.size(); ++f) {
+            if (postFxRig_[f].buffer != VK_NULL_HANDLE) continue;
+            postFxRig_[f] = createBuffer(sizeof(PostFxRig), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        }
+        postFxHistoryValid_ = false;
+        postFxParity_ = 0;
+    }
+
+    void writePostFxDescriptors() {
+        const VkDescriptorImageInfo gbufferSample = offscreenDescriptor(hdrGBuffer_);
+        const VkDescriptorImageInfo sceneSample = offscreenDescriptor(hdrScene_);
+        const VkDescriptorImageInfo velocityStore = postFxStorageInfo(postFxVelocity_);
+        const VkDescriptorImageInfo aoStore = postFxStorageInfo(postFxAo_);
+        const VkDescriptorImageInfo aoSample = postFxSampledInfo(postFxAo_);
+        const VkDescriptorImageInfo dofStore = postFxStorageInfo(postFxDofColor_);
+        const VkDescriptorImageInfo dofSample = postFxSampledInfo(postFxDofColor_);
+        const VkDescriptorImageInfo velocitySample = postFxSampledInfo(postFxVelocity_);
+        const std::array<VkDescriptorImageInfo, 2> resolvedStore{postFxStorageInfo(postFxResolved_[0]),
+                                                                 postFxStorageInfo(postFxResolved_[1])};
+        const std::array<VkDescriptorImageInfo, 2> resolvedSample{postFxSampledInfo(postFxResolved_[0]),
+                                                                  postFxSampledInfo(postFxResolved_[1])};
+        const std::array<VkDescriptorImageInfo, 2> historyDepthStore{postFxStorageInfo(postFxHistoryDepth_[0]),
+                                                                     postFxStorageInfo(postFxHistoryDepth_[1])};
+        const std::array<VkDescriptorImageInfo, 2> historyDepthSample{postFxSampledInfo(postFxHistoryDepth_[0]),
+                                                                      postFxSampledInfo(postFxHistoryDepth_[1])};
+
+        for (std::size_t f = 0; f < postFxRig_.size(); ++f) {
+            const VkDescriptorBufferInfo rigInfo{postFxRig_[f].buffer, 0, sizeof(PostFxRig)};
+
+            std::array<VkWriteDescriptorSet, 3> motionWrites{};
+            motionWrites[0] = postFxWrite(postFxVelocitySet_[f], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gbufferSample, nullptr);
+            motionWrites[1] = postFxWrite(postFxVelocitySet_[f], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &velocityStore, nullptr);
+            motionWrites[2] = postFxWrite(postFxVelocitySet_[f], 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &rigInfo);
+            vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(motionWrites.size()), motionWrites.data(), 0, nullptr);
+
+            std::array<VkWriteDescriptorSet, 3> gtaoWrites{};
+            gtaoWrites[0] = postFxWrite(postFxGtaoSet_[f], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gbufferSample, nullptr);
+            gtaoWrites[1] = postFxWrite(postFxGtaoSet_[f], 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &aoStore, nullptr);
+            gtaoWrites[2] = postFxWrite(postFxGtaoSet_[f], 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &rigInfo);
+            vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(gtaoWrites.size()), gtaoWrites.data(), 0, nullptr);
+
+            // Two TAA variants per frame: parity decides which resolved image is the history.
+            for (std::uint32_t parity = 0; parity < 2; ++parity) {
+                std::array<VkWriteDescriptorSet, 7> taaWrites{};
+                taaWrites[0] = postFxWrite(postFxTaaSet_[f][parity], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dofSample, nullptr);
+                taaWrites[1] = postFxWrite(postFxTaaSet_[f][parity], 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &resolvedSample[parity ^ 1u], nullptr);
+                taaWrites[2] = postFxWrite(postFxTaaSet_[f][parity], 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gbufferSample, nullptr);
+                taaWrites[3] = postFxWrite(postFxTaaSet_[f][parity], 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &historyDepthSample[parity ^ 1u], nullptr);
+                taaWrites[4] = postFxWrite(postFxTaaSet_[f][parity], 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &velocitySample, nullptr);
+                taaWrites[5] = postFxWrite(postFxTaaSet_[f][parity], 5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &resolvedStore[parity], nullptr);
+                taaWrites[6] = postFxWrite(postFxTaaSet_[f][parity], 6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &historyDepthStore[parity], nullptr);
+                vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(taaWrites.size()), taaWrites.data(), 0, nullptr);
+            }
+
+            // Composite variants: [0] = DOF only, [1] = resolved[0], [2] = resolved[1].
+            const VkDescriptorBufferInfo sceneBufferInfo{frames_[f].sceneUniform.buffer, 0, sizeof(SceneUniform)};
+            std::array<const VkDescriptorImageInfo*, 3> compositeColors{&dofSample, &resolvedSample[0], &resolvedSample[1]};
+            for (std::uint32_t variant = 0; variant < 3; ++variant) {
+                std::array<VkWriteDescriptorSet, 3> compositeWrites{};
+                compositeWrites[0] = postFxWrite(postFxCompositeSet_[f][variant], 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, compositeColors[variant], nullptr);
+                compositeWrites[1] = postFxWrite(postFxCompositeSet_[f][variant], 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gbufferSample, nullptr);
+                compositeWrites[2] = postFxWrite(postFxCompositeSet_[f][variant], 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &sceneBufferInfo);
+                vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(compositeWrites.size()), compositeWrites.data(), 0, nullptr);
+            }
+        }
+
+        std::array<VkWriteDescriptorSet, 4> dofWrites{};
+        dofWrites[0] = postFxWrite(postFxDofSet_, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sceneSample, nullptr);
+        dofWrites[1] = postFxWrite(postFxDofSet_, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gbufferSample, nullptr);
+        dofWrites[2] = postFxWrite(postFxDofSet_, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dofStore, nullptr);
+        dofWrites[3] = postFxWrite(postFxDofSet_, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &aoSample, nullptr);
+        vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(dofWrites.size()), dofWrites.data(), 0, nullptr);
+    }
+
+    void ensurePostFxChain() {
+        postFxReady_ = false;
+        postFxEnabled_ = true;
+        if (const char* flag = std::getenv("SAKURA_VULKAN_POSTFX")) {
+            postFxEnabled_ = std::string(flag) != "0" && std::string(flag) != "false";
+        }
+        if (device_ == VK_NULL_HANDLE || descriptorPool_ == VK_NULL_HANDLE || offscreenSampler_ == VK_NULL_HANDLE) return;
+        if (!postFxEnabled_) {
+            std::cout << "[vulkan] compute post-fx disabled (SAKURA_VULKAN_POSTFX=0)\n";
+            return;
+        }
+
+        try {
+            createPostFxLayouts();
+            createPostFxImages();
+            destroyPostFxPipelines();
+
+            postFxVelocityPipeline_ = createComputePipeline("post_velocity", postFxVelocityPipelineLayout_);
+            postFxGtaoPipeline_ = createComputePipeline("post_gtao", postFxGtaoPipelineLayout_);
+            postFxDofPipeline_ = createComputePipeline("post_bokeh_dof", postFxDofPipelineLayout_);
+            postFxTaaPipeline_ = createComputePipeline("taa_resolve", postFxTaaPipelineLayout_);
+
+            for (std::size_t f = 0; f < postFxRig_.size(); ++f) {
+                if (postFxVelocitySet_[f] == VK_NULL_HANDLE) postFxVelocitySet_[f] = allocateDescriptorSet(postFxVelocitySetLayout_);
+                if (postFxGtaoSet_[f] == VK_NULL_HANDLE) postFxGtaoSet_[f] = allocateDescriptorSet(postFxGtaoSetLayout_);
+                for (std::uint32_t parity = 0; parity < 2; ++parity) {
+                    if (postFxTaaSet_[f][parity] == VK_NULL_HANDLE) postFxTaaSet_[f][parity] = allocateDescriptorSet(postFxTaaSetLayout_);
+                }
+                for (std::uint32_t variant = 0; variant < 3; ++variant) {
+                    if (postFxCompositeSet_[f][variant] == VK_NULL_HANDLE) {
+                        postFxCompositeSet_[f][variant] = allocateDescriptorSet(postSetLayout_);
+                    }
+                }
+            }
+            if (postFxDofSet_ == VK_NULL_HANDLE) postFxDofSet_ = allocateDescriptorSet(postFxDofSetLayout_);
+
+            writePostFxDescriptors();
+            postFxReady_ = true;
+            std::cout << "[vulkan] compute post-fx chain ready: GTAO + bokeh DOF + TAA\n";
+        } catch (const std::exception& error) {
+            std::cerr << "[vulkan] compute post-fx unavailable (" << error.what()
+                      << "); falling back to the in-shader passes\n";
+            destroyPostFxPipelines();
+            postFxReady_ = false;
+        }
+    }
+
+    void createPostFxLayouts() {
+        if (postFxVelocitySetLayout_ != VK_NULL_HANDLE) return;
+        const VkDescriptorType samplerType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        const VkDescriptorType storageType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        const VkDescriptorType bufferType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        postFxVelocitySetLayout_ = createPostFxSetLayout({samplerType, storageType, bufferType});
+        postFxGtaoSetLayout_ = createPostFxSetLayout({samplerType, storageType, bufferType});
+        postFxDofSetLayout_ = createPostFxSetLayout({samplerType, samplerType, storageType, samplerType});
+        postFxTaaSetLayout_ = createPostFxSetLayout({samplerType, samplerType, samplerType, samplerType,
+                                                     samplerType, storageType, storageType});
+        postFxVelocityPipelineLayout_ = createPostFxPipelineLayout(postFxVelocitySetLayout_, sizeof(PostFxVelocityPush));
+        postFxGtaoPipelineLayout_ = createPostFxPipelineLayout(postFxGtaoSetLayout_, sizeof(PostFxGtaoPush));
+        postFxDofPipelineLayout_ = createPostFxPipelineLayout(postFxDofSetLayout_, sizeof(PostFxDofPush));
+        postFxTaaPipelineLayout_ = createPostFxPipelineLayout(postFxTaaSetLayout_, sizeof(PostFxTaaPush));
+    }
+
+    void destroyPostFxPipelines() noexcept {
+        if (device_ == VK_NULL_HANDLE) return;
+        const std::array<VkPipeline*, 4> pipelines{&postFxVelocityPipeline_, &postFxGtaoPipeline_,
+                                                   &postFxDofPipeline_, &postFxTaaPipeline_};
+        for (VkPipeline* pipeline : pipelines) {
+            if (*pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device_, *pipeline, nullptr);
+            *pipeline = VK_NULL_HANDLE;
+        }
+    }
+
+    void destroyPostFxImages() noexcept {
+        for (ImageResource& image : postFxResolved_) destroyImage(image);
+        for (ImageResource& image : postFxHistoryDepth_) destroyImage(image);
+        destroyImage(postFxVelocity_);
+        destroyImage(postFxAo_);
+        destroyImage(postFxDofColor_);
+        postFxHistoryValid_ = false;
+    }
+
+    void destroyPostFxResources() noexcept {
+        destroyPostFxPipelines();
+        if (device_ != VK_NULL_HANDLE) {
+            const std::array<VkDescriptorSetLayout*, 4> setLayouts{&postFxVelocitySetLayout_, &postFxGtaoSetLayout_,
+                                                                    &postFxDofSetLayout_, &postFxTaaSetLayout_};
+            for (VkDescriptorSetLayout* layout : setLayouts) {
+                if (*layout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, *layout, nullptr);
+                *layout = VK_NULL_HANDLE;
+            }
+            const std::array<VkPipelineLayout*, 4> pipelineLayouts{&postFxVelocityPipelineLayout_, &postFxGtaoPipelineLayout_,
+                                                                   &postFxDofPipelineLayout_, &postFxTaaPipelineLayout_};
+            for (VkPipelineLayout* layout : pipelineLayouts) {
+                if (*layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, *layout, nullptr);
+                *layout = VK_NULL_HANDLE;
+            }
+        }
+        for (BufferResource& buffer : postFxRig_) destroyBuffer(buffer);
+        postFxReady_ = false;
+    }
+
+    bool postFxActive() const noexcept { return postFxReady_ && postFxEnabled_; }
+
+    // Records the chain. Called between the scene pass and the composite, with the G-buffer and the
+    // scene colour already in SHADER_READ_ONLY_OPTIMAL.
+    void recordPostFx(VkCommandBuffer commandBuffer, std::size_t frameIndex, float elapsedSeconds) {
+        const SceneUniform scene = makeSceneUniform(elapsedSeconds);
+        PostFxRig rig{};
+        rig.previousViewProj = previousViewProjectionValid_ ? previousViewProjection_ : scene.viewProj;
+        rig.currentViewProj = scene.viewProj;
+        rig.inverseViewProj = inverse(scene.viewProj);
+        rig.cameraPosition = scene.cameraPos;
+        writeBuffer(postFxRig_[frameIndex], &rig, sizeof(rig));
+
+        const std::uint32_t width = std::max(1u, swapchainExtent_.width);
+        const std::uint32_t height = std::max(1u, swapchainExtent_.height);
+        const std::uint32_t groupsX = (width + 7u) / 8u;
+        const std::uint32_t groupsY = (height + 7u) / 8u;
+        const bool runTaa = aaEnabled_;
+
+        VkMemoryBarrier readyForCompute{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        readyForCompute.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        readyForCompute.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(commandBuffer,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &readyForCompute, 0, nullptr, 0, nullptr);
+
+        const auto computeToCompute = [&]() {
+            VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        };
+
+        // 1. camera motion vectors from the previous frame's view-projection
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxVelocityPipeline_);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxVelocityPipelineLayout_,
+            0, 1, &postFxVelocitySet_[frameIndex], 0, nullptr);
+        PostFxVelocityPush motionPush{};
+        motionPush.imageSize = {static_cast<float>(width), static_cast<float>(height)};
+        vkCmdPushConstants(commandBuffer, postFxVelocityPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
+            0, sizeof(motionPush), &motionPush);
+        vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+        computeToCompute();
+
+        // 2. GTAO visibility
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxGtaoPipeline_);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxGtaoPipelineLayout_,
+            0, 1, &postFxGtaoSet_[frameIndex], 0, nullptr);
+        PostFxGtaoPush gtaoPush{};
+        gtaoPush.imageSize = {static_cast<float>(width), static_cast<float>(height)};
+        vkCmdPushConstants(commandBuffer, postFxGtaoPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
+            0, sizeof(gtaoPush), &gtaoPush);
+        vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+        computeToCompute();
+
+        // 3. bokeh DOF, which also multiplies the occlusion into the frame
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxDofPipeline_);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxDofPipelineLayout_,
+            0, 1, &postFxDofSet_, 0, nullptr);
+        PostFxDofPush dofPush{};
+        dofPush.imageSize = {static_cast<float>(width), static_cast<float>(height)};
+        dofPush.maxCocPixels = 5.5f; // matches makePostParams() so toggling the chain does not jump
+        dofPush.imageHeightPixels = static_cast<float>(height);
+        vkCmdPushConstants(commandBuffer, postFxDofPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
+            0, sizeof(dofPush), &dofPush);
+        vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+        computeToCompute();
+
+        if (runTaa) {
+            // 4. TAA resolve: history = the other parity, written two frames ago
+            const std::uint32_t parity = postFxParity_;
+            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxTaaPipeline_);
+            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, postFxTaaPipelineLayout_,
+                0, 1, &postFxTaaSet_[frameIndex][parity], 0, nullptr);
+            PostFxTaaPush taaPush{};
+            taaPush.imageSize = {static_cast<float>(width), static_cast<float>(height)};
+            taaPush.historyValid = postFxHistoryValid_ ? 1 : 0;
+            vkCmdPushConstants(commandBuffer, postFxTaaPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
+                0, sizeof(taaPush), &taaPush);
+            vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+            postFxHistoryValid_ = true;
+            postFxFrameSet_ = postFxCompositeSet_[frameIndex][1 + parity];
+        } else {
+            postFxFrameSet_ = postFxCompositeSet_[frameIndex][0];
+        }
+
+        VkMemoryBarrier computeToComposite{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        computeToComposite.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        computeToComposite.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &computeToComposite, 0, nullptr, 0, nullptr);
+
+        previousViewProjection_ = scene.viewProj;
+        previousViewProjectionValid_ = true;
+        if (runTaa) postFxParity_ ^= 1u;
     }
 
     void createPresentReadySemaphores() {
@@ -2050,6 +2509,9 @@ private:
         push.vfxParams = {static_cast<float>(activeVfx), dissolve, 0.92f,
                           (call.isCharacter && blushEnabled_) ? 0.72f : 0.0f};
         push.vfxTint = {0.19f, 0.86f, 1.0f, animeRig_.headWorldPosition.y};
+        // The 2D SDF face shadow needs a VRM character with an SDF face texture; characters
+        // without one keep the plain toon ramp.
+        push.toonParams = (call.isCharacter && animeRig_.vrmCharacter) ? 1u : 0u;
         return push;
     }
 
@@ -2212,6 +2674,13 @@ private:
         }
         vkCmdEndRenderPass(frame.commandBuffer);
 
+        // Compute post-fx chain (GTAO -> bokeh DOF -> TAA), when it came up on this device.
+        VkDescriptorSet compositeSet = frame.postSet;
+        if (postFxActive()) {
+            recordPostFx(frame.commandBuffer, currentFrame_, elapsedSeconds);
+            if (postFxFrameSet_ != VK_NULL_HANDLE) compositeSet = postFxFrameSet_;
+        }
+
         VkClearValue postClear{};
         postClear.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
         VkRenderPassBeginInfo postBegin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -2224,7 +2693,7 @@ private:
         setViewportAndScissor(frame.commandBuffer, swapchainExtent_);
         vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeline_);
         vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipelineLayout_, 0,
-            1, &frame.postSet, 0, nullptr);
+            1, &compositeSet, 0, nullptr);
         const PostParams post = makePostParams();
         vkCmdPushConstants(frame.commandBuffer, postPipelineLayout_, VK_SHADER_STAGE_FRAGMENT_BIT,
             0, sizeof(post), &post);
@@ -2423,6 +2892,7 @@ private:
             if (*pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device_, *pipeline, nullptr);
             *pipeline = VK_NULL_HANDLE;
         }
+        destroyPostFxPipelines();
     }
 
     void destroyFramebuffers() noexcept {
@@ -2460,6 +2930,7 @@ private:
         destroyImage(hdrScene_);
         destroyImage(hdrGBuffer_);
         destroyImage(sceneDepth_);
+        destroyPostFxImages();
     }
 
     void recreateSwapchain() {
@@ -2498,6 +2969,7 @@ private:
 
     void cleanup() noexcept {
         if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
+        destroyPostFxResources();
         destroyPipelines();
         destroyFramebuffers();
         destroyRenderPasses();

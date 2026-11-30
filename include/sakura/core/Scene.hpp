@@ -72,8 +72,8 @@ struct alignas(16) DrawPushConstants {
     std::uint32_t morphDeltaOffset{0};
     std::uint32_t morphWeightOffset{0};
     std::uint32_t activeMorphCount{0};
-    std::uint32_t pad0{0};
-    std::uint32_t pad1{0};
+    std::uint32_t pad0{0};      // outline-selection flag
+    std::uint32_t toonParams{0}; // 1 = apply the 2D SDF face shadow (was an unused pad)
     Vec4 vfxParams;
     Vec4 vfxTint;
 };

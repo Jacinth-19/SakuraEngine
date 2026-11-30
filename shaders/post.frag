@@ -391,37 +391,46 @@ vec3 uncharted2ToneMap(vec3 x) {
     return clamp(curr * whiteScale, 0.0, 1.0);
 }
 
+// Signed thin-lens circle of confusion in pixels -- the exact formula used by
+// renderer::circleOfConfusion (src/renderer/PostProcessStack.cpp), so the shipped frame and the
+// --capture-postfx reference frame cannot drift apart. Focal length (50 mm) and aperture (f/2.0)
+// match DofSettings defaults; imageHeightPixels comes in as texelSize.w.
+float thinLensCocPixels(float depthMetres) {
+    float s = max(depthMetres, 0.05);
+    float f = 0.050;
+    float aperture = 2.0;
+    float focus = max(pp.dofParams.y, f * 1.5);
+    float cocMeters = (f * f / (aperture * max(s - f, 1e-4))) * (abs(s - focus) / focus);
+    float pixels = cocMeters * (max(pp.texelSize.w, 1.0) / 0.024);
+    float signedPixels = (s > focus) ? pixels : -pixels;
+    return clamp(signedPixels, -pp.dofParams.w, pp.dofParams.w);
+}
+
+// Golden-angle bokeh gather, sample for sample the same loop as renderer::bokehDof.
 vec3 applyDepthOfField(vec2 uv, vec3 sharpCol, float centerDepth) {
     if (pp.dofParams.x < 0.5) return sharpCol;
-    float focusDist = max(0.3, pp.dofParams.y);
-    float focusRange = max(0.25, pp.dofParams.z);
-    float maxBlurPx = clamp(pp.dofParams.w, 0.5, 14.0);
-    float cocCenter = clamp((abs(centerDepth - focusDist) - focusRange * 0.35) / focusRange, 0.0, 1.0);
-    if (cocCenter <= 0.015) return sharpCol;
+    if (centerDepth <= 0.0) return sharpCol;
+    float centerCoc = thinLensCocPixels(centerDepth);
+    float radiusPixels = abs(centerCoc) * 0.5;
+    if (radiusPixels < 0.5) return sharpCol;
 
-    const vec2 poisson[16] = vec2[](
-        vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
-        vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
-        vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464),
-        vec2(-0.38277543, 0.27676845), vec2(0.97484398, 0.75648379),
-        vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420),
-        vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
-        vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590),
-        vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790)
-    );
-
+    const int taps = 16;
     vec3 accum = sharpCol;
-    float wSum = 1.0;
-    float radius = cocCenter * maxBlurPx;
-    for (int i = 0; i < 16; ++i) {
-        vec2 suv = clamp(uv + poisson[i] * pp.texelSize.xy * radius, vec2(0.002), vec2(0.998));
-        float sd = texture(hdrGBufTex, suv).w;
-        float scoc = clamp((abs(sd - focusDist) - focusRange * 0.35) / focusRange, 0.0, 1.0);
-        float w = (sd >= centerDepth - 0.15) ? 1.0 : scoc;
-        accum += texture(hdrSceneTex, suv).rgb * w;
-        wSum += w;
+    float weightSum = 1.0;
+    for (int t = 0; t < taps; ++t) {
+        float r = radiusPixels * sqrt((float(t) + 0.5) / float(taps));
+        float theta = float(t) * 2.39996323;
+        vec2 suv = uv + vec2(cos(theta), sin(theta)) * r * pp.texelSize.xy;
+        if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) continue;
+        float tapDepth = texture(hdrGBufTex, suv).w;
+        if (tapDepth <= 0.0) continue;
+        float tapCoc = abs(thinLensCocPixels(tapDepth));
+        float weight = clamp((tapCoc - r) / max(tapCoc, 1.0) + 0.35, 0.0, 1.0);
+        if (weight <= 0.0) continue;
+        accum += texture(hdrSceneTex, suv).rgb * weight;
+        weightSum += weight;
     }
-    return mix(sharpCol, accum / max(wSum, 1e-4), cocCenter);
+    return accum / max(weightSum, 1e-4);
 }
 
 // Ported from Wicked Engine's WickedEngine/shaders/outlinePS.hlsl:

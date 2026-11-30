@@ -1,0 +1,78 @@
+// SakuraEngine -- bokeh depth of field (scatter-as-gather).
+//
+// Mirrors renderer::circleOfConfusion + renderer::bokehDof: thin-lens CoC in pixels, golden-angle
+// tap ring, depth-aware weighting so a sharp foreground is never smeared by a blurred background.
+//
+// This pass is also the chain's colour composite: it multiplies the GTAO visibility buffer into the
+// result, so the occlusion reaches the frame without a fourth dispatch.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uColor;    // RGBA16F linear HDR scene colour
+layout(set = 0, binding = 1) uniform sampler2D uGBuffer;  // rgb = view normal, a = linear metres
+layout(set = 0, binding = 2, rgba16f) uniform image2D oColor;
+layout(set = 0, binding = 3) uniform sampler2D uAo;       // R32F GTAO visibility in [0,1]
+
+layout(push_constant) uniform Push {
+    vec2 imageSize;
+    float focusDistance;
+    float focalLengthMm;
+    float fStop;
+    float maxCocPixels;
+    float imageHeightPixels;
+    int tapCount;
+    int pad0;
+} pc;
+
+// Thin lens: c = (f^2 / (N (s - f))) * |s - s_focus| / s_focus, converted to pixels.
+float circleOfConfusion(float depthMetres) {
+    float s = max(depthMetres, 0.05);
+    float f = max(pc.focalLengthMm, 1.0) * 0.001;
+    float aperture = max(pc.fStop, 0.5);
+    float focus = max(pc.focusDistance, f * 1.5);
+    float cocMeters = (f * f / (aperture * max(s - f, 1e-4))) * (abs(s - focus) / focus);
+    float pixels = cocMeters * (pc.imageHeightPixels / 0.024);
+    float signedPixels = (s > focus) ? pixels : -pixels;
+    return clamp(signedPixels, -pc.maxCocPixels, pc.maxCocPixels);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.imageSize.x) || pixel.y >= int(pc.imageSize.y)) return;
+
+    vec2 uv = (vec2(pixel) + vec2(0.5)) / pc.imageSize;
+    vec3 center = texture(uColor, uv).rgb;
+    float depth = texture(uGBuffer, uv).w;
+    float ao = texture(uAo, uv).r;
+    if (depth <= 0.0) {
+        imageStore(oColor, pixel, vec4(center * ao, 1.0));
+        return;
+    }
+
+    float coc = circleOfConfusion(depth);
+    float radiusPixels = abs(coc) * 0.5;
+    if (radiusPixels < 0.5) {
+        imageStore(oColor, pixel, vec4(center * ao, 1.0));
+        return;
+    }
+
+    int taps = max(pc.tapCount, 4);
+    vec3 sum = center;
+    float weightSum = 1.0;
+    for (int t = 0; t < taps; ++t) {
+        float r = radiusPixels * sqrt((float(t) + 0.5) / float(taps));
+        float theta = float(t) * 2.39996323;
+        ivec2 tap = pixel + ivec2(round(vec2(cos(theta), sin(theta)) * r));
+        if (tap.x < 0 || tap.y < 0 || tap.x >= int(pc.imageSize.x) || tap.y >= int(pc.imageSize.y)) continue;
+        vec2 tapUv = (vec2(tap) + vec2(0.5)) / pc.imageSize;
+        float tapDepth = texture(uGBuffer, tapUv).w;
+        if (tapDepth <= 0.0) continue;
+        float tapCoc = abs(circleOfConfusion(tapDepth));
+        float weight = clamp((tapCoc - r) / max(tapCoc, 1.0) + 0.35, 0.0, 1.0);
+        if (weight <= 0.0) continue;
+        sum += texture(uColor, tapUv).rgb * weight;
+        weightSum += weight;
+    }
+    imageStore(oColor, pixel, vec4(sum / weightSum * ao, 1.0));
+}

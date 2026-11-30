@@ -1084,7 +1084,7 @@ int main(int argc, char** argv) {
             sakura::renderer::SoftwareRenderer::savePng(path, image);
 
             const float meanAo = aoPixels == 0u ? 1.0f : static_cast<float>(aoSum / static_cast<double>(aoPixels));
-            std::cout << "[SakuraEngine v0.10.1] Captured " << path
+            std::cout << "[SakuraEngine v0.10.2] Captured " << path
                       << " -- GTAO mean " << meanAo << " / min " << aoMin
                       << " | DOF CoC@" << 20.0f << "m " << circleOfConfusion(20.0f, dof) << " px"
                       << " | fog tau@30m " << fogOpticalDepth(cam.position, cam.position + cam.forward * 30.0f, fog)

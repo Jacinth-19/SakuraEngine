@@ -5,7 +5,7 @@ Reference: Wicked Engine's own [`features.txt`](https://github.com/turanszkij/Wi
 this repository, not against older docs. Statuses mean:
 
 - **Have** — implemented and exercised by tests or captures.
-- **Added** — implemented in this round (v0.10.1).
+- **Added** — implemented in this round (v0.10.1 / v0.10.2).
 - **Partial** — a real implementation exists but does not cover the whole feature.
 - **Open** — no implementation.
 
@@ -52,7 +52,7 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 | --- | --- | --- |
 | DX12 and Metal renderers | **Open** | No D3D12/Metal SDK or device in this environment; a Metal path would mean MoltenVK or a Metal RHI plus a second shader variant set |
 | Console platforms (Xbox Series, PS5) | **Open** | Requires vendor SDKs and NDAs — cannot be built or verified here |
-| GPU integration of the new passes | **Open** | `PostProcessStack` is the reference implementation plus the capture path; no `*.comp` shader or `VulkanRenderer` pass consumes it yet, so the shipping Vulkan frame is unchanged |
+| GPU integration of the new passes | **Partial** | The four compute passes (motion vectors, GTAO, bokeh DOF, TAA resolve) exist, compile to SPIR-V and are dispatched by `VulkanRenderer` between the scene pass and the composite; the chain has never been executed here (no Vulkan ICD in this image), so it ships behind `SAKURA_VULKAN_POSTFX` with an automatic fallback |
 | Reversed-Z, MSAA, FXAA | **Open** | Depth buffer and pipeline state changes; not attempted |
 | Planar & cubemap reflections, refractions | **Open** | No reflection pass; hybrid ray tracing covers some cases but not these |
 | Parallax occlusion, displacement, tessellation | **Open** | Material/shader features not present |
@@ -69,3 +69,54 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 The honest summary: the *simulation and post-process* half of the gap list is now implemented and
 tested; the *backend* half (DX12/Metal/consoles) and the *GPU wiring* of these passes are not.
 Claiming otherwise would be the same "done because it compiles" mistake this pass exists to fix.
+
+## v0.10.2 — the Vulkan path stops diverging from the captures
+
+The v0.10.1 round added the reference implementations but left the shipping Vulkan frame untouched,
+so a capture could look better than the game. This round closes that gap as far as a machine with no
+GPU can honestly close it.
+
+**Shader compilation is now part of the loop.** This image has no `glslc`, `glslangValidator`, no
+Vulkan ICD, and `CMakeLists.txt` silently skips `shaders/*.comp` when it cannot find a compiler. So
+`tools/validate_shaders.cjs` drives the glslang WASM build (`npm install @webgpu/glslang`) and
+compiles every shader to SPIR-V:
+
+```
+node tools/validate_shaders.cjs        # 24 compiled, 4 skipped, 0 failed (28 shader files)
+```
+
+Skipped: `meshlet.mesh`/`meshlet.task` (WASM glslang has no mesh/task stages) and
+`hybrid_raytrace.comp`/`pathtracer.comp` (need `GL_EXT_ray_query`). Both need a real Vulkan SDK.
+
+**Two latent shader bugs fell out of that immediately** — `vrm.frag` could not compile *at all*:
+
+| Bug | Effect | Fix |
+| --- | --- | --- |
+| `pc.toonParams.w` | the push-constant block had no `toonParams` member, so the VRM pipeline's fragment module failed `vkCreateShaderModule` | the unused `pad1` slot is now `toonParams` (same offset, `Scene.hpp` renamed to match) gating the 2D SDF face shadow |
+| `scene.sunDirection` | the scene UBO field is `lightDir`; the name did not exist | face-SDF horizon direction now uses `scene.lightDir` |
+
+**The default composite now matches the capture.** `post.frag` previously blurred with a
+focus-range box (`(|d - focus| - range*0.35) / range`); it now uses the same signed thin-lens CoC as
+`renderer::circleOfConfusion` and the same golden-angle gather (`2.39996323`) as
+`renderer::bokehDof`, with the same 50 mm / f2.0 lens as `DofSettings`. Toggling between capture and
+game no longer changes the depth-of-field response.
+
+**The compute chain is wired.** `post_velocity.comp` → `post_gtao.comp` → `post_bokeh_dof.comp`
+(which also multiplies the occlusion into the frame) → `taa_resolve.comp`, dispatched from
+`VulkanRenderer::recordPostFx` between the scene pass and the tone-mapped composite, with the
+composite sampling the chain's resolved RGBA16F image. Details:
+
+- Push-constant layouts, descriptor bindings and the std430 block sizes are asserted by
+  `tests/CoreTests.cpp::testV0102VulkanPostFxChainContract`, which parses the GLSL — so a shader edit
+  that moves a field fails `sakura_core_tests` instead of corrupting uniforms on a device.
+- The three passes read the engine's real G-buffer (`rgb` = view normal, `a` = linear view
+  distance) rather than a synthetic depth/normal prepass, so no extra geometry pass is needed.
+- `SAKURA_VULKAN_POSTFX=0` keeps the in-shader approximations, and a missing `.spv` or a failed
+  pipeline create logs a warning and falls back instead of taking the frame down.
+
+**What is still not true:** none of this has been executed on hardware. There is no Vulkan ICD in
+the build image, no window, and no driver, so the chain is compile-verified and contract-tested but
+not frame-tested. Motion vectors are camera-only (skinned and instanced draws do not supply a
+previous-frame matrix yet), and the pass ordering assumes the G-buffer and scene colour are in
+`SHADER_READ_ONLY_OPTIMAL` when the chain starts — true for the current scene render pass, but not
+guarded if the attachment layouts change.

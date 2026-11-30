@@ -227,4 +227,14 @@ Everything above is exercised by `testV091CjkSurveillanceSmtpTlsAndMobilePackagi
 | Paint/scatter tool, scene-wide undo/redo, Vermilion studio theme | `include/sakura/editor/ScatterAndHistory.hpp`, `src/editor/ScatterAndHistory.cpp`, theme index 3 | **Added & tested** |
 | Backend breadth (DX12 / Metal / consoles) | — | **Open** — see `docs/WICKED_PARITY.md` |
 
+## `v0.10.2` — Vulkan post-fx parity + shader verification
+
+| Request | Where it lives | Status |
+| --- | --- | --- |
+| GTAO, bokeh DOF, TAA on the **Vulkan** path | `shaders/post_velocity.comp`, `post_gtao.comp`, `post_bokeh_dof.comp`, `taa_resolve.comp`; chain in `VulkanRenderer::recordPostFx` | **Wired** — compile-verified + contract-tested; never executed here (no Vulkan ICD). `SAKURA_VULKAN_POSTFX=0` falls back |
+| Motion vectors for TAA | `shaders/post_velocity.comp` (camera reprojection through the previous view-projection) | **Added** — camera-only; per-object motion still missing |
+| In-game DOF matching the capture | `shaders/post.frag` (`thinLensCocPixels`, golden-angle gather) | **Added** — same formula as `renderer::circleOfConfusion` / `bokehDof` |
+| Shader compilation without a Vulkan SDK | `tools/validate_shaders.cjs` (glslang WASM) + `testV0102VulkanPostFxChainContract` | **Added** — 24 compiled / 4 skipped / 0 failed of 28 shader files |
+| Latent shader defects | `shaders/vrm.frag` (`pc.toonParams`, `scene.sunDirection`) | **Fixed** — `vrm.frag` did not compile before this round |
+
 Full audit against Wicked Engine's `features.txt`: [`WICKED_PARITY.md`](WICKED_PARITY.md).
