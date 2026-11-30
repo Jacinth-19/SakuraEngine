@@ -1237,6 +1237,12 @@ void ShrineArenaVerticalSlice::stepFrame(float dtSeconds) {
     input_.beginFrameTick(dtSeconds);
     fade_.update(dtSeconds);
 
+    // Adaptive quality bookkeeping runs on every stepped frame (including the menu
+    // phases) so the ladder never sees a hole in its probe history.
+    quality_.beginFrame();
+    quality_.endFrame(static_cast<double>(dtSeconds) * 1000.0);
+    quality_.update(dtSeconds);
+
     switch (phase_) {
     case RenderPathPhase::TitleMenuPath: {
         playerRig_.stepSimulation(dtSeconds, elapsedSeconds_, {0.35f, 1.42f, 3.35f});
@@ -1500,7 +1506,11 @@ void ShrineArenaVerticalSlice::stepActiveArenaGameplay(float dtSeconds) {
         // Step VRM Heroine (and optional 3-Heroine Party!)
         const Vec3 camGuess = newFeet + Vec3{0.0f, 1.5f, 3.2f};
         if (enablePartyCompanions) {
-            party_.stepParty(playerRig_, &jolt_, simDt, elapsedSeconds_, camGuess);
+            // Cosmetic animation LOD: the companions are the first thing to skip a
+            // frame under CPU pressure, exactly as the scaler table prescribes.
+            if (quality_.shouldStepAnimation(quality_.frameIndex())) {
+                party_.stepParty(playerRig_, &jolt_, simDt, elapsedSeconds_, camGuess);
+            }
         } else {
             anime::JoltSpringBoneBridge::syncCollidersToVrm(jolt_, *playerRig_.vrmCharacter, newFeet, 4.5f);
             playerRig_.stepSimulation(simDt, elapsedSeconds_, camGuess);

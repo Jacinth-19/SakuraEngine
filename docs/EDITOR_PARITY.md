@@ -115,3 +115,23 @@ that consumes `.sakupak` without the editor.
   `TerrainWorld::sampleBiomeSplatAlbedo`, not a bug.
 - WebGPU/console exports are not implemented.
 - Editor UI strings themselves are English-only (game/UI content is the localized part).
+
+---
+
+## `v0.9.0` — Hair Cards & Adaptive Quality
+
+- **New `Quality` workspace** (`EditorWorkspaceLayout::HairAndAdaptiveQuality`): two live
+  docked panels, *Hair Cards & Jiggle* and *Adaptive Quality*, plus a fifth workspace pill
+  in the menu bar.
+- **Hair lab**: three simulated masses (long back hair, two side locks, bangs), live swing
+  / stiffness / card-count / sleep telemetry, Gust + Reset Pose buttons and a LOD selector
+  that swaps the 14×6 hero mesh for the 7×4 rigid or 2×2 shell fallback.
+- **Governor panel**: full MAX→CRITICAL ladder table with the active row highlighted, the
+  live p95 frame graph, three scripted scenarios (heat spike, rising thermal trend, 14 s
+  cool down), the transition log with reasons, and the policy notes.
+- **Engine wiring**: `ShrineArenaVerticalSlice` now steps its own `AdaptiveQualityGovernor`
+  every frame and gates the companion party rig with `shouldStepAnimation(frameIndex())`.
+- **Version strings** bumped to `v0.9.0` (CMake project version, studio menu bar, test
+  banner), and the shader-graph count in the banner corrected to 73.
+
+See `docs/HAIR_AND_ADAPTIVE_QUALITY.md` for the documented-vs-inferred research split.

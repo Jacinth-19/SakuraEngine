@@ -4,6 +4,7 @@
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Math.hpp"
 #include "sakura/core/Scene.hpp"
+#include "sakura/engine/AdaptiveQuality.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/CombatAndCamera.hpp"
@@ -346,6 +347,8 @@ public:
     anime::WickedAnimeRig& playerRig() noexcept { return playerRig_; }
     anime::VrmPartyDirector& party() noexcept { return party_; }
     RmlGameUiSuite& uiSuite() noexcept { return uiSuite_; }
+    AdaptiveQualityGovernor& adaptiveQuality() noexcept { return quality_; }
+    const AdaptiveQualityGovernor& adaptiveQuality() const noexcept { return quality_; }
     LuaScriptEngine& lua() noexcept { return lua_; }
     const std::vector<SpawnedPrefabInstance>& spawnedInstances() const noexcept { return instances_; }
     const ArenaScoreStats& score() const noexcept { return score_; }
@@ -386,6 +389,7 @@ private:
     anime::WickedAnimeRig playerRig_;
     anime::VrmPartyDirector party_{};
     AnimStateMachine animFsm_{};
+    AdaptiveQualityGovernor quality_{};
     float playerFacingYaw_{0.0f};
     float dashTimer_{0.0f};
     Vec3 dashDir_{0.0f, 0.0f, 1.0f};

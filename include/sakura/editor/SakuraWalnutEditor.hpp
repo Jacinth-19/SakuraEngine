@@ -10,9 +10,11 @@
 #include "Walnut/Layer.h"
 
 #include "sakura/anime/AnimeDeepPipeline.hpp"
+#include "sakura/anime/HairCardsAndJiggle.hpp"
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/editor/PhosphorIcons.hpp"
 #include "sakura/editor/ViewportGizmoUndo.hpp"
+#include "sakura/engine/AdaptiveQuality.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AssetPackaging.hpp"
 #include "sakura/engine/AudioSystem.hpp"
@@ -45,7 +47,8 @@ enum class EditorWorkspaceLayout : std::uint32_t {
     MainSceneStudio = 0,        // Clutter-free Unity x Godot-Minimal Studio (Hierarchy + Viewport + Inspector + Assets + Console)
     ShaderGraphAndSequencer = 1,// Unity URP ImNodes ShaderGraph + Blackboard + Timeline Sequencer + Live 3D Preview
     DialogueAndUiSuite = 2,     // ImNodes Branching Dialogue Graph + Live RmlUi 6.2 Portrait Lip-Sync VN Suite
-    PlayableGame1Arena = 3      // Playable Game #1 Shrine Arena + Lock-On + Input Retargeting + Wave/Boss Loop
+    PlayableGame1Arena = 3,     // Playable Game #1 Shrine Arena + Lock-On + Input Retargeting + Wave/Boss Loop
+    HairAndAdaptiveQuality = 4  // Hair-card + jiggle-bone lab next to the Adaptive Quality governor
 };
 
 struct StudioAssetItem {
@@ -78,6 +81,13 @@ public:
     void RefreshViewportRender();
     void RefreshShaderPreview();
     void RefreshGame1ViewportRender();
+    void RefreshHairLabRender();
+    void AdvanceAdaptiveQualityDemo(float simulatedSeconds, double frameMs);
+    // Blows a gust through the jiggle chains and settles the pose (scripted capture helper).
+    void GustHairLab(float strength = 1.0f) {
+        hairLabGust_ = strength;
+        for (int i = 0; i < 24; ++i) RefreshHairLabRender();
+    }
 
     // Direct subsystem access for CLI / automated tests
     ShrineArenaVerticalSlice& game1Arena() noexcept { return game1Slice_; }
@@ -109,6 +119,8 @@ public:
     ScenePresetManager& scenePresets() noexcept { return scenePresets_; }
     EditorPreferences& preferences() noexcept { return editorPrefs_; }
     PackageBuilder& packager() noexcept { return packager_; }
+    AdaptiveQualityGovernor& adaptiveQuality() noexcept { return qualityGovernor_; }
+    const std::vector<anime::JiggleBoneChain>& hairChains() const noexcept { return hairChains_; }
     ProjectSettings& projectSettings() noexcept { return projectSettings_; }
     Entity shaderOrbEntity() const noexcept { return shaderOrbEntity_; }
 
@@ -139,6 +151,8 @@ private:
     void DrawProjectAndNetworkPanel();
     void DrawGame1ArenaViewportPanel();
     void DrawGame1SystemsInspectorPanel();
+    void DrawHairCardsLabPanel();
+    void DrawAdaptiveQualityPanel();
     void DrawModalsAndSettingsWindows();
 
 private:
@@ -289,6 +303,21 @@ private:
     bool game1Initialized_ = false;
     int selectedAssetIdx_ = 0;
     int consoleFilterLevel_ = -1; // -1 = All
+
+    // v0.9.0 Hair Cards + Jiggle Bones + Adaptive Quality lab
+    std::vector<anime::JiggleBoneChain> hairChains_;
+    std::vector<Vec3> hairChainRoots_;
+    std::vector<Vec3> hairChainDirections_;
+    bool hairLabInitialized_ = false;
+    bool hairLabSprings_ = true;
+    int hairLabLod_ = 0;
+    float hairLabTime_ = 0.0f;
+    float hairLabGust_ = 0.0f;
+    int hairLabShadedPixels_ = 0;
+    std::shared_ptr<Walnut::Image> hairLabImage_;
+    AdaptiveQualityGovernor qualityGovernor_{};
+    std::vector<float> qualityFrameHistoryMs_;
+    int qualityDemoHeatSeconds_ = 0;
 };
 
 } // namespace sakura::editor

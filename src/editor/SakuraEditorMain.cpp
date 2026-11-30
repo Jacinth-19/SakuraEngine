@@ -627,6 +627,48 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (std::strcmp(argv[i], "--capture-v09") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // 25_hair_cards_adaptive_quality.png -- hair-card + jiggle-bone lab beside the
+            // Adaptive Quality governor, mid-recovery after a scripted heat spike.
+            {
+                Walnut::ApplicationSpecification spec;
+                spec.Name = "Sakura Studio v0.9.0";
+                spec.Width = 1920u;
+                spec.Height = 1080u;
+                Walnut::Application app(spec);
+                auto layer = std::make_shared<sakura::editor::SakuraEditorLayer>(
+                    sakura::editor::EditorWorkspaceLayout::HairAndAdaptiveQuality);
+                app.PushLayer(layer);
+                app.SetMenubarCallback([layer]() { layer->RenderMainMenuBar(); });
+                for (int f = 0; f < 18; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+
+                auto& gov = layer->adaptiveQuality();
+                gov.setBottleneck(sakura::PerformanceBottleneck::GpuBound);
+                gov.notifyThermal(sakura::ThermalState::Fair, 0.62f, 0.02f);
+                layer->AdvanceAdaptiveQualityDemo(4.5f, 21.5);   // sustained p95 miss -> degrade
+                gov.notifyThermal(sakura::ThermalState::Fair, 0.55f, 0.09f);
+                layer->AdvanceAdaptiveQualityDemo(3.0f, 18.0);   // rising trend, pre-emptive step
+                gov.notifyThermal(sakura::ThermalState::Nominal, 0.92f, -0.03f);
+                layer->AdvanceAdaptiveQualityDemo(13.0f, 8.6);    // calm window -> one recovery
+
+                layer->GustHairLab(1.0f);
+                for (int f = 0; f < 6; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+                const std::string shot25 = outDir + "/25_hair_cards_adaptive_quality.png";
+                app.SaveFramebufferPNG(shot25);
+                std::cout << "[SakuraEngine v0.9.0] Captured " << shot25
+                          << " (1920x1080 Hair Cards + Jiggle Bones + Adaptive Quality)\n";
+                std::cout << "[SakuraEngine v0.9.0] Governor: " << gov.statusLine() << "\n";
+            }
+            return 0;
+        }
+
         if (std::strcmp(argv[i], "--capture-v08") == 0 && i + 1 < argc) {
             const std::string outDir = argv[i + 1];
             std::filesystem::create_directories(outDir);

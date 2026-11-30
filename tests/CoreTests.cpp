@@ -1,10 +1,12 @@
 #include "sakura/anime/AnimeDeepPipeline.hpp"
+#include "sakura/anime/HairCardsAndJiggle.hpp"
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/anime/WickedAnimeSystems.hpp"
 #include "sakura/core/Scene.hpp"
 #include "sakura/editor/PhosphorIcons.hpp"
 #include "sakura/editor/SakuraWalnutEditor.hpp"
 #include "sakura/editor/ViewportGizmoUndo.hpp"
+#include "sakura/engine/AdaptiveQuality.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AssetPackaging.hpp"
 #include "sakura/engine/AudioSystem.hpp"
@@ -1692,6 +1694,244 @@ void testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio() {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// v0.9.0 -- mobile-class hair (cards + jiggle bones) and adaptive quality
+// ---------------------------------------------------------------------------
+void testV090HairCardsJiggleAndAdaptiveQuality() {
+    using namespace sakura;
+
+    // --- 1. Tuning is stratified by mass --------------------------------------
+    const anime::JiggleTuning bangs = anime::jiggleTuningFor(anime::HairMassKind::Bangs);
+    const anime::JiggleTuning ponytail = anime::jiggleTuningFor(anime::HairMassKind::Ponytail);
+    const anime::JiggleTuning back = anime::jiggleTuningFor(anime::HairMassKind::LongBackHair);
+    require(bangs.stiffness > ponytail.stiffness && ponytail.stiffness > back.stiffness,
+            "hair tuning: stiffness must fall from bangs to long back hair");
+    require(bangs.restLengthMeters < ponytail.restLengthMeters && ponytail.restLengthMeters < back.restLengthMeters,
+            "hair tuning: long masses must be longer than bangs");
+    require(bangs.maxSwingDegrees < back.maxSwingDegrees,
+            "hair tuning: bangs must swing less than a long back mass");
+
+    // --- 2. LOD ladder --------------------------------------------------------
+    const anime::HairCardLod lod0 = anime::hairCardLodFor(0);
+    const anime::HairCardLod lod1 = anime::hairCardLodFor(1);
+    const anime::HairCardLod lod2 = anime::hairCardLodFor(2);
+    require(lod0.cardsAcross > lod1.cardsAcross && lod1.cardsAcross > lod2.cardsAcross,
+            "hair LOD: card count must fall with the LOD level");
+    require(lod0.segmentsAlong > lod1.segmentsAlong && lod1.segmentsAlong >= lod2.segmentsAlong,
+            "hair LOD: segment count must fall with the LOD level");
+    require(lod0.triangleBudget > lod1.triangleBudget && lod1.triangleBudget > lod2.triangleBudget,
+            "hair LOD: triangle budget must fall with the LOD level");
+    require(lod0.springsEnabled && !lod1.springsEnabled && !lod2.springsEnabled,
+            "hair LOD: springs belong to LOD0 only");
+
+    // --- 3. Card mesh ---------------------------------------------------------
+    anime::JiggleBoneChain chain;
+    chain.kind = anime::HairMassKind::Ponytail;
+    chain.jointCount = 3;
+    chain.initialize({0.0f, 1.45f, 0.0f}, {0.0f, -1.0f, 0.0f});
+    chain.simulate(1.0f / 60.0f, {0.0f, 1.45f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+
+    const anime::HairCardMesh mesh = anime::buildHairCardMesh(chain, 6, 4, 0.08f, 0.010f, 0.90f, 0.05f);
+    require(mesh.cardCount == 6, "hair mesh: card count mismatch");
+    require(mesh.triangleCount() == 6 * 4 * 2, "hair mesh: triangle count mismatch");
+    require(mesh.vertices.size() == static_cast<std::size_t>(6 * 4 * 4), "hair mesh: vertex count mismatch");
+    {
+        float minY = 1.0e9f, maxY = -1.0e9f, maxAbsX = 0.0f;
+        for (const auto& v : mesh.vertices) {
+            minY = std::min(minY, v.position.y);
+            maxY = std::max(maxY, v.position.y);
+            maxAbsX = std::max(maxAbsX, std::abs(v.position.x));
+            require(near(length(v.tangent), 1.0f, 1.0e-3f), "hair mesh: tangent must be unit length");
+            require(near(length(v.normal), 1.0f, 1.0e-3f), "hair mesh: normal must be unit length");
+        }
+        require(maxY <= 1.45f + 1.0e-3f, "hair mesh: the card root must not sit above the scalp");
+        require(minY >= 1.45f - chain.tuning.restLengthMeters - 0.05f,
+                "hair mesh: the card must not hang past the chain tip");
+        require(maxAbsX > 0.05f && maxAbsX < 0.30f, "hair mesh: lateral spread out of range");
+    }
+
+    // --- 4. Swing clamp -------------------------------------------------------
+    chain.initialize({0.0f, 1.45f, 0.0f}, {0.0f, -1.0f, 0.0f});
+    float maxSwingSeen = 0.0f;
+    for (int i = 0; i < 240; ++i) {
+        chain.simulate(1.0f / 60.0f, {0.0f, 1.45f, 0.0f}, {0.0f, -1.0f, 0.0f}, {6.5f, 0.0f, 0.0f});
+        maxSwingSeen = std::max(maxSwingSeen, chain.swingDegrees());
+    }
+    require(maxSwingSeen > 5.0f, "jiggle: a hard head motion must actually swing the chain");
+    require(maxSwingSeen <= chain.tuning.maxSwingDegrees + 1.0f,
+            "jiggle: swing must stay inside maxSwingDegrees");
+
+    // --- 5. Settles and sleeps ------------------------------------------------
+    for (int i = 0; i < 600; ++i) {
+        chain.simulate(1.0f / 60.0f, {0.0f, 1.45f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+    }
+    require(chain.isSleeping(), "jiggle: a still head must put the chain to sleep");
+    require(chain.swingDegrees() < 2.0f, "jiggle: the chain must settle back onto the rest direction");
+
+    // --- 6. Springs off is rigid (low tier) -----------------------------------
+    chain.simulate(1.0f / 60.0f, {0.0f, 1.45f, 0.0f}, {0.0f, -1.0f, 0.0f}, {8.0f, 0.0f, 0.0f}, false);
+    require(chain.swingDegrees() == 0.0f && chain.isSleeping(),
+            "jiggle: disabling springs must zero the swing (rigid fallback)");
+    require(near(chain.tip().y, 1.45f - chain.tuning.restLengthMeters, 1.0e-3f),
+            "jiggle: rigid fallback must keep the authored rest length");
+
+    // --- 7. Anisotropic lobe peaks perpendicular to the tangent ---------------
+    const Vec3 viewDir{0.0f, 0.0f, 1.0f};
+    const Vec3 lightDir{1.0f, 0.0f, 0.0f};            // H = normalize(V + L) = (0.707, 0, 0.707)
+    const float alongStrand = anime::hairAnisotropicSpecular({1.0f, 0.0f, 0.0f}, viewDir, lightDir, 32.0f);
+    const float acrossStrand = anime::hairAnisotropicSpecular({0.0f, 1.0f, 0.0f}, viewDir, lightDir, 32.0f);
+    require(acrossStrand > 0.98f, "hair shading: the highlight must peak when H is perpendicular to T");
+    require(acrossStrand > alongStrand + 0.20f, "hair shading: the lobe must fall away along the strand");
+    const float sharper = anime::hairAnisotropicSpecular({0.5f, 0.866f, 0.0f}, viewDir, lightDir, 140.0f);
+    const float broader = anime::hairAnisotropicSpecular({0.5f, 0.866f, 0.0f}, viewDir, lightDir, 16.0f);
+    require(broader > sharper, "hair shading: the low-frequency lobe must be wider than the primary");
+
+    // --- 8. CPU card rasteriser covers pixels ---------------------------------
+    {
+        renderer::ImageRGBA8 img{};
+        img.width = 320u;
+        img.height = 240u;
+        img.pixels.assign(static_cast<std::size_t>(img.width) * img.height * 4u, 0u);
+        const Mat4 vp = perspective(radians(45.0f), 320.0f / 240.0f, 0.05f, 20.0f) *
+                        lookAt({0.0f, 1.42f, 0.90f}, {0.0f, 1.18f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        anime::HairShadeParams params{};
+        const int shaded = anime::renderHairCardsOnto(img, mesh, vp, {0.0f, 1.42f, 0.90f}, params);
+        require(shaded > 200, "hair rasteriser: expected a covered card region");
+        bool lit = false;
+        for (std::size_t i = 0; i < img.pixels.size(); i += 4u) {
+            if (img.pixels[i] > 40u || img.pixels[i + 1] > 40u) { lit = true; break; }
+        }
+        require(lit, "hair rasteriser: shaded pixels must carry colour");
+    }
+
+    // --- 9. Quality ladder is monotonic --------------------------------------
+    for (int t = 1; t < static_cast<int>(QualityTier::Count); ++t) {
+        const auto& hi = scalersForTier(static_cast<QualityTier>(t - 1));
+        const auto& lo = scalersForTier(static_cast<QualityTier>(t));
+        require(lo.renderScale <= hi.renderScale, "quality ladder: render scale must not rise");
+        require(lo.shadowDistanceMeters <= hi.shadowDistanceMeters, "quality ladder: shadow distance must not rise");
+        require(lo.cascadeCount <= hi.cascadeCount, "quality ladder: cascades must not rise");
+        require(lo.foliageLodBias >= hi.foliageLodBias, "quality ladder: foliage bias must not fall");
+        require(lo.animationLod >= hi.animationLod, "quality ladder: animation LOD must not fall");
+        require(lo.particleDensity <= hi.particleDensity, "quality ladder: particle density must not rise");
+        require(lo.targetFps <= hi.targetFps, "quality ladder: target fps must not rise");
+        require(!(hi.supersample2x == false && lo.supersample2x), "quality ladder: SSAA must only switch off");
+    }
+    const auto& maxScalers = scalersForTier(QualityTier::Max);
+    require(near(maxScalers.shadowDistanceMeters, 80.0f) && maxScalers.supersample2x,
+            "quality ladder: MAX must ship the 80 m / SSAA configuration");
+    require(near(scalersForTier(QualityTier::Medium).shadowDistanceMeters, 50.0f),
+            "quality ladder: MEDIUM must ship the documented 50 m shadow distance");
+    require(scalersForTier(QualityTier::Critical).targetFps == 30 &&
+                !scalersForTier(QualityTier::Critical).hairSpringsEnabled,
+            "quality ladder: CRITICAL must drop to 30 fps and rigid hair");
+
+    // --- 10. Frame probe reports p95, not spikes -----------------------------
+    {
+        FrameTimeProbe probe(120u);
+        for (int i = 0; i < 100; ++i) probe.push(8.0);
+        probe.push(60.0); // a single spike must not drag the p95 to 60
+        require(probe.p95Ms() <= 9.0, "frame probe: one spike must not dominate the p95");
+        require(near(static_cast<float>(probe.maxMs()), 60.0f, 0.01f), "frame probe: max must expose the spike");
+    }
+
+    // --- 11. Governor: degrade fast, bottleneck aware -------------------------
+    {
+        AdaptiveQualityGovernor gov(QualityTier::Max);
+        gov.setBottleneck(PerformanceBottleneck::CpuBound);
+        auto feed = [&gov](double frameMs, int frames) {
+            for (int i = 0; i < frames; ++i) {
+                gov.beginFrame();
+                gov.endFrame(frameMs);
+                gov.update(1.0f / 60.0f);
+            }
+        };
+        feed(24.0, 60); // 1 s of p95 misses -> one confirmed step
+        require(gov.tier() == QualityTier::High, "governor: two bad samples must drop exactly one tier");
+        require(!gov.transitions().empty() &&
+                    gov.transitions().back().reason.find("cpu-bound") != std::string::npos,
+                "governor: a CPU bottleneck must be named in the transition reason");
+
+        feed(24.0, 420); // keep missing: dwell (5 s) then step again
+        require(static_cast<int>(gov.tier()) >= static_cast<int>(QualityTier::Medium),
+                "governor: sustained misses must keep stepping down");
+        require(gov.degradeCount() >= 2u, "governor: degrade counter must track the ladder");
+    }
+
+    // --- 12. Governor: recovery is slow and dwell-gated -----------------------
+    {
+        AdaptiveQualityGovernor gov(QualityTier::Low);
+        gov.notifyThermal(ThermalState::Nominal, 0.95f, -0.02f);
+        gov.setBottleneck(PerformanceBottleneck::GpuBound);
+        auto feed = [&gov](double frameMs, int frames) {
+            for (int i = 0; i < frames; ++i) {
+                gov.beginFrame();
+                gov.endFrame(frameMs);
+                gov.update(1.0f / 60.0f);
+            }
+        };
+        feed(8.5, 240); // 4 s of comfort: not enough dwell to climb
+        require(gov.tier() == QualityTier::Low, "governor: recovery must wait out the dwell window");
+        feed(8.5, 660); // 11 s more
+        require(gov.tier() < QualityTier::Low, "governor: sustained headroom must recover exactly one tier");
+        require(!gov.transitions().empty() && gov.transitions().front().atSeconds >= 9.5,
+                "governor: the first recovery must respect the 10 s dwell");
+        require(gov.recoverCount() >= 1u, "governor: recover counter must track the ladder");
+    }
+
+    // --- 13. Governor: proactive thermal step ---------------------------------
+    {
+        AdaptiveQualityGovernor gov(QualityTier::Max);
+        gov.notifyThermal(ThermalState::Fair, 0.50f, 0.20f); // rising trend + thin headroom
+        for (int i = 0; i < 12; ++i) {
+            gov.beginFrame();
+            gov.endFrame(10.0);
+            gov.update(1.0f / 60.0f);
+        }
+        require(gov.tier() == QualityTier::High, "governor: a rising thermal trend must pre-emptively cost a tier");
+        require(gov.transitions().back().reason.find("pre-emptive") != std::string::npos,
+                "governor: the proactive step must be labelled as pre-emptive");
+
+        gov.notifyThermal(ThermalState::Serious, 0.30f, 0.00f);
+        gov.beginFrame();
+        gov.endFrame(12.0);
+        gov.update(1.0f / 60.0f);
+        require(gov.tier() == QualityTier::Low, "governor: a serious thermal state must clamp straight to LOW");
+
+        gov.notifyThermal(ThermalState::Critical, 0.10f, 0.00f);
+        gov.beginFrame();
+        gov.endFrame(12.0);
+        gov.update(1.0f / 60.0f);
+        require(gov.tier() == QualityTier::Critical, "governor: a critical thermal state must clamp to CRITICAL");
+        require(gov.isThrottling(), "governor: serious/critical thermal states must report throttling");
+    }
+
+    // --- 14. Animation LOD gating --------------------------------------------
+    {
+        AdaptiveQualityGovernor gov(QualityTier::Max);
+        require(gov.shouldStepAnimation(1u) && gov.shouldStepAnimation(2u),
+                "governor: MAX must step animation every frame");
+        gov.forceTier(QualityTier::Critical);
+        require(gov.scalers().animationLod == 2, "governor: CRITICAL must use animation LOD 2");
+        require(gov.shouldStepAnimation(0u) && gov.shouldStepAnimation(3u) && !gov.shouldStepAnimation(1u),
+                "governor: animation LOD 2 must step every third frame");
+        require(gov.statusLine().find("CRITICAL") != std::string::npos,
+                "governor: status line must name the active tier");
+    }
+
+    // --- 15. The vertical slice drives the governor ---------------------------
+    {
+        ShrineArenaVerticalSlice slice;
+        require(slice.initialize(320, 180), "v0.9.0 slice failed to initialise");
+        for (int i = 0; i < 24; ++i) slice.stepFrame(1.0f / 60.0f);
+        require(slice.adaptiveQuality().frameIndex() >= 24u,
+                "vertical slice must advance the adaptive-quality governor every frame");
+        require(slice.adaptiveQuality().scalers().renderScale > 0.0f,
+                "vertical slice governor must expose live scalers");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1708,7 +1948,8 @@ int main() {
         testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline();
         testV070PlayableGame1VerticalSliceAndDualBackendRmlUi();
         testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio();
-        std::cout << "SakuraEngine v0.8.0 ALL tests passed (Unity URP 72-Node ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Humanoid/Input Retargeting & Multi-Track Timeline + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX)!\n";
+        testV090HairCardsJiggleAndAdaptiveQuality();
+        std::cout << "SakuraEngine v0.9.0 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

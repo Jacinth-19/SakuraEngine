@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.8.0 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.9.0 LANGUAGES C CXX)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
 option(SAKURA_BUILD_STUDIO_CLI "Build the multi-threaded C++20 reference renderer & showcase CLI" ON)
@@ -64,6 +64,7 @@ add_library(sakura_core
     src/core/Math.cpp
     src/core/Scene.cpp
     src/anime/VrmCharacterAsset.cpp
+    src/anime/HairCardsAndJiggle.cpp
     src/anime/WickedAnimeSystems.cpp
     src/anime/WickedAnimeRig.cpp
     src/anime/AnimeDeepPipeline.cpp
@@ -90,6 +91,7 @@ add_library(sakura_core
     src/engine/GameFlowAndPrefabs.cpp
     src/engine/VfxSpritesAndSunFlare.cpp
     src/engine/GtaNpcCrashAndPlatform.cpp
+    src/engine/AdaptiveQuality.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp
     src/vulkan/Vulkan13ModernRHI.cpp
@@ -138,6 +140,7 @@ add_library(sakura_walnut STATIC
     third_party/walnut/Walnut/Random.cpp
     third_party/walnut/Walnut/Input/Input.cpp
     src/editor/SakuraWalnutEditor.cpp
+    src/editor/HairAndQualityLabPanels.cpp
 )
 target_include_directories(sakura_walnut PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

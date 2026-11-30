@@ -1,9 +1,10 @@
-# SakuraEngine v0.8.0 — Anime 3D Game Engine & Studio IDE (72-Node Unity URP ShaderGraph + 4x4 Flipbook Sprite VFX & Optical Sun Flare + Unity #FF8C1A Selection Outline + Humanoid Retargeting / Multi-Track Timeline + GTA VI Living-World NPCs + Crash Email Reporter & Defold Multi-Platform Bundler)
+# SakuraEngine v0.9.0 — Anime 3D Game Engine & Studio IDE (Hair Cards + 2-4 Bone Jiggle Chains & Kajiya-Kay Hair Shading + Adaptive Thermal Quality Governor + 73-Node Unity URP ShaderGraph + 4x4 Flipbook Sprite VFX & Sun Flare + Unity #FF8C1A Selection Outline + Multi-Track Timeline + GTA VI Living-World NPCs + Crash Email Reporter & Defold Multi-Platform Bundler)
 
 ![SakuraEngine Live Production Showcase](docs/renders/00_sakura_live_showcase.gif)
 
-**SakuraEngine v0.8.0** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
+**SakuraEngine v0.9.0** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
 
+- **Mobile-Class Hair & Adaptive Quality (`v0.9.0`)**: alpha-clipped **hair cards** (no strand simulation, no blended transparency) built from 2–4 bone **jiggle chains** with stiffness/damping/swing clamping and idle sleep, shaded by a **Kajiya-Kay dual-lobe anisotropic highlight** (140 primary / 16 secondary, 0.45 wrap, 0.34 alpha clip); plus a **proactive, asymmetric Adaptive Quality governor** driven by a 120-frame **p95** probe that walks a monotonic MAX → HIGH → MEDIUM → LOW → CRITICAL ladder (render scale, SSAA, shadow distance 80→30 m, cascades, foliage bias, animation LOD 0→2, particle density) and never reloads an asset.
 - **Unity-URP Material Authoring & AAA Sprite VFX (`v0.8.0`)**:
   - **73-Node Unity URP ShaderGraph (`ShaderGraph` / `MaterialRegistry`)**: 10 category catalog (Input, Math, Procedural, Anime Stylized, Utility/Logic, URP Master Stacks), `ShaderBlackboardProperty` Blackboard (Color / Float / Texture with reference names, exposed ranges & material overrides), per-node inline previews, 8 Sci-Fi & Stylized presets (`SciFi_CyberHologramScanline`, `SciFi_PlasmaForcefieldHex`, `SciFi_PhaseDissolveTeleport`, `Nature_FireEmberFlipbook`, ...), real GLSL 450 Master-Stack code generation for **every** catalog node (no placeholder fallbacks), Unity-parity **input retargeting** + **"+ Add Input" master-stack slots**, a docked searchable **Node Library** tab, the new **`Sun Flare Glare`** node, and URP-style `MaterialAsset` entity assignment.
   - **13x 4x4 RGBA8 Flipbook Sprite Atlases, `FlipbookVfxEmitter` & `SunFlareSystem` (`VfxSpritesAndSunFlare`)**: procedurally baked `256x256` 16-frame atlases for fire / volumetric smoke / Sci-Fi plasma / sakura magic / shockwave sparks / fireball explosion / electric arc / dust puff / water crown splash / ember mote / katana slash arc / heal sparkles / lens glint with bilinear sub-UV frame blending, six `AaaVfxPreset` emitters (`CampfireFlameAndSmoke`, `ExplosionFireballShockwave`, `SakuraMysticVortex`, `SciFiPlasmaCoreAnomaly`, ...), and a Unity-URP-style optical lens flare (12-ray starburst, anamorphic streak, 5 chromatic hexagonal aperture ghosts, optional SceneBVH sun occlusion).
@@ -45,6 +46,30 @@ Foreground-verified 3D compositing: a ground-seated **campfire** (`CampfireFlame
 Every VFX sprite in the engine is **generated in code** (no downloaded textures): `VfxSpriteAtlasLibrary::generateAllAtlases()` bakes `256x256` RGBA8 4x4 flipbooks and exports them to `assets/textures/vfx/*.png`. This contact sheet samples four animation frames from each of the thirteen flipbooks — fire, volumetric smoke, Sci-Fi plasma core, sakura magic seal, shockwave & sparks, fireball explosion, electric arc, dust puff, water crown splash, ember mote, katana slash crescent, healing sparkles and lens glint — with Sci-Fi effects marked by a cyan accent and natural ones by sakura pink. Regenerate everything with `--capture-v08`.
 
 ![Procedural 4x4 Flipbook VFX Library](docs/renders/24_vfx_flipbook_library.png)
+
+---
+
+## `v0.9.0` Showcase — Hair Cards, Jiggle Bones & Adaptive Thermal Quality
+
+### 25. Hair-Card Lab beside the Adaptive Quality Governor (`1920x1080`)
+
+The new **Quality** workspace is two live panels. On the left the **Hair Cards & Jiggle**
+lab rasterises three simulated masses (a 4-joint long back mass, two 3-joint side locks and
+a 2-joint bang fringe) through `anime::buildHairCardMesh` + `anime::renderHairCardsOnto`:
+alpha-clipped cards with a procedural strand mask, a root→tip colour ramp, and the
+Kajiya-Kay dual-lobe highlight. The table underneath reports each mass's joint count, live
+swing angle (6.8° / 3.7° / 4.6° / 2.5° after a scripted gust), stiffness, card count and
+sleep state, and the LOD selector swaps the 14×6 card hero mesh for the 7×4 rigid or 2×2
+shell fallback. On the right the **Adaptive Quality** governor shows its full ladder
+(MAX→CRITICAL, with the documented 80 m → 50 m shadow distance), the live p95 frame graph,
+the three scripted scenarios and the transition log from the capture run —
+`MAX → HIGH` on sustained p95 misses, `HIGH → MEDIUM` pre-emptively on a rising thermal
+trend with thin headroom, and `MEDIUM → HIGH` only after the 10 s calm window.
+
+![Hair cards, jiggle bones and the Adaptive Quality governor](docs/renders/25_hair_cards_adaptive_quality.png)
+
+The research split (what TiMi has published vs what this implementation infers) is written
+out in [`docs/HAIR_AND_ADAPTIVE_QUALITY.md`](docs/HAIR_AND_ADAPTIVE_QUALITY.md).
 
 ---
 
@@ -138,10 +163,11 @@ Full **3-bounce Next-Event-Estimated (NEE) Monte Carlo Path Tracer** (`AnimePath
 
 | Capability | Subsystem, Headers & Shaders | Key Implementation Details |
 | :--- | :--- | :--- |
+| **0d. Hair Cards, Jiggle Bones & Adaptive Thermal Quality** | `HairCardsAndJiggle.hpp`, `AdaptiveQuality.hpp`, `HairAndQualityLabPanels.cpp` | `HairCardMesh` scalp-tiled alpha-clipped cards (14×6 hero, 7×4 rigid, 2×2 shell) with a Kajiya-Kay 140/16 dual-lobe highlight and 0.45 wrap; `JiggleBoneChain` spring-damper chains (2–4 joints, inextensible, swing-clamped, idle-sleeping); `AdaptiveQualityGovernor` with `FrameTimeProbe` p95 over 120 frames, proactive thermal trend stepping, asymmetric 2-sample/5 s degrade vs 3-sample/10 s recover hysteresis, bottleneck-aware reasons, and a monotonic five-tier scaler ladder. |
 | **0a. Unity URP ShaderGraph, Blackboard & `MaterialRegistry`** | `ShaderGraph.hpp`, `MaterialRegistry`, `SakuraWalnutEditor` Shader Graph tab | 72-node / 10-category URP catalog with `ShaderBlackboardProperty` Blackboard, per-node inline previews, cubic Bezier `imnodes` canvas, 8 Sci-Fi & Stylized presets, GLSL 450 Master-Stack codegen and URP-style material/entity assignment. |
 | **0b. 4x4 Flipbook Sprite VFX & Optical Sun Flare** | `VfxSpritesAndSunFlare.hpp`, `assets/textures/vfx/*.png` | Procedural `256x256` 16-frame RGBA8 atlases (fire / smoke / plasma / sakura / shockwave), `VfxSpriteAtlasLibrary::sampleFlipbookFrame` sub-UV blending, six `AaaVfxPreset` emitters, and a `SunFlareSystem` 12-ray starburst + anamorphic streak + 5 hexagonal aperture ghosts. |
 | **0c. Living-World NPC AI, Retargeting, Timeline, Crash & Platform Bundles** | `GtaNpcCrashAndPlatform.hpp` | `GtaViNpcSystem` (24h schedules, perception, panic contagion, Utility/GOAP, RVO + humanoid proxy crowds), `HumanoidAnimRetargeter` + `InputRetargeter`, multi-track `TimelineSequencer`, `CrashReporterSystem` (stacktrace JSON + RFC-5322 `.eml` outbox) and `DefoldPlatformBundler` + `ExternalIdeLauncher` + `ScenePresetManager`. |
-| **1. Walnut x `imnodes` Studio IDE, Phosphor Icons & `yaml-cpp` Assets** | `SakuraWalnutEditor.hpp`, `PhosphorIcons.hpp`, `ProfilerYaml.hpp`, `DialogueSystem.hpp` | Three dockable workspaces (**Main Scene Studio**, **ShaderGraph & Sequencer**, **Dialogue & RmlUi Suite**); **`imnodes`** node-graph editors for MToon/Kajiya ShaderGraphs and branching VN/JRPG Dialogue Graphs; 1,530 **Phosphor** icons (`Phosphor.ttf`); **`yaml-cpp` v0.8.0** serialization for `.sgraph.yaml`, dialogue `.yaml`, game database `.yaml`, and ArcSys timeline `.yaml`. |
+| **1. Walnut x `imnodes` Studio IDE, Phosphor Icons & `yaml-cpp` Assets** | `SakuraWalnutEditor.hpp`, `PhosphorIcons.hpp`, `ProfilerYaml.hpp`, `DialogueSystem.hpp` | Four dockable workspaces (**Main Scene Studio**, **ShaderGraph & Sequencer**, **Dialogue & RmlUi Suite**, **Quality**); **`imnodes`** node-graph editors for MToon/Kajiya ShaderGraphs and branching VN/JRPG Dialogue Graphs; 1,530 **Phosphor** icons (`Phosphor.ttf`); **`yaml-cpp` v0.8.0** serialization for `.sgraph.yaml`, dialogue `.yaml`, game database `.yaml`, and ArcSys timeline `.yaml`. |
 | **2. Tracy v0.11.1 Profiler & Live Docked Frame Flamegraph** | `ProfilerYaml.hpp`, `third_party/tracy` | Real **Tracy v0.11.1** client (`TRACY_ENABLE` + `TRACY_ON_DEMAND`) paired with **`SakuraFrameProfiler`** (`SAKURA_PROFILE_SCOPE` nested zone capture, 120-frame rolling histogram, and interactive color-coded ImGui flamegraph). |
 | **3. 8-Screen RmlUi 6.2 Game UI Suite <-> Lua 5.4 Bridge** | `RmlGameUiSuite.hpp`, `RmlUiSystem.hpp`, `LuaScripting.hpp`, `assets/ui/sakura_suite.rml` | Zero-FreeType `StbTrueTypeFontEngine` (`1024x512` atlas with ASCII + 55 Phosphor PUA icons); 8 full screens (`CombatHud`, `TitleStart`, `ChaptersBriefs`, `PauseSettings`, `CharacterInventory`, `DialogueVN`, `Credits`, `ExitConfirm`) with two-way `data-event-click` <-> **Lua 5.4** bindings (`OnRmlUiEvent`, `RmlSetScreen`, `RmlDispatch`, `SetEmotion`). |
 | **4. Deep Anime Pipeline: Topology Face SDF Baker, Jolt<->SpringBone & 3-Heroine VRM 1.0** | `AnimeDeepPipeline.hpp`, `VrmCharacterAsset.hpp`, `WickedAnimeRig.hpp`, `shaders/vrm.frag` | **`TopologyFaceSdfBaker`** ($O(W \cdot H)$ 2D Euclidean Distance Transform across 32 light angles over real VRM `FaceSkin` mesh topology); **`JoltSpringBoneBridge`** coupling Jolt v5 dynamic rigid bodies into VRM Verlet SpringBone colliders; **`ArcSysTimelineClip`** foreshortening & smear keyframes; **`VrmPartyDirector`** 3-heroine VRM 1.0 squad instancing + MToon 1.0 shading parity. |
@@ -159,7 +185,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -V
 
-# Export canonical YAML localization/input/scene configs & capture v0.8.0 Studio / URP ShaderGraph / Sprite-VFX showcases (21..23):
+# Capture the v0.9.0 hair-card + adaptive-quality lab (25):
+./build/SakuraWalnutEditor --capture-v09 docs/renders
+
+# Export canonical YAML localization/input/scene configs & capture v0.8.0 Studio / URP ShaderGraph / Sprite-VFX showcases (21..24):
 ./build/SakuraWalnutEditor --capture-v08 docs/renders
 
 # Export canonical YAML localization/input/scene configs & capture v0.7.0 Game #1 showcases (18..20):
@@ -201,6 +230,6 @@ shaders/                   GLSL 450/460 Vulkan 1.3 graphics, compute, task & mes
                            ddgi_probe_update.comp, pathtracer.comp, svgf_atrous.comp, vrs_classify.comp, post.frag)
 third_party/               Vulkan-Headers 1.3, volk, JoltPhysics v5, RmlUi 6.2, yaml-cpp 0.8, tracy v0.11.1,
                            imnodes, Walnut, ImGui, Lua 5.4.7, miniaudio, stb
-tests/                     automated unit & integration test suite (sakura_core_tests covering v0.1.0 through v0.8.0)
+tests/                     automated unit & integration test suite (sakura_core_tests covering v0.1.0 through v0.9.0)
 docs/renders/              animated showcase GIF (00) + 23 lossless showcase PNGs (01..23)
 ```

@@ -654,6 +654,8 @@ void SakuraEditorLayer::SetWorkspaceLayout(EditorWorkspaceLayout layout) {
         RefreshViewportRender();
     } else if (layout == EditorWorkspaceLayout::PlayableGame1Arena) {
         RefreshGame1ViewportRender();
+    } else if (layout == EditorWorkspaceLayout::HairAndAdaptiveQuality) {
+        RefreshHairLabRender();
     }
 }
 
@@ -1165,6 +1167,7 @@ void SakuraEditorLayer::RenderMainMenuBar() {
     drawWorkspacePill(ICON_PH_GAME_CONTROLLER " Game",EditorWorkspaceLayout::PlayableGame1Arena);
     drawWorkspacePill(ICON_PH_SHARE_NETWORK " Shader Graph", EditorWorkspaceLayout::ShaderGraphAndSequencer);
     drawWorkspacePill(ICON_PH_CHAT_CIRCLE_DOTS " Dialogue",  EditorWorkspaceLayout::DialogueAndUiSuite);
+    drawWorkspacePill(ICON_PH_GAUGE " Quality", EditorWorkspaceLayout::HairAndAdaptiveQuality);
 
     if (ImGui::SmallButton(ICON_PH_SLIDERS_HORIZONTAL " Settings")) {
         showProjectSettingsWindow_ = !showProjectSettingsWindow_;
@@ -1178,7 +1181,7 @@ void SakuraEditorLayer::RenderMainMenuBar() {
     if (rightOffset > centerStart + 430.0f) {
         ImGui::SameLine(rightOffset);
         ImGui::TextColored(ImVec4(0.96f, 0.68f, 0.84f, 1.0f),
-                           ICON_PH_FLOWER_LOTUS " Sakura Studio v0.8.0");
+                           ICON_PH_FLOWER_LOTUS " Sakura Studio v0.9.0");
     }
 }
 
@@ -1230,6 +1233,13 @@ void SakuraEditorLayer::BuildDockLayout() {
         ImGui::DockBuilderDockWindow("Dialogue Graph", dockMain);
         ImGui::DockBuilderDockWindow("Scene", dockRight);
         ImGui::DockBuilderDockWindow("Console", dockBottom);
+    } else if (layoutMode_ == EditorWorkspaceLayout::HairAndAdaptiveQuality) {
+        ImGuiID dockMain = dockspaceId;
+        ImGuiID dockRight = 0;
+        ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.44f, &dockRight, &dockMain);
+
+        ImGui::DockBuilderDockWindow("Hair Cards & Jiggle", dockMain);
+        ImGui::DockBuilderDockWindow(ICON_PH_GAUGE " Adaptive Quality", dockRight);
     } else {
         ImGuiID dockMain = dockspaceId;
         ImGuiID dockBottom = 0, dockRight = 0;
@@ -1280,6 +1290,12 @@ void SakuraEditorLayer::OnUIRender() {
         DrawDialogueGraphPanel();
         DrawViewportPanel();
         DrawConsoleAndLuaPanel();
+    } else if (layoutMode_ == EditorWorkspaceLayout::HairAndAdaptiveQuality) {
+        DrawHairCardsLabPanel();
+        DrawAdaptiveQualityPanel();
+        if (justBuiltDock) {
+            ImGui::SetWindowFocus(ICON_PH_GAUGE " Adaptive Quality");
+        }
     } else {
         DrawGame1ArenaViewportPanel();
         DrawGame1SystemsInspectorPanel();
