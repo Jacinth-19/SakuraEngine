@@ -210,10 +210,23 @@ struct LivingWorldNpc {
     std::string activeBarkText = "The cherry blossoms are peaceful today.";
 };
 
+// GTA VI-style witness / wanted escalation. Crimes are only known to the authorities when a
+// living NPC actually witnesses them, exactly the "witness-then-report" loop Rockstar described.
+struct CrimeReport {
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    std::uint32_t witnessId = 0u;
+    std::string witnessName;
+    float severity = 0.0f;       // [0..1] how serious the witnessed act was
+    float secondsAgo = 0.0f;
+    bool calledAuthorities = false; // witness reached for a phone / shrine sentinel
+    std::string suspectDescription = "Pink kimono, drawn katana"; // modular suspect profile tokens
+};
+
 class GtaViNpcSystem {
 public:
     float timeOfDayHours = 16.5f; // [0..24), e.g. 16.5 = 4:30 PM Golden Hour
     bool isRaining = false;
+    float wantedDecayPerSecond = 0.055f; // stars cool down when nobody keeps calling it in
 
     void populateDefaultShrineTownPlaza();
     std::uint32_t spawnNpc(const std::string& name, GtaNpcArchetype archetype, Vec3 startPos);
@@ -228,10 +241,25 @@ public:
     const std::vector<LivingWorldNpc>& npcs() const noexcept { return npcs_; }
     std::vector<LivingWorldNpc>& npcsMut() noexcept { return npcs_; }
 
+    // --- Witness / wanted escalation (GTA VI parity) ---
+    // Explicit "someone saw it and called it in" report, used by gameplay code and the editor.
+    std::uint32_t reportCrime(const Vec3& crimePos, std::uint32_t witnessId, float severity);
+    int wantedLevel() const noexcept { return wantedLevel_; }              // 0..5 stars
+    bool policeResponding() const noexcept { return policeResponseTimer_ > 0.0f; }
+    float policeResponseTimer() const noexcept { return policeResponseTimer_; }
+    std::size_t witnessCount() const noexcept { return witnessReports_.size(); }
+    const std::vector<CrimeReport>& crimeReports() const noexcept { return witnessReports_; }
+    Vec3 lastCrimeScene() const noexcept { return lastCrimeScene_; }
+
 private:
     Vec3 scheduledTargetFor(const LivingWorldNpc& npc) const noexcept;
     std::vector<LivingWorldNpc> npcs_;
     std::uint32_t nextNpcId_ = 1u;
+    std::vector<CrimeReport> witnessReports_;
+    Vec3 lastCrimeScene_{0.0f, 0.0f, 0.0f};
+    int wantedLevel_ = 0;
+    float policeResponseTimer_ = 0.0f;
+    float wantedHeat_ = 0.0f; // continuous accumulator that maps onto the 0..5 star ladder
 };
 
 // ============================================================================

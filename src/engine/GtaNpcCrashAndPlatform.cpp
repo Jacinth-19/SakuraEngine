@@ -402,7 +402,31 @@ std::uint32_t GtaViNpcSystem::spawnNpc(const std::string& name, GtaNpcArchetype 
     return npcs_.back().id;
 }
 
+std::uint32_t GtaViNpcSystem::reportCrime(const Vec3& crimePos, std::uint32_t witnessId, float severity) {
+    CrimeReport rep{};
+    rep.position = crimePos;
+    rep.severity = clamp(severity, 0.0f, 1.0f);
+    rep.witnessId = witnessId;
+    rep.calledAuthorities = true;
+    for (const auto& npc : npcs_) {
+        if (npc.id == witnessId) {
+            rep.witnessName = npc.name;
+            break;
+        }
+    }
+    if (rep.witnessName.empty()) rep.witnessName = "Unknown Witness";
+    lastCrimeScene_ = crimePos;
+    witnessReports_.push_back(rep);
+
+    // More/severer witnesses climb the 0..5 star ladder; each report also wakes the responders.
+    wantedHeat_ = clamp(wantedHeat_ + 0.85f + rep.severity * 2.1f, 0.0f, 5.6f);
+    wantedLevel_ = static_cast<int>(clamp(wantedHeat_, 0.0f, 5.0f));
+    policeResponseTimer_ = std::max(policeResponseTimer_, 22.0f + rep.severity * 18.0f);
+    return static_cast<std::uint32_t>(witnessReports_.size());
+}
+
 void GtaViNpcSystem::broadcastStimulus(const WorldStimulusEvent& ev) {
+    std::vector<std::uint32_t> witnessesThisEvent;
     for (auto& npc : npcs_) {
         const float dist = length(npc.position - ev.position);
         if (dist > ev.acousticRadius) continue;
@@ -432,6 +456,20 @@ void GtaViNpcSystem::broadcastStimulus(const WorldStimulusEvent& ev) {
                 npc.activeGoapGoal = "EvacuateToSafeShelter";
                 npc.activeBarkText = "Stay back! Someone call the shrine sentinels!";
             }
+            // A civilian that is not already fleeing will reach for a phone and call it in
+            // (GTA VI witness-based policing). Guards/ronin respond in person instead.
+            const bool citizen = npc.archetype != GtaNpcArchetype::TownGuard &&
+                                 npc.archetype != GtaNpcArchetype::WanderingRonin;
+            const Vec3 toEvent = ev.position - npc.position;
+            const float eventDist = length(toEvent);
+            const bool seesIt = eventDist < 3.0f ||
+                                dot(npc.forward, toEvent * (1.0f / std::max(0.001f, eventDist))) > 0.1f;
+            if (citizen && seesIt && ev.threatLevel >= 0.35f && dist < ev.acousticRadius * 0.85f) {
+                npc.emotion = (npc.fearLevel > 0.55f) ? GtaNpcEmotionState::PanickedFleeing
+                                                      : GtaNpcEmotionState::RecordingOrPointing;
+                npc.activeBarkText = "I am calling the shrine sentinels right now, they will find you!";
+                witnessesThisEvent.push_back(npc.id);
+            }
         } else if (ev.kind == WorldStimulusEvent::Kind::VfxSpectacle) {
             npc.curiosityLevel = clamp(npc.curiosityLevel + 0.80f * falloff, 0.0f, 1.0f);
             if (npc.fearLevel < 0.4f) {
@@ -446,6 +484,21 @@ void GtaViNpcSystem::broadcastStimulus(const WorldStimulusEvent& ev) {
             npc.emotion = GtaNpcEmotionState::SocialChatting;
             npc.activeGoapGoal = "GreetTraveler";
             npc.activeBarkText = "Welcome to Sakura Highlands, traveler!";
+        }
+    }
+
+    // File one crime report per event (the closest witness is the one who speaks) so the wanted
+    // meter tracks *observed* violence instead of the engine magically knowing about it.
+    if (!witnessesThisEvent.empty()) {
+        reportCrime(ev.position, witnessesThisEvent.front(), ev.threatLevel);
+        for (std::size_t i = 1; i < witnessesThisEvent.size(); ++i) {
+            CrimeReport extra = witnessReports_.back();
+            extra.witnessId = witnessesThisEvent[i];
+            for (const auto& npc : npcs_) {
+                if (npc.id == witnessesThisEvent[i]) { extra.witnessName = npc.name; break; }
+            }
+            extra.severity *= 0.55f;
+            witnessReports_.push_back(extra);
         }
     }
 }
@@ -465,6 +518,21 @@ Vec3 GtaViNpcSystem::scheduledTargetFor(const LivingWorldNpc& npc) const noexcep
 void GtaViNpcSystem::update(float dtSeconds, Vec3 playerWorldPos, bool playerWeaponDrawn) {
     const float dt = clamp(dtSeconds, 0.0f, 0.1f);
     timeOfDayHours = std::fmod(timeOfDayHours + dt * 0.02f, 24.0f);
+
+    // Wanted heat cools down when nothing new is called in; responders eventually go home.
+    wantedHeat_ = std::max(0.0f, wantedHeat_ - dt * wantedDecayPerSecond);
+    wantedLevel_ = static_cast<int>(clamp(wantedHeat_, 0.0f, 5.0f));
+    policeResponseTimer_ = std::max(0.0f, policeResponseTimer_ - dt);
+    for (auto& rep : witnessReports_) rep.secondsAgo += dt;
+
+    // Law-enforcement archetypes converge on the last reported crime scene while responders are up.
+    if (policeResponseTimer_ > 0.0f) {
+        for (auto& npc : npcs_) {
+            if (npc.archetype != GtaNpcArchetype::TownGuard) continue;
+            npc.activeGoapGoal = "RespondToReportedCrime";
+            npc.gazeTarget = lastCrimeScene_ + Vec3{0.0f, 1.2f, 0.0f};
+        }
+    }
 
     // Phase A: Vision Cone Perception & Rockstar Social Emotion Contagion across nearby NPCs!
     for (std::size_t i = 0; i < npcs_.size(); ++i) {

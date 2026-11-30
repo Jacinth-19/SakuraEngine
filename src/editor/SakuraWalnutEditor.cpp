@@ -1,5 +1,7 @@
 #include "sakura/editor/SakuraWalnutEditor.hpp"
 
+#include <cctype>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1779,7 +1781,7 @@ void SakuraEditorLayer::DrawAssetBrowserPanel() {
     }
     ImGui::SameLine( std::max(440.0f, ImGui::GetWindowWidth() - 185.0f) );
     ImGui::SetNextItemWidth(115.0f);
-    ImGui::SliderFloat("##ThumbZoom", &editorPrefs_.assetThumbnailSize, 52.0f, 148.0f, "Size %.0fpx");
+    ImGui::SliderFloat("##ThumbZoom", &editorPrefs_.assetThumbnailSize, 52.0f, 148.0f, "%.0f px");
     if (ImGui::IsItemHovered() && std::abs(ImGui::GetIO().MouseWheel) > 0.01f) {
         editorPrefs_.assetThumbnailSize = clamp(editorPrefs_.assetThumbnailSize + ImGui::GetIO().MouseWheel * 10.0f, 52.0f, 148.0f);
     }
@@ -2023,8 +2025,10 @@ void SakuraEditorLayer::DrawShaderGraphPanel() {
     const float previewW = 215.0f;
     const float canvasW = std::max(240.0f, avail.x - blackboardW - previewW - 16.0f);
 
-    // Left Pane: Unity Shader Graph Blackboard!
+    // Left Pane: Unity Shader Graph Blackboard + docked searchable Node Library
     ImGui::BeginChild("UrpBlackboardPane", ImVec2(blackboardW, avail.y), ImGuiChildFlags_Borders);
+    ImGui::BeginTabBar("##GraphLeftTabs");
+    const bool blackboardTabOpen = ImGui::BeginTabItem("Blackboard");
     ImGui::TextColored(ImVec4(0.58f, 0.88f, 1.0f, 1.0f), "Blackboard");
     ImGui::TextDisabled("%s", graph.name.c_str());
     if (ImGui::SmallButton("+ Color")) {
@@ -2059,6 +2063,49 @@ void SakuraEditorLayer::DrawShaderGraphPanel() {
         }
         ImGui::PopID();
     }
+    if (blackboardTabOpen) ImGui::EndTabItem();
+
+    // Node Library tab: always-visible, searchable Unity-style "Create Node" palette.
+    const bool libraryTabOpen = ImGui::BeginTabItem("Node Library");
+    if (libraryTabOpen) {
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##LibSearch", "Search nodes...", nodeSearchBuf_, sizeof(nodeSearchBuf_));
+    ImGui::TextDisabled("%zu URP nodes", ShaderGraph::allUrpNodeCatalog().size());
+    ImGui::BeginChild("NodeLibraryScroll", ImVec2(0.0f, 0.0f));
+    for (int cat = 0; cat <= static_cast<int>(ShaderNodeCategory::MasterStack); ++cat) {
+        const auto catEnum = static_cast<ShaderNodeCategory>(cat);
+        bool anyInCategory = false;
+        for (const auto& entry : ShaderGraph::allUrpNodeCatalog()) {
+            if (entry.category != catEnum) continue;
+            if (nodeSearchBuf_[0] != '\0' && std::string(entry.displayName).find(nodeSearchBuf_) == std::string::npos) continue;
+            anyInCategory = true;
+            break;
+        }
+        if (!anyInCategory) continue;
+        if (ImGui::TreeNodeEx(shaderNodeCategoryName(catEnum), ImGuiTreeNodeFlags_DefaultOpen)) {
+            for (const auto& entry : ShaderGraph::allUrpNodeCatalog()) {
+                if (entry.category != catEnum) continue;
+                if (nodeSearchBuf_[0] != '\0' && std::string(entry.displayName).find(nodeSearchBuf_) == std::string::npos) continue;
+                ImGui::PushID(static_cast<int>(entry.type));
+                if (ImGui::Selectable(entry.displayName)) {
+                    const float spawnX = 260.0f + static_cast<float>(graph.nodes().size() % 5u) * 22.0f;
+                    const float spawnY = 150.0f + static_cast<float>(graph.nodes().size() % 7u) * 26.0f;
+                    const std::uint32_t newId = graph.addNode(entry.type, spawnX, spawnY);
+                    ImNodes::SetCurrentContext(shaderImNodesCtx_);
+                    ImNodes::SetNodeGridSpacePos(static_cast<int>(newId), ImVec2(spawnX, spawnY));
+                    RefreshShaderPreview();
+                    RefreshViewportRender();
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.tooltip);
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
     ImGui::EndChild();
 
     ImGui::SameLine();
@@ -2112,6 +2159,19 @@ void SakuraEditorLayer::DrawShaderGraphPanel() {
             ImNodes::EndInputAttribute();
             ImNodes::PopColorStyle();
         }
+        if (ShaderGraph::isMasterNodeType(n.type)) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.95f, 0.52f, 0.14f, 0.85f));
+            const std::string addInputLabel = "+ Add Input##addin" + std::to_string(n.id);
+            if (ImGui::SmallButton(addInputLabel.c_str())) {
+                graph.addMasterInput(n.id, "Input " + std::to_string(n.inputs.size()),
+                                     ShaderPinType::Vec3, {0.0f, 0.0f, 0.0f, 1.0f});
+                RefreshShaderPreview();
+            }
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Unity-style 'Add Input': grows this master stack with a new slot");
+            }
+        }
         for (const auto& outp : n.outputs) {
             ImNodes::PushColorStyle(ImNodesCol_Pin, pinTypeColor(outp.type));
             ImNodes::BeginOutputAttribute(static_cast<int>(outp.id), ImNodesPinShape_QuadFilled);
@@ -2163,7 +2223,11 @@ void SakuraEditorLayer::DrawShaderGraphPanel() {
                 if (static_cast<int>(n.inputs[k].id) == endAttr) { tn = n.id; tp = static_cast<std::uint32_t>(k); }
             }
         }
-        if (fn != 0u && tn != 0u && graph.connect(fn, fp, tn, tp)) {
+        // Unity-parity retargeting: dropping onto an occupied input re-points that input instead of
+        // silently leaving a stale duplicate link behind.
+        const bool retargeted = (fn != 0u && tn != 0u) && graph.hasIncomingLink(tn, tp) &&
+                                graph.retargetInput(tn, tp, fn, fp);
+        if (retargeted || (fn != 0u && tn != 0u && graph.connect(fn, fp, tn, tp))) {
             RefreshShaderPreview();
             RefreshViewportRender();
         }
@@ -2401,13 +2465,23 @@ void SakuraEditorLayer::DrawGame1ArenaViewportPanel() {
             [this](const std::string& k, const std::string& fb) { return game1Slice_.localization().get(k, fb); });
         RefreshGame1ViewportRender();
     };
-    if (ImGui::SmallButton("EN")) switchLang("en");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("JA")) switchLang("ja");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("ES")) switchLang("es");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("FR")) switchLang("fr");
+    // Single language dropdown (nine shipped tables) keeps the combat toolbar uncluttered.
+    {
+        std::string active = game1Slice_.localization().activeLanguage();
+        for (char& ch : active) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        ImGui::SetNextItemWidth(74.0f);
+        if (ImGui::BeginCombo("##GameLanguage", active.c_str())) {
+            for (const std::string& lang : game1Slice_.localization().availableLanguages()) {
+                std::string label = lang;
+                for (char& ch : label) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                if (ImGui::Selectable(label.c_str(), game1Slice_.localization().activeLanguage() == lang)) {
+                    switchLang(lang.c_str());
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Localization language (9 tables shipped)");
+    }
     ImGui::SameLine();
     if (ImGui::Checkbox("Hitboxes", &game1Slice_.drawHitboxHurtboxGizmos)) RefreshGame1ViewportRender();
     ImGui::SameLine();
@@ -2490,7 +2564,18 @@ void SakuraEditorLayer::DrawGame1SystemsInspectorPanel() {
                             "Saved arena prefab state to assets/scenes/shrine_arena_wave1.yaml", simTime_);
     }
 
-    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "4. EventBus Timeline");
+    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "4. Living World NPCs & Witness Response");
+    ImGui::BulletText("Citizens: %zu  |  Wanted: %d star(s)  |  Witness reports: %zu  |  Police: %s",
+                      gtaNpcs_.npcs().size(), gtaNpcs_.wantedLevel(),
+                      gtaNpcs_.witnessCount(),
+                      gtaNpcs_.policeResponding() ? "RESPONDING" : "PATROL");
+    if (gtaNpcs_.witnessCount() > 0u) {
+        const auto& lastRep = gtaNpcs_.crimeReports().back();
+        ImGui::BulletText("Last report: %s left a description ('%s')",
+                          lastRep.witnessName.c_str(), lastRep.suspectDescription.c_str());
+    }
+
+    ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "5. EventBus Timeline");
     ImGui::TextDisabled("Total Published: %llu",
                         static_cast<unsigned long long>(game1Slice_.eventBus().totalPublishedCount()));
     const auto& hist = game1Slice_.eventBus().recentHistory();

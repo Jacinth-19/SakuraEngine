@@ -127,6 +127,7 @@ enum class ShaderNodeType : std::uint32_t {
     URPLitMaster = 69,
     URPUnlitMaster = 70,
     SciFiHologramMaster = 71,
+    SunFlareGlare = 72,   // URP-style optical sun-flare glare/starburst node (tint + intensity -> glare)
 };
 
 struct UrpNodeCatalogEntry {
@@ -207,6 +208,17 @@ public:
     const ShaderBlackboardProperty* findBlackboardProperty(const std::string& nameOrRef) const noexcept;
 
     bool connect(std::uint32_t fromNode, std::uint32_t fromPinIdx, std::uint32_t toNode, std::uint32_t toPinIdx);
+
+    // Unity-parity link editing: "retargeting" re-points an already-connected input to a new source
+    // (one link per input), and "Add Input" grows the master stack with a brand new input slot.
+    bool retargetInput(std::uint32_t toNode, std::size_t toPinIdx,
+                       std::uint32_t newFromNode, std::size_t newFromPinIdx);
+    std::uint32_t addMasterInput(std::uint32_t masterNodeId, const std::string& pinName,
+                                 ShaderPinType type, Vec4 defaultValue = {0.0f, 0.0f, 0.0f, 1.0f});
+    std::uint32_t addMasterOutput(std::uint32_t masterNodeId, const std::string& pinName, ShaderPinType type);
+    bool hasIncomingLink(std::uint32_t toNode, std::size_t toPinIdx) const noexcept;
+    std::uint32_t incomingSourceNode(std::uint32_t toNode, std::size_t toPinIdx) const noexcept;
+    static bool isMasterNodeType(ShaderNodeType type) noexcept;
     bool disconnectTo(std::uint32_t toNode, std::uint32_t toPinIdx);
     void clear() noexcept {
         nodes_.clear();

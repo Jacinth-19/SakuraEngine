@@ -239,6 +239,7 @@ const std::vector<UrpNodeCatalogEntry>& ShaderGraph::allUrpNodeCatalog() {
         {ShaderNodeType::URPLitMaster,     ShaderNodeCategory::MasterStack,     "URP Lit Master Stack",  "Unity URP Lit Vertex + Fragment Master Stack"},
         {ShaderNodeType::URPUnlitMaster,   ShaderNodeCategory::MasterStack,     "URP Unlit Master Stack","Emissive/VFX Unlit Master Stack"},
         {ShaderNodeType::SciFiHologramMaster,ShaderNodeCategory::MasterStack,   "Sci-Fi Hologram Master","Scanline + Fresnel + Alpha Clip Hologram Stack"},
+        {ShaderNodeType::SunFlareGlare,      ShaderNodeCategory::Artistic,      "Sun Flare Glare",       "Optical sun-flare core + 6-point starburst + anamorphic streak (screen space)"},
         {ShaderNodeType::AnimeToonMaster,  ShaderNodeCategory::MasterStack,     "Anime MToon Master",    "Stylized Toon + Rim + Outline Master"},
         {ShaderNodeType::PBRMaster,        ShaderNodeCategory::MasterStack,     "PBR Surface Master",    "Metallic/Roughness PBR Master"},
     };
@@ -751,6 +752,12 @@ std::uint32_t ShaderGraph::addNode(ShaderNodeType type, float x, float y, const 
         inPin("Rim Glow", ShaderPinType::Vec3, {0.95f, 0.28f, 0.92f, 1.0f});
         inPin("Alpha", ShaderPinType::Float, {0.82f, 0.0f, 0.0f, 1.0f});
         break;
+    case ShaderNodeType::SunFlareGlare:
+        n.title = "Sun Flare Glare";
+        n.param0 = {1.0f, 0.86f, 0.62f, 1.0f}; // flare tint
+        inPin("Intensity", ShaderPinType::Float, {0.90f, 0.0f, 0.0f, 1.0f});
+        outPin("Glare", ShaderPinType::Vec3);
+        break;
     }
 
     if (!customTitle.empty()) {
@@ -758,6 +765,86 @@ std::uint32_t ShaderGraph::addNode(ShaderNodeType type, float x, float y, const 
     }
     nodes_.push_back(std::move(n));
     return nodes_.back().id;
+}
+
+bool ShaderGraph::isMasterNodeType(ShaderNodeType type) noexcept {
+    switch (type) {
+    case ShaderNodeType::AnimeToonMaster:
+    case ShaderNodeType::PBRMaster:
+    case ShaderNodeType::URPLitMaster:
+    case ShaderNodeType::URPUnlitMaster:
+    case ShaderNodeType::SciFiHologramMaster:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ShaderGraph::hasIncomingLink(std::uint32_t toNode, std::size_t toPinIdx) const noexcept {
+    const ShaderNode* dst = findNode(toNode);
+    if (dst == nullptr || toPinIdx >= dst->inputs.size()) return false;
+    const std::uint32_t pinId = dst->inputs[toPinIdx].id;
+    for (const ShaderLink& l : links_) {
+        if (l.toNode == toNode && l.toPin == pinId) return true;
+    }
+    return false;
+}
+
+std::uint32_t ShaderGraph::incomingSourceNode(std::uint32_t toNode, std::size_t toPinIdx) const noexcept {
+    const ShaderNode* dst = findNode(toNode);
+    if (dst == nullptr || toPinIdx >= dst->inputs.size()) return 0u;
+    const std::uint32_t pinId = dst->inputs[toPinIdx].id;
+    for (const ShaderLink& l : links_) {
+        if (l.toNode == toNode && l.toPin == pinId) return l.fromNode;
+    }
+    return 0u;
+}
+
+bool ShaderGraph::retargetInput(std::uint32_t toNode, std::size_t toPinIdx,
+                                std::uint32_t newFromNode, std::size_t newFromPinIdx) {
+    // Unity Shader Graph "retargeting": dropping a wire onto an occupied input replaces the old
+    // source instead of silently stacking a second link on the same slot.
+    const ShaderNode* dst = findNode(toNode);
+    if (dst == nullptr || toPinIdx >= dst->inputs.size()) return false;
+    const ShaderNode* src = findNode(newFromNode);
+    if (src == nullptr || newFromPinIdx >= src->outputs.size()) return false;
+
+    const std::uint32_t pinId = dst->inputs[toPinIdx].id;
+    const std::vector<ShaderLink> before = links_;
+    links_.erase(std::remove_if(links_.begin(), links_.end(),
+                                [&](const ShaderLink& l) { return l.toNode == toNode && l.toPin == pinId; }),
+                 links_.end());
+    links_.push_back(ShaderLink{nextId_++, newFromNode, src->outputs[newFromPinIdx].id, toNode, pinId});
+
+    std::vector<std::uint32_t> order;
+    if (!topologicalSort(order)) {
+        links_ = before; // revert on cycle
+        return false;
+    }
+    return true;
+}
+
+std::uint32_t ShaderGraph::addMasterInput(std::uint32_t masterNodeId, const std::string& pinName,
+                                          ShaderPinType type, Vec4 defaultValue) {
+    // Unity "Add Input" on the master stack: grows the master node with a fresh input slot.
+    for (ShaderNode& n : nodes_) {
+        if (n.id != masterNodeId) continue;
+        if (!isMasterNodeType(n.type)) return 0u;
+        n.inputs.push_back(ShaderPin{nextId_++, pinName.empty() ? ("Input " + std::to_string(n.inputs.size())) : pinName,
+                                     type, false, defaultValue});
+        return n.inputs.back().id;
+    }
+    return 0u;
+}
+
+std::uint32_t ShaderGraph::addMasterOutput(std::uint32_t masterNodeId, const std::string& pinName, ShaderPinType type) {
+    for (ShaderNode& n : nodes_) {
+        if (n.id != masterNodeId) continue;
+        if (!isMasterNodeType(n.type)) return 0u;
+        n.outputs.push_back(ShaderPin{nextId_++, pinName.empty() ? "Out" : pinName, type, true, {}});
+        return n.outputs.back().id;
+    }
+    return 0u;
 }
 
 const ShaderNode* ShaderGraph::findNode(std::uint32_t id) const noexcept {
@@ -1417,6 +1504,20 @@ Vec4 ShaderGraph::evaluateSurface(const ShaderEvalContext& ctx) const {
                 (alpha < clipTh) ? 0.0f : alpha};
             break;
         }
+        case ShaderNodeType::SunFlareGlare: {
+            // Screen-space optical glare: hot core + 6-point starburst + anamorphic streak.
+            const float intensity = readInput(n, 0).x;
+            const float dx = ctx.screenUV.x - 0.5f;
+            const float dy = ctx.screenUV.y - 0.5f;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            const float core = std::exp(-dist * dist * 14.0f);
+            const float star = std::pow(std::max(0.0f, std::cos(std::atan2(dy, dx) * 6.0f + ctx.time * 0.2f)), 24.0f) *
+                               std::exp(-dist * 3.0f);
+            const float streak = std::exp(-std::abs(dy) * 120.0f) * std::exp(-std::abs(dx) * 2.0f);
+            const float glare = (core + star * 0.8f + streak * 0.5f) * intensity;
+            writeOut(n, 0, {n.param0.x * glare, n.param0.y * glare, n.param0.z * glare, 1.0f});
+            break;
+        }
         case ShaderNodeType::SciFiHologramMaster: {
             const Vec4 tint = readInput(n, 0);
             const float grid = saturate(readInput(n, 1).x);
@@ -1447,6 +1548,21 @@ std::string ShaderGraph::compileToGLSL() const {
     glsl << "layout(location = 3) in vec3 vWorldPos;\n";
     glsl << "layout(location = 0) out vec4 outFragColor;\n";
     glsl << "layout(push_constant) uniform GraphParams { vec3 uLightDir; float uTime; } pc;\n";
+    // Self-contained procedural helpers so exported GLSL matches the software evaluator exactly.
+    glsl << "float sk_hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n";
+    glsl << "float sk_noise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);\n";
+    glsl << "  return mix(mix(sk_hash(i), sk_hash(i + vec2(1.0, 0.0)), u.x),\n";
+    glsl << "             mix(sk_hash(i + vec2(0.0, 1.0)), sk_hash(i + vec2(1.0, 1.0)), u.x), u.y); }\n";
+    glsl << "float sk_fbm(vec2 p) { float s = 0.0; float a = 0.5;\n";
+    glsl << "  for (int i = 0; i < 4; ++i) { s += a * sk_noise(p); p = p * 2.02 + vec2(3.7, -1.3); a *= 0.5; } return clamp(s, 0.0, 1.0); }\n";
+    glsl << "vec3 sk_rgb2hsv(vec3 c) { vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);\n";
+    glsl << "  vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));\n";
+    glsl << "  vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));\n";
+    glsl << "  float d = q.x - min(q.w, q.y); float e = 1.0e-10;\n";
+    glsl << "  return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x); }\n";
+    glsl << "vec3 sk_hsv2rgb(vec3 c) { vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);\n";
+    glsl << "  return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y); }\n";
+    glsl << "vec2 sk_polar(vec2 uv) { vec2 d = uv - 0.5; return vec2(length(d) * 2.0, atan(d.y, d.x) / 6.2831853 + 0.5); }\n";
     for (const auto& bp : blackboard) {
         if (!bp.exposed) continue;
         glsl << "// [Blackboard] " << bp.name << " (" << bp.referenceName << ") = vec4("
@@ -1552,6 +1668,303 @@ std::string ShaderGraph::compileToGLSL() const {
             finalExpr = "clamp(" + findSourceExpr(n, 0) + " * (0.35 + 0.85 * (" + findSourceExpr(n, 1) + ").x) + " + findSourceExpr(n, 2) + ", 0.0, 1.0)";
             finalAlphaExpr = "clamp((" + findSourceExpr(n, 3) + ").x, 0.15, 1.0)";
             break;
+        // --- Input / Geometry ---
+        case ShaderNodeType::TangentVector:
+            glsl << "    vec3 " << v << " = normalize(vec3(1.0, 0.0, 0.0));\n";
+            break;
+        case ShaderNodeType::BitangentVector:
+            glsl << "    vec3 " << v << " = normalize(cross(normalize(vWorldNormal), normalize(vec3(1.0, 0.0, 0.0))));\n";
+            break;
+        case ShaderNodeType::VertexColor:
+            glsl << "    vec3 " << v << " = vec3(1.0);\n";
+            break;
+        case ShaderNodeType::ScreenPosition:
+            glsl << "    vec3 " << v << " = vec3(vUV, 0.0);\n";
+            break;
+        case ShaderNodeType::CameraDepth:
+            glsl << "    vec3 " << v << " = vec3(1.0 - vUV.y);\n";
+            break;
+        case ShaderNodeType::Vector2Const:
+            glsl << "    vec3 " << v << " = vec3(" << n.param0.x << ", " << n.param0.y << ", 0.0);\n";
+            break;
+        // --- Texture & UV ---
+        case ShaderNodeType::SampleTexture2D:
+            glsl << "    vec2 sk_uv_" << n.id << " = (" << findSourceExpr(n, 0) << ").xy;\n";
+            glsl << "    float sk_r_" << n.id << " = length(sk_uv_" << n.id << " - vec2(0.5)) * 2.0;\n";
+            glsl << "    float sk_c_" << n.id << " = clamp(1.0 - sk_r_" << n.id << ", 0.0, 1.0);\n";
+            glsl << "    vec3 " << v << " = vec3(sk_c_" << n.id << ", sk_c_" << n.id << " * sk_c_" << n.id
+                 << " * 0.68, sk_c_" << n.id << " * sk_c_" << n.id << " * sk_c_" << n.id << " * 0.35);\n";
+            break;
+        case ShaderNodeType::TilingAndOffset:
+            glsl << "    vec2 sk_tl_" << n.id << " = (" << findSourceExpr(n, 1) << ").xy;\n";
+            glsl << "    vec2 sk_of_" << n.id << " = (" << findSourceExpr(n, 2) << ").xy;\n";
+            glsl << "    vec3 " << v << " = vec3((" << findSourceExpr(n, 0) << ").xy * sk_tl_" << n.id
+                 << " + sk_of_" << n.id << ", 0.0);\n";
+            break;
+        case ShaderNodeType::RotateUV:
+            glsl << "    vec2 sk_uv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy;\n";
+            glsl << "    vec2 sk_ctr" << n.id << " = (" << findSourceExpr(n, 1) << ").xy;\n";
+            glsl << "    float sk_ang" << n.id << " = (" << findSourceExpr(n, 2) << ").x;\n";
+            glsl << "    vec2 sk_d" << n.id << " = sk_uv" << n.id << " - sk_ctr" << n.id << ";\n";
+            glsl << "    float sk_cs" << n.id << " = cos(sk_ang" << n.id << ");\n";
+            glsl << "    float sk_sn" << n.id << " = sin(sk_ang" << n.id << ");\n";
+            glsl << "    vec3 " << v << " = vec3(sk_ctr" << n.id << " + vec2(sk_d" << n.id << ".x * sk_cs" << n.id
+                 << " - sk_d" << n.id << ".y * sk_sn" << n.id << ", sk_d" << n.id << ".x * sk_sn" << n.id
+                 << " + sk_d" << n.id << ".y * sk_cs" << n.id << "), 0.0);\n";
+            break;
+        case ShaderNodeType::PolarCoordinates:
+            glsl << "    vec2 sk_p" << n.id << " = sk_polar((" << findSourceExpr(n, 0) << ").xy);\n";
+            glsl << "    vec3 " << v << " = vec3(sk_p" << n.id << ".x * (" << findSourceExpr(n, 1)
+                 << ").x, sk_p" << n.id << ".y * (" << findSourceExpr(n, 2) << ").x, 0.0);\n";
+            break;
+        case ShaderNodeType::TwirlUV:
+            glsl << "    vec2 sk_d" << n.id << " = (" << findSourceExpr(n, 0) << ").xy - vec2(0.5);\n";
+            glsl << "    float sk_a" << n.id << " = (" << findSourceExpr(n, 1) << ").x * length(sk_d" << n.id << ");\n";
+            glsl << "    float sk_c" << n.id << " = cos(sk_a" << n.id << "); float sk_s" << n.id << " = sin(sk_a" << n.id << ");\n";
+            glsl << "    vec3 " << v << " = vec3(0.5 + vec2(sk_d" << n.id << ".x * sk_c" << n.id << " - sk_d" << n.id
+                 << ".y * sk_s" << n.id << ", sk_d" << n.id << ".x * sk_s" << n.id << " + sk_d" << n.id
+                 << ".y * sk_c" << n.id << "), 0.0);\n";
+            break;
+        case ShaderNodeType::RadialShearUV:
+            glsl << "    vec2 sk_suv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy;\n";
+            glsl << "    vec2 sk_str" << n.id << " = (" << findSourceExpr(n, 1) << ").xy;\n";
+            glsl << "    vec2 sk_rd" << n.id << " = sk_suv" << n.id << " - vec2(0.5);\n";
+            glsl << "    float sk_r2" << n.id << " = dot(sk_rd" << n.id << ", sk_rd" << n.id << ");\n";
+            glsl << "    vec3 " << v << " = vec3(sk_suv" << n.id << ".x - sk_rd" << n.id << ".y * sk_str" << n.id
+                 << ".x * sk_r2" << n.id << ", sk_suv" << n.id << ".y + sk_rd" << n.id << ".x * sk_str" << n.id
+                 << ".y * sk_r2" << n.id << ", 0.0);\n";
+            break;
+        case ShaderNodeType::FlipbookUV:
+            glsl << "    float sk_cols" << n.id << " = max(1.0, " << n.param0.x << ");\n";
+            glsl << "    float sk_rows" << n.id << " = max(1.0, " << n.param0.y << ");\n";
+            glsl << "    float sk_fps" << n.id << " = " << n.param0.z << ";\n";
+            glsl << "    float sk_tile" << n.id << " = floor((" << findSourceExpr(n, 1) << ").x + pc.uTime * sk_fps" << n.id << ");\n";
+            glsl << "    float sk_idx" << n.id << " = mod(max(0.0, sk_tile" << n.id << "), sk_cols" << n.id << " * sk_rows" << n.id << ");\n";
+            glsl << "    float sk_col" << n.id << " = mod(sk_idx" << n.id << ", sk_cols" << n.id << ");\n";
+            glsl << "    float sk_row" << n.id << " = floor(sk_idx" << n.id << " / sk_cols" << n.id << ");\n";
+            glsl << "    vec2 sk_fuv" << n.id << " = clamp((" << findSourceExpr(n, 0) << ").xy, 0.0, 1.0);\n";
+            glsl << "    vec3 " << v << " = vec3((sk_fuv" << n.id << ".x + sk_col" << n.id << ") / sk_cols" << n.id
+                 << ", (sk_fuv" << n.id << ".y + sk_row" << n.id << ") / sk_rows" << n.id << ", 0.0);\n";
+            break;
+        // --- Artistic ---
+        case ShaderNodeType::BlendColor:
+            glsl << "    vec3 sk_a" << n.id << " = " << findSourceExpr(n, 0) << ";\n";
+            glsl << "    vec3 sk_b" << n.id << " = " << findSourceExpr(n, 1) << ";\n";
+            glsl << "    float sk_op" << n.id << " = clamp((" << findSourceExpr(n, 2) << ").x, 0.0, 1.0);\n";
+            glsl << "    vec3 " << v << " = mix(sk_a" << n.id << ", 1.0 - (1.0 - clamp(sk_a" << n.id
+                 << ", 0.0, 1.0)) * (1.0 - clamp(sk_b" << n.id << ", 0.0, 1.0)), sk_op" << n.id << ");\n";
+            break;
+        case ShaderNodeType::Contrast:
+            glsl << "    float sk_k" << n.id << " = (" << findSourceExpr(n, 1) << ").x;\n";
+            glsl << "    vec3 " << v << " = (" << findSourceExpr(n, 0) << " - vec3(0.5)) * sk_k" << n.id << " + vec3(0.5);\n";
+            break;
+        case ShaderNodeType::HueShift:
+            glsl << "    vec3 sk_hsv" << n.id << " = sk_rgb2hsv(clamp(" << findSourceExpr(n, 0) << ", 0.0, 1.0));\n";
+            glsl << "    sk_hsv" << n.id << ".x += (" << findSourceExpr(n, 1) << ").x;\n";
+            glsl << "    vec3 " << v << " = sk_hsv2rgb(sk_hsv" << n.id << ");\n";
+            break;
+        case ShaderNodeType::Saturation:
+            glsl << "    vec3 sk_c" << n.id << " = " << findSourceExpr(n, 0) << ";\n";
+            glsl << "    float sk_l" << n.id << " = dot(sk_c" << n.id << ", vec3(0.2126, 0.7152, 0.0722));\n";
+            glsl << "    vec3 " << v << " = mix(vec3(sk_l" << n.id << "), sk_c" << n.id << ", ("
+                 << findSourceExpr(n, 1) << ").x);\n";
+            break;
+        case ShaderNodeType::ReplaceColor:
+            glsl << "    vec3 sk_c" << n.id << " = " << findSourceExpr(n, 0) << ";\n";
+            glsl << "    float sk_m" << n.id << " = 1.0 - clamp(length(sk_c" << n.id << " - vec3("
+                 << n.param0.x << ", " << n.param0.y << ", " << n.param0.z << ")) / max(0.02, "
+                 << n.param0.w << "), 0.0, 1.0);\n";
+            glsl << "    vec3 " << v << " = mix(sk_c" << n.id << ", " << findSourceExpr(n, 1) << ", sk_m" << n.id << ");\n";
+            break;
+        case ShaderNodeType::InvertColors:
+            glsl << "    vec3 " << v << " = vec3(1.0) - clamp(" << findSourceExpr(n, 0) << ", 0.0, 1.0);\n";
+            break;
+        case ShaderNodeType::ColorRamp: {
+            std::ostringstream c0, c1, c2;
+            c0 << "vec3(" << n.param0.x << ", " << n.param0.y << ", " << n.param0.z << ")";
+            c2 << "vec3(" << n.param1.x << ", " << n.param1.y << ", " << n.param1.z << ")";
+            c1 << "mix(" << c0.str() << ", " << c2.str() << ", 0.55) * 1.18";
+            glsl << "    float sk_t" << n.id << " = clamp((" << findSourceExpr(n, 0) << ").x, 0.0, 1.0);\n";
+            glsl << "    vec3 " << v << " = (sk_t" << n.id << " < 0.5) ? mix(" << c0.str() << ", " << c1.str()
+                 << ", sk_t" << n.id << " * 2.0) : mix(" << c1.str() << ", " << c2.str() << ", (sk_t" << n.id
+                 << " - 0.5) * 2.0);\n";
+            break;
+        }
+        // --- Math ---
+        case ShaderNodeType::Divide:
+            glsl << "    vec3 sk_b" << n.id << " = " << findSourceExpr(n, 1) << ";\n";
+            glsl << "    sk_b" << n.id << " = sign(sk_b" << n.id << ") * max(abs(sk_b" << n.id << "), vec3(1.0e-5));\n";
+            glsl << "    vec3 " << v << " = " << findSourceExpr(n, 0) << " / sk_b" << n.id << ";\n";
+            break;
+        case ShaderNodeType::Power:
+            glsl << "    vec3 " << v << " = pow(max(" << findSourceExpr(n, 0) << ", vec3(0.0)), vec3(max(0.05, ("
+                 << findSourceExpr(n, 1) << ").x)));\n";
+            break;
+        case ShaderNodeType::SquareRoot:
+            glsl << "    vec3 " << v << " = sqrt(vec3(max(0.0, (" << findSourceExpr(n, 0) << ").x)));\n";
+            break;
+        case ShaderNodeType::OneMinus:
+            glsl << "    vec3 " << v << " = vec3(1.0) - " << findSourceExpr(n, 0) << ";\n";
+            break;
+        case ShaderNodeType::SaturateNode:
+            glsl << "    vec3 " << v << " = clamp(" << findSourceExpr(n, 0) << ", 0.0, 1.0);\n";
+            break;
+        case ShaderNodeType::ClampNode:
+            glsl << "    float sk_lo" << n.id << " = (" << findSourceExpr(n, 1) << ").x;\n";
+            glsl << "    float sk_hi" << n.id << " = max(sk_lo" << n.id << ", (" << findSourceExpr(n, 2) << ").x);\n";
+            glsl << "    vec3 " << v << " = clamp(" << findSourceExpr(n, 0) << ", sk_lo" << n.id << ", sk_hi" << n.id << ");\n";
+            break;
+        case ShaderNodeType::SmoothstepNode:
+            glsl << "    float sk_e1" << n.id << " = (" << findSourceExpr(n, 0) << ").x;\n";
+            glsl << "    float sk_e2" << n.id << " = (" << findSourceExpr(n, 1) << ").x;\n";
+            glsl << "    vec3 " << v << " = vec3(smoothstep(sk_e1" << n.id << ", sk_e2" << n.id << ", ("
+                 << findSourceExpr(n, 2) << ").x));\n";
+            break;
+        case ShaderNodeType::StepNode:
+            glsl << "    float sk_edge" << n.id << " = (" << findSourceExpr(n, 0) << ").x;\n";
+            glsl << "    vec3 " << v << " = vec3(step(sk_edge" << n.id << ", (" << findSourceExpr(n, 1) << ").x));\n";
+            break;
+        case ShaderNodeType::FractionNode:
+            glsl << "    vec3 " << v << " = fract(" << findSourceExpr(n, 0) << ");\n";
+            break;
+        case ShaderNodeType::Posterize:
+            glsl << "    float sk_st" << n.id << " = max(2.0, (" << findSourceExpr(n, 1) << ").x);\n";
+            glsl << "    vec3 " << v << " = floor(" << findSourceExpr(n, 0) << " * sk_st" << n.id << ") / sk_st" << n.id << ";\n";
+            break;
+        case ShaderNodeType::RemapNode:
+            glsl << "    float sk_v" << n.id << " = (" << findSourceExpr(n, 0) << ").x;\n";
+            glsl << "    float sk_rt" << n.id << " = (sk_v" << n.id << " - " << n.param0.x << ") / max(1.0e-5, "
+                 << (n.param0.y - n.param0.x) << ");\n";
+            glsl << "    vec3 " << v << " = vec3(mix(" << n.param0.z << ", " << n.param0.w << ", sk_rt" << n.id << "));\n";
+            break;
+        case ShaderNodeType::SineWave:
+            glsl << "    vec3 " << v << " = vec3(sin((" << findSourceExpr(n, 0) << ").x));\n";
+            break;
+        case ShaderNodeType::CosineWave:
+            glsl << "    vec3 " << v << " = vec3(cos((" << findSourceExpr(n, 0) << ").x));\n";
+            break;
+        case ShaderNodeType::CrossProduct:
+            glsl << "    vec3 " << v << " = cross(" << findSourceExpr(n, 0) << ", " << findSourceExpr(n, 1) << ");\n";
+            break;
+        case ShaderNodeType::NormalizeVec:
+            glsl << "    vec3 " << v << " = normalize(" << findSourceExpr(n, 0) << " + vec3(1.0e-6));\n";
+            break;
+        case ShaderNodeType::Dot:
+            glsl << "    vec3 " << v << " = vec3(dot(" << findSourceExpr(n, 0) << ", " << findSourceExpr(n, 1) << "));\n";
+            break;
+        // --- Procedural shapes & noise ---
+        case ShaderNodeType::VoronoiNoise:
+            glsl << "    vec2 sk_vuv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy * max(1.0, ("
+                 << findSourceExpr(n, 1) << ").x);\n";
+            glsl << "    vec2 sk_vcell" << n.id << " = floor(sk_vuv" << n.id << ");\n";
+            glsl << "    float sk_vf1" << n.id << " = 8.0; float sk_vf2" << n.id << " = 8.0;\n";
+            glsl << "    for (int oy = -1; oy <= 1; ++oy) { for (int ox = -1; ox <= 1; ++ox) {\n";
+            glsl << "      vec2 sk_off" << n.id << " = vec2(float(ox), float(oy)) +\n";
+            glsl << "        vec2(sk_hash(sk_vcell" << n.id << " + vec2(float(ox), float(oy))),\n";
+            glsl << "             sk_hash(sk_vcell" << n.id << " + vec2(float(oy) + 19.0, float(ox) + 7.0))) - fract(sk_vuv" << n.id << ");\n";
+            glsl << "      float sk_d" << n.id << " = length(sk_off" << n.id << ");\n";
+            glsl << "      if (sk_d" << n.id << " < sk_vf1" << n.id << ") { sk_vf2" << n.id << " = sk_vf1" << n.id
+                 << "; sk_vf1" << n.id << " = sk_d" << n.id << "; } else if (sk_d" << n.id << " < sk_vf2" << n.id
+                 << ") { sk_vf2" << n.id << " = sk_d" << n.id << "; }\n";
+            glsl << "    } }\n";
+            glsl << "    vec3 " << v << " = vec3(clamp(sk_vf1" << n.id << ", 0.0, 1.0));\n";
+            break;
+        case ShaderNodeType::SimpleNoise:
+            glsl << "    vec3 " << v << " = vec3(sk_noise((" << findSourceExpr(n, 0) << ").xy * max(1.0, ("
+                 << findSourceExpr(n, 1) << ").x)));\n";
+            break;
+        case ShaderNodeType::GradientNoise:
+            glsl << "    vec3 " << v << " = vec3(sk_fbm((" << findSourceExpr(n, 0) << ").xy * max(1.0, ("
+                 << findSourceExpr(n, 1) << ").x)));\n";
+            break;
+        case ShaderNodeType::Checkerboard:
+            glsl << "    vec2 sk_cuv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy * vec2(max(1.0, "
+                 << n.param0.x << "), max(1.0, " << n.param0.y << "));\n";
+            glsl << "    float sk_chk" << n.id << " = mod(floor(sk_cuv" << n.id << ".x) + floor(sk_cuv" << n.id << ".y), 2.0);\n";
+            glsl << "    vec3 " << v << " = mix(" << findSourceExpr(n, 1) << ", " << findSourceExpr(n, 2)
+                 << ", sk_chk" << n.id << ");\n";
+            break;
+        case ShaderNodeType::RoundedRectangle:
+            glsl << "    vec2 sk_ruv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy;\n";
+            glsl << "    float sk_hw" << n.id << " = (" << findSourceExpr(n, 1) << ").x * 0.5;\n";
+            glsl << "    float sk_hh" << n.id << " = (" << findSourceExpr(n, 2) << ").x * 0.5;\n";
+            glsl << "    float sk_rr" << n.id << " = min(min(sk_hw" << n.id << ", sk_hh" << n.id << "), ("
+                 << findSourceExpr(n, 3) << ").x);\n";
+            glsl << "    vec2 sk_q" << n.id << " = abs(sk_ruv" << n.id << " - vec2(0.5)) - vec2(sk_hw" << n.id
+                 << " - sk_rr" << n.id << ", sk_hh" << n.id << " - sk_rr" << n.id << ");\n";
+            glsl << "    float sk_dst" << n.id << " = length(max(sk_q" << n.id << ", 0.0)) + min(max(sk_q" << n.id
+                 << ".x, sk_q" << n.id << ".y), 0.0) - sk_rr" << n.id << ";\n";
+            glsl << "    vec3 " << v << " = vec3(1.0 - smoothstep(-0.004, 0.004, sk_dst" << n.id << "));\n";
+            break;
+        case ShaderNodeType::EllipseShape:
+            glsl << "    vec2 sk_euv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy;\n";
+            glsl << "    float sk_ew" << n.id << " = max(0.02, (" << findSourceExpr(n, 1) << ").x * 0.5);\n";
+            glsl << "    float sk_eh" << n.id << " = max(0.02, (" << findSourceExpr(n, 2) << ").x * 0.5);\n";
+            glsl << "    float sk_ed" << n.id << " = length((sk_euv" << n.id << " - vec2(0.5)) / vec2(sk_ew" << n.id
+                 << ", sk_eh" << n.id << "));\n";
+            glsl << "    vec3 " << v << " = vec3(1.0 - smoothstep(0.96, 1.02, sk_ed" << n.id << "));\n";
+            break;
+        case ShaderNodeType::PolygonHexShape:
+            glsl << "    vec2 sk_puv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy - vec2(0.5);\n";
+            glsl << "    float sk_sides" << n.id << " = max(3.0, (" << findSourceExpr(n, 1) << ").x);\n";
+            glsl << "    float sk_prad" << n.id << " = max(0.05, (" << findSourceExpr(n, 2) << ").x * 0.5);\n";
+            glsl << "    float sk_ang" << n.id << " = atan(sk_puv" << n.id << ".x, sk_puv" << n.id << ".y) + 3.14159265;\n";
+            glsl << "    float sk_slice" << n.id << " = 6.2831853 / sk_sides" << n.id << ";\n";
+            glsl << "    float sk_dd" << n.id << " = cos(floor(0.5 + sk_ang" << n.id << " / sk_slice" << n.id << ") * sk_slice"
+                 << n.id << " - sk_ang" << n.id << ") * length(sk_puv" << n.id << ");\n";
+            glsl << "    vec3 " << v << " = vec3(1.0 - smoothstep(sk_prad" << n.id << " - 0.004, sk_prad" << n.id
+                 << " + 0.004, sk_dd" << n.id << "));\n";
+            break;
+        // --- Utility / channel / logic ---
+        case ShaderNodeType::SplitChannels:
+            glsl << "    vec3 sk_sc" << n.id << " = " << findSourceExpr(n, 0) << ";\n";
+            glsl << "    vec3 " << v << " = sk_sc" << n.id << ";\n";
+            break;
+        case ShaderNodeType::CombineChannels:
+            glsl << "    vec3 " << v << " = vec3((" << findSourceExpr(n, 0) << ").x, (" << findSourceExpr(n, 1)
+                 << ").x, (" << findSourceExpr(n, 2) << ").x);\n";
+            break;
+        case ShaderNodeType::BranchIf:
+            glsl << "    vec3 " << v << " = ((" << findSourceExpr(n, 0) << ").x > 0.5) ? (" << findSourceExpr(n, 1)
+                 << ") : (" << findSourceExpr(n, 2) << ");\n";
+            break;
+        // --- Anime / stylized ---
+        case ShaderNodeType::ToonRampStep:
+            glsl << "    vec3 " << v << " = vec3(smoothstep(" << n.param0.x << ", " << n.param0.y << ", ("
+                 << findSourceExpr(n, 0) << ").x));\n";
+            break;
+        case ShaderNodeType::SdfFaceShadow:
+            glsl << "    vec2 sk_fuv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy;\n";
+            glsl << "    vec3 sk_lv" << n.id << " = " << findSourceExpr(n, 1) << ";\n";
+            glsl << "    float sk_mu" << n.id << " = (sk_lv" << n.id << ".x >= 0.0) ? (sk_fuv" << n.id
+                 << ".x * 2.0 - 1.0) : -(sk_fuv" << n.id << ".x * 2.0 - 1.0);\n";
+            glsl << "    float sk_sdf" << n.id << " = clamp(0.52 + 0.36 * sk_mu" << n.id << " + 0.14 * cos((sk_fuv" << n.id
+                 << ".y * 2.0 - 1.0) * 2.4), 0.0, 1.0);\n";
+            glsl << "    vec3 " << v << " = vec3(smoothstep(0.5, 0.62, sk_sdf" << n.id << "));\n";
+            break;
+        case ShaderNodeType::HalftoneScreentone:
+            glsl << "    vec2 sk_huv" << n.id << " = (" << findSourceExpr(n, 0) << ").xy;\n";
+            glsl << "    float sk_shade" << n.id << " = clamp((" << findSourceExpr(n, 1) << ").x, 0.0, 1.0);\n";
+            glsl << "    float sk_frq" << n.id << " = max(4.0, " << n.param0.x << ");\n";
+            glsl << "    float sk_gx" << n.id << " = sin(sk_huv" << n.id << ".x * sk_frq" << n.id << " * 3.14159) * sin(sk_huv"
+                 << n.id << ".y * sk_frq" << n.id << " * 3.14159);\n";
+            glsl << "    vec3 " << v << " = vec3(((sk_shade" << n.id << " + sk_gx" << n.id << " * 0.35) > "
+                 << n.param0.y << ") ? 1.0 : 0.45);\n";
+            break;
+        case ShaderNodeType::SunFlareGlare: {
+            glsl << "    vec2 sk_fl" << n.id << " = vUV - vec2(0.5);\n";
+            glsl << "    float sk_fd" << n.id << " = length(sk_fl" << n.id << ");\n";
+            glsl << "    float sk_fcore" << n.id << " = exp(-sk_fd" << n.id << " * sk_fd" << n.id << " * 14.0);\n";
+            glsl << "    float sk_fstar" << n.id << " = pow(max(0.0, cos(atan(sk_fl" << n.id << ".y, sk_fl" << n.id
+                 << ".x) * 6.0 + pc.uTime * 0.2)), 24.0) * exp(-sk_fd" << n.id << " * 3.0);\n";
+            glsl << "    float sk_fstreak" << n.id << " = exp(-abs(sk_fl" << n.id << ".y) * 120.0) * exp(-abs(sk_fl"
+                 << n.id << ".x) * 2.0);\n";
+            glsl << "    float sk_fglare" << n.id << " = (sk_fcore" << n.id << " + sk_fstar" << n.id << " * 0.8 + sk_fstreak"
+                 << n.id << " * 0.5) * max(0.0, (" << findSourceExpr(n, 0) << ").x);\n";
+            glsl << "    vec3 " << v << " = vec3(" << n.param0.x << ", " << n.param0.y << ", " << n.param0.z
+                 << ") * sk_fglare" << n.id << ";\n";
+            break;
+        }
         default:
             glsl << "    vec3 " << v << " = vec3(" << n.param0.x << ", " << n.param0.y << ", " << n.param0.z << "); // URP op #" << static_cast<int>(n.type) << "\n";
             break;

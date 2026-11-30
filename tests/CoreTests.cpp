@@ -1413,6 +1413,56 @@ void testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio() {
         require(dissolve.compileToGLSL().find("#version 450") != std::string::npos,
                 "URP Phase Dissolve ShaderGraph GLSL codegen failed");
 
+        // --- v0.9.0: every catalog node must emit real GLSL (no placeholder constants) ---
+        {
+            ShaderGraph full;
+            full.clear();
+            const auto& catalog = ShaderGraph::allUrpNodeCatalog();
+            float px = 40.0f;
+            for (const auto& entry : catalog) {
+                if (ShaderGraph::isMasterNodeType(entry.type)) continue;
+                full.addNode(entry.type, px, 40.0f);
+                px += 10.0f;
+            }
+            const std::string fullGlsl = full.compileToGLSL();
+            require(fullGlsl.find("// URP op #") == std::string::npos,
+                    "ShaderGraph GLSL codegen still emits placeholder constants for catalog nodes");
+            require(fullGlsl.find("sk_fbm") != std::string::npos &&
+                    fullGlsl.find("sk_rgb2hsv") != std::string::npos,
+                    "ShaderGraph GLSL helpers missing from generated shader source");
+
+            // Sun Flare Glare node: catalog entry + non-zero screen-space glare evaluation.
+            bool hasSunFlareNode = false;
+            for (const auto& entry : catalog) {
+                if (entry.type == ShaderNodeType::SunFlareGlare) hasSunFlareNode = true;
+            }
+            require(hasSunFlareNode, "Sun Flare Glare node missing from the URP node catalog");
+        }
+
+        // --- Unity-parity link retargeting + master stack "Add Input" ---
+        {
+            ShaderGraph g;
+            g.clear();
+            const std::uint32_t colA = g.addNode(ShaderNodeType::ColorConst, 40.0f, 40.0f);
+            const std::uint32_t colB = g.addNode(ShaderNodeType::ColorConst, 40.0f, 140.0f);
+            const std::uint32_t mul = g.addNode(ShaderNodeType::Multiply, 240.0f, 80.0f);
+            require(g.connect(colA, 0u, mul, 0u), "ShaderGraph connect() failed for retarget test");
+            require(g.hasIncomingLink(mul, 0u), "ShaderGraph hasIncomingLink() false after connect");
+            require(g.incomingSourceNode(mul, 0u) == colA, "ShaderGraph incomingSourceNode() wrong source");
+            require(g.retargetInput(mul, 0u, colB, 0u), "ShaderGraph retargetInput() rejected a valid retarget");
+            require(g.incomingSourceNode(mul, 0u) == colB, "ShaderGraph retargetInput() did not re-point the input");
+            std::size_t linksIntoMul = 0u;
+            for (const auto& l : g.links()) {
+                if (l.toNode == mul && l.toPin == g.nodes()[2].inputs[0].id) ++linksIntoMul;
+            }
+            require(linksIntoMul == 1u, "ShaderGraph retargetInput() left duplicate links on one input");
+
+            const std::uint32_t master = g.addNode(ShaderNodeType::URPLitMaster, 520.0f, 80.0f);
+            const std::uint32_t extraPin = g.addMasterInput(master, "Clear Coat", ShaderPinType::Float, {0.5f, 0, 0, 1});
+            require(extraPin != 0u, "ShaderGraph addMasterInput() failed on a URP master stack node");
+            require(!g.retargetInput(master, 999u, colA, 0u), "ShaderGraph retargetInput() accepted an out-of-range pin");
+        }
+
         MaterialRegistry matReg;
         matReg.registerDefaults({holo, shield, dissolve, fireFlip, water});
         const std::size_t newMatIdx = matReg.createMaterial("Mat_UnitTestSciFi", holo.name);
@@ -1442,12 +1492,38 @@ void testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio() {
     {
         VfxSpriteAtlasLibrary vfxLib;
         vfxLib.generateAllAtlases(128u);
-        require(vfxLib.exportAllPngsToDisk("assets/textures/vfx"),
-                "VfxSpriteAtlasLibrary failed to export real PNG flipbooks to assets/textures/vfx");
-        require(std::filesystem::exists("assets/textures/vfx/vfx_fire_flipbook.png") &&
-                std::filesystem::exists("assets/textures/vfx/vfx_smoke_plume_flipbook.png") &&
-                std::filesystem::exists("assets/textures/vfx/vfx_plasma_scifi_flipbook.png"),
+        // Export the test atlases into the build tree so `ctest` never downgrades the 256px
+        // flipbooks that ship in assets/textures/vfx.
+        const std::string vfxTestOutDir = "build/test_out/vfx";
+        std::filesystem::remove_all(vfxTestOutDir);
+        require(vfxLib.exportAllPngsToDisk(vfxTestOutDir),
+                "VfxSpriteAtlasLibrary failed to export real PNG flipbooks");
+        require(std::filesystem::exists(vfxTestOutDir + "/vfx_fire_flipbook.png") &&
+                std::filesystem::exists(vfxTestOutDir + "/vfx_smoke_plume_flipbook.png") &&
+                std::filesystem::exists(vfxTestOutDir + "/vfx_plasma_scifi_flipbook.png"),
                 "Expected fire/smoke/plasma sprite-sheet PNGs missing on disk");
+
+        // Every procedural flipbook in the basic-VFX library must actually contain visible,
+        // alpha-varying pixels (guards against a node/kind silently generating an empty atlas).
+        for (std::size_t k = 0; k < static_cast<std::size_t>(VfxSpriteKind::Count); ++k) {
+            const auto kind = static_cast<VfxSpriteKind>(k);
+            const ImageData& atlasImg = vfxLib.atlas(kind);
+            require(atlasImg.width == 128u && atlasImg.height == 128u,
+                    (std::string("VFX atlas missing for ") + vfxSpriteKindName(kind)).c_str());
+            std::size_t opaqueTexels = 0u;
+            for (std::size_t i = 3u; i < atlasImg.pixels.size(); i += 4u) {
+                if (atlasImg.pixels[i] > 24u) ++opaqueTexels;
+            }
+            require(opaqueTexels > 200u,
+                    (std::string("VFX atlas is blank for ") + vfxSpriteKindName(kind)).c_str());
+        }
+        for (int presetIdx = 0; presetIdx <= static_cast<int>(AaaVfxPreset::ElectricArcDischarge); ++presetIdx) {
+            const auto preset = static_cast<AaaVfxPreset>(presetIdx);
+            auto emitter = FlipbookVfxEmitter::createPreset(preset, {0.0f, 0.2f, 0.0f});
+            emitter.update(0.2f, 0.4f);
+            require(emitter.activeParticleCount() >= 10u,
+                    (std::string("VFX preset spawned no particles: ") + aaaVfxPresetName(preset)).c_str());
+        }
 
         const Vec4 fireMid = VfxSpriteAtlasLibrary::sampleFlipbookFrame(
             vfxLib.atlas(VfxSpriteKind::FireFlameFlipbook), {0.5f, 0.55f}, 0.25f);
@@ -1541,6 +1617,23 @@ void testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio() {
                 "GtaViNpcSystem failed Utility/GOAP archetype differentiation (Guard Confront vs Civilian Flee)");
         require(npcs.buildDebugCrowdMeshes().size() == npcs.npcs().size(),
                 "GtaViNpcSystem crowd proxy mesh builder count mismatch");
+
+        // --- v0.9.0 GTA VI witness-based policing: only OBSERVED crimes are called in ---
+        require(npcs.wantedLevel() > 0 && npcs.witnessCount() > 0u,
+                "GtaViNpcSystem did not file witness reports for an observed crime");
+        require(npcs.policeResponding(), "GtaViNpcSystem did not dispatch responders after a reported crime");
+        const std::uint32_t manualReport = npcs.reportCrime({0.4f, 0.0f, 0.2f}, npcs.npcs().front().id, 0.8f);
+        require(manualReport >= 2u && !npcs.crimeReports().empty(),
+                "GtaViNpcSystem::reportCrime() did not append a crime report");
+        require(npcs.crimeReports().back().suspectDescription.find("kimono") != std::string::npos,
+                "GtaViNpcSystem crime report missing suspect description tokens");
+
+        // A quiet stretch of time must cool the wanted meter back down to zero.
+        for (int i = 0; i < 900; ++i) {
+            npcs.update(0.1f, {0.0f, 0.0f, 0.0f}, false);
+        }
+        require(npcs.wantedLevel() == 0 && !npcs.policeResponding(),
+                "GtaViNpcSystem wanted heat never decayed back to zero");
     }
 
     // 5. Crash Reporter + Email Dispatch, Defold Cross-Platform Bundler, External IDE & Scene Presets

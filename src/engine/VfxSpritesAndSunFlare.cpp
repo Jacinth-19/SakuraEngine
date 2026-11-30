@@ -109,6 +109,14 @@ const char* vfxSpriteKindName(VfxSpriteKind kind) noexcept {
     case VfxSpriteKind::SciFiPlasmaFlipbook:return "Sci-Fi Plasma Core 4x4 Flipbook";
     case VfxSpriteKind::SakuraMagicBurst:   return "Sakura Magic Seal 4x4 Flipbook";
     case VfxSpriteKind::ShockwaveSparks:    return "Shockwave & Sparks 4x4 Flipbook";
+    case VfxSpriteKind::ExplosionFireball:  return "Fireball Explosion 4x4 Flipbook";
+    case VfxSpriteKind::ElectricArcZap:     return "Electric Arc Discharge 4x4 Flipbook";
+    case VfxSpriteKind::DustPuff:           return "Ground Dust Puff 4x4 Flipbook";
+    case VfxSpriteKind::WaterSplashCrown:   return "Water Crown Splash 4x4 Flipbook";
+    case VfxSpriteKind::EmberMote:          return "Drifting Ember Mote 4x4 Flipbook";
+    case VfxSpriteKind::SwordSlashArc:      return "Katana Slash Arc 4x4 Flipbook";
+    case VfxSpriteKind::HealSparkle:        return "Healing Sparkle 4x4 Flipbook";
+    case VfxSpriteKind::LensGlint:          return "Lens Glint Star 4x4 Flipbook";
     default:                                return "Flipbook";
     }
 }
@@ -120,6 +128,14 @@ const char* vfxSpriteDefaultPath(VfxSpriteKind kind) noexcept {
     case VfxSpriteKind::SciFiPlasmaFlipbook:return "assets/textures/vfx/vfx_plasma_scifi_flipbook.png";
     case VfxSpriteKind::SakuraMagicBurst:   return "assets/textures/vfx/vfx_magic_sakura_burst.png";
     case VfxSpriteKind::ShockwaveSparks:    return "assets/textures/vfx/vfx_shockwave_sparks.png";
+    case VfxSpriteKind::ExplosionFireball:  return "assets/textures/vfx/vfx_explosion_fireball.png";
+    case VfxSpriteKind::ElectricArcZap:     return "assets/textures/vfx/vfx_electric_arc.png";
+    case VfxSpriteKind::DustPuff:           return "assets/textures/vfx/vfx_dust_puff.png";
+    case VfxSpriteKind::WaterSplashCrown:   return "assets/textures/vfx/vfx_water_splash.png";
+    case VfxSpriteKind::EmberMote:          return "assets/textures/vfx/vfx_ember_mote.png";
+    case VfxSpriteKind::SwordSlashArc:      return "assets/textures/vfx/vfx_sword_slash_arc.png";
+    case VfxSpriteKind::HealSparkle:        return "assets/textures/vfx/vfx_heal_sparkle.png";
+    case VfxSpriteKind::LensGlint:          return "assets/textures/vfx/vfx_lens_glint.png";
     default:                                return "assets/textures/vfx/vfx_fire_flipbook.png";
     }
 }
@@ -132,6 +148,13 @@ const char* aaaVfxPresetName(AaaVfxPreset preset) noexcept {
     case AaaVfxPreset::SciFiPlasmaCoreAnomaly:     return "Sci-Fi: Cyber Plasma Core Anomaly";
     case AaaVfxPreset::SciFiHexShieldImpact:       return "Sci-Fi: Hex Forcefield Ripple Impact";
     case AaaVfxPreset::SciFiThrusterIonPlume:      return "Sci-Fi: Blue-White Ion Thruster Jet";
+    case AaaVfxPreset::ExplosionFireballBurst:     return "Non-Sci-Fi: Rolling Fireball Explosion";
+    case AaaVfxPreset::DustKickUp:                 return "Non-Sci-Fi: Ground Dust Kick-Up";
+    case AaaVfxPreset::WaterSplashBurst:           return "Non-Sci-Fi: Water Crown Splash";
+    case AaaVfxPreset::SwordSlashTrail:            return "Non-Sci-Fi: Katana Slash Crescent";
+    case AaaVfxPreset::EmberRiseDrift:             return "Non-Sci-Fi: Drifting Amber Embers";
+    case AaaVfxPreset::HealSparkleAura:            return "Non-Sci-Fi: Rising Healing Sparkles";
+    case AaaVfxPreset::ElectricArcDischarge:       return "Sci-Fi: Electric Plasma Arc Discharge";
     }
     return "VFX Preset";
 }
@@ -211,6 +234,81 @@ void VfxSpriteAtlasLibrary::generateAllAtlases(std::uint32_t atlasResolution) {
                                                std::exp(-std::abs(ny) * 9.0f) * std::exp(-r * 2.5f);
                             alpha = saturate((sealRing + star * (1.0f - phase * 0.4f)) * (1.0f - smoothstep(0.86f, 1.0f, r)));
                             rgb = mix(Vec3{1.0f, 0.46f, 0.78f}, Vec3{1.0f, 0.92f, 0.96f}, saturate(star));
+                        } else if (kind == VfxSpriteKind::ExplosionFireball) {
+                            // Rolling fireball: hot white core dissolving into a turbulent orange rim.
+                            const float expand = lerp(0.34f, 0.96f, std::pow(phase, 0.72f));
+                            const float turb = fbmNoise(nx * 3.1f + phase * 2.4f, ny * 3.1f - phase * 3.1f, 4);
+                            const float d = r / expand + (turb - 0.5f) * 0.55f;
+                            const float heat = saturate((1.0f - d) * 1.55f) * (1.0f - phase * 0.62f);
+                            alpha = smoothstep(0.05f, 0.52f, heat);
+                            rgb = (heat < 0.42f)
+                                      ? mix(Vec3{0.32f, 0.03f, 0.01f}, Vec3{1.0f, 0.42f, 0.06f}, heat / 0.42f)
+                                      : mix(Vec3{1.0f, 0.42f, 0.06f}, Vec3{1.0f, 0.97f, 0.80f}, (heat - 0.42f) / 0.58f);
+                        } else if (kind == VfxSpriteKind::ElectricArcZap) {
+                            // Forked plasma lightning arcing top-to-bottom with a hot blue-white core.
+                            const float fork = fbmNoise(ny * 4.6f + phase * 7.0f, phase * 3.1f, 3) - 0.5f;
+                            const float bolt = std::abs(nx - fork * 0.85f * std::sin(ny * 6.2f + phase * 9.0f));
+                            const float coreBolt = std::exp(-bolt * bolt * 120.0f);
+                            const float glowBolt = std::exp(-bolt * bolt * 16.0f) * 0.45f;
+                            const float branch = std::pow(std::max(0.0f, std::sin(ny * 11.0f + phase * 14.0f)), 8.0f) *
+                                                 std::exp(-std::abs(nx) * 5.0f) * 0.6f;
+                            float e = (coreBolt + glowBolt + branch) * (1.0f - smoothstep(0.62f, 0.98f, std::abs(nx)));
+                            e *= 0.55f + 0.45f * std::abs(std::sin(phase * 22.0f + ny * 4.0f));
+                            alpha = saturate(e);
+                            rgb = mix(Vec3{0.30f, 0.72f, 1.0f}, Vec3{0.94f, 0.99f, 1.0f}, saturate(coreBolt * 1.4f));
+                        } else if (kind == VfxSpriteKind::DustPuff) {
+                            // Low, wide, semi-opaque dust cloud that expands and settles.
+                            const float env = lerp(0.42f, 0.98f, std::pow(phase, 0.6f));
+                            const float dd = std::sqrt(nx * nx + ny * ny * 2.6f);
+                            const float puff = fbmNoise(nx * 3.4f + phase * 2.2f, ny * 3.4f - phase * 1.6f, 4);
+                            alpha = smoothstep(0.72f, 0.10f, dd / env + (puff - 0.5f) * 0.55f) *
+                                    (1.0f - phase * 0.66f);
+                            rgb = mix(Vec3{0.58f, 0.50f, 0.40f}, Vec3{0.88f, 0.81f, 0.69f}, puff);
+                        } else if (kind == VfxSpriteKind::WaterSplashCrown) {
+                            // Crown splash: rising column plus a ring of flung droplets.
+                            const float colW = 0.085f + 0.20f * (1.0f - phase);
+                            const float column = std::exp(-std::pow(nx / colW, 2.0f)) *
+                                                 (1.0f - smoothstep(0.10f, 0.70f + phase * 0.25f, 1.0f - v));
+                            const float dropAng = phase * 6.0f;
+                            const float dropletRing = std::exp(-std::pow((r - lerp(0.18f, 0.92f, phase)) * 10.0f, 2.0f)) *
+                                                      std::pow(std::max(0.0f, std::cos(ang * 9.0f + dropAng)), 6.0f);
+                            alpha = saturate(column * 0.9f + dropletRing * 0.85f) * (1.0f - phase * 0.45f);
+                            rgb = mix(Vec3{0.34f, 0.62f, 0.92f}, Vec3{0.88f, 0.97f, 1.0f}, saturate(column * 1.2f));
+                        } else if (kind == VfxSpriteKind::EmberMote) {
+                            // Small drifting amber ember with a soft flickering halo.
+                            const float rad = 0.16f + 0.05f * std::sin(phase * 21.0f);
+                            const float d = r / std::max(0.02f, rad);
+                            const float flicker = 0.55f + 0.45f * std::sin(phase * 31.0f + ang * 3.0f);
+                            const float coreE = std::exp(-d * d * 2.1f);
+                            const float halo = std::exp(-d * d * 0.35f) * 0.35f; // soft bloom halo
+                            alpha = saturate((coreE + halo) * flicker * (1.0f - phase * 0.50f));
+                            rgb = mix(Vec3{1.0f, 0.32f, 0.04f}, Vec3{1.0f, 0.88f, 0.52f}, (1.0f - phase) * flicker);
+                        } else if (kind == VfxSpriteKind::SwordSlashArc) {
+                            // Katana crescent trail sweeping across the cell.
+                            const float sweep = ang - (phase * 2.3f - 1.15f);
+                            const float band = std::exp(-std::pow((r - 0.60f) * 9.0f, 2.0f));
+                            const float arcMask = smoothstep(-0.55f, 0.85f, std::cos(sweep)) *
+                                                  (1.0f - smoothstep(0.86f, 1.05f, r));
+                            const float tip = std::pow(std::max(0.0f, std::sin(sweep * 2.0f + phase * 4.0f)), 6.0f) * band;
+                            alpha = saturate(band * arcMask * (1.0f - phase * 0.35f) + tip * 0.8f);
+                            rgb = mix(Vec3{1.0f, 0.86f, 0.94f}, Vec3{1.0f, 0.42f, 0.68f}, saturate(r * 0.9f));
+                        } else if (kind == VfxSpriteKind::HealSparkle) {
+                            // Soft healing glow plus four-point starlight twinkles drifting upward.
+                            const float tw = fbmNoise(nx * 5.4f + 11.0f, ny * 5.4f - phase * 1.8f, 2);
+                            const float glow = std::exp(-r * r * 4.0f);
+                            const float rays = std::exp(-(std::abs(nx) * 0.8f + std::abs(ny)) * 7.0f) +
+                                               std::exp(-(std::abs(nx) + std::abs(ny) * 0.8f) * 7.0f);
+                            const float twinkle = 0.45f + 0.55f * std::pow(std::max(0.0f, std::sin(tw * 34.0f + phase * 18.0f)), 3.0f);
+                            alpha = saturate((glow * 0.80f + rays * 0.65f) * twinkle *
+                                             (1.0f - smoothstep(0.60f, 0.98f, r)));
+                            rgb = mix(Vec3{0.55f, 1.0f, 0.72f}, Vec3{0.94f, 1.0f, 0.96f}, saturate(rays * 0.6f + twinkle * 0.4f));
+                        } else if (kind == VfxSpriteKind::LensGlint) {
+                            // Four-point anamorphic lens glint used by the sun-flare overlays.
+                            const float horiz = std::exp(-std::abs(ny) * 130.0f) * std::exp(-std::abs(nx) * 1.5f);
+                            const float vert = std::exp(-std::abs(nx) * 165.0f) * std::exp(-std::abs(ny) * 3.4f);
+                            const float coreG = std::exp(-r * r * 46.0f);
+                            alpha = saturate((horiz + vert) * 0.85f + coreG) * (1.0f - phase * 0.30f);
+                            rgb = mix(Vec3{1.0f, 0.86f, 0.62f}, Vec3{0.86f, 0.95f, 1.0f}, saturate(vert * 2.0f));
                         } else {
                             // Shockwave Ring + Forged Radial Sparks!
                             const float shockR = lerp(0.14f, 0.90f, std::pow(phase, 0.65f));
@@ -403,6 +501,99 @@ void FlipbookVfxEmitter::spawnSingleParticle(bool burstMode) {
         p.endSize = 0.12f * emissionScale;
         p.colorStart = {0.48f, 0.95f, 1.0f, 1.0f};
         p.colorEnd = {0.12f, 0.35f, 1.0f, 0.0f};
+        p.additive = true;
+        p.velocityStretch = true;
+        break;
+    }
+    case AaaVfxPreset::ExplosionFireballBurst: {
+        const float roll = nextRand01(rng_);
+        p.spriteKind = (roll < 0.52f) ? VfxSpriteKind::ExplosionFireball
+                                      : (roll < 0.82f ? VfxSpriteKind::SmokePlumeFlipbook
+                                                      : VfxSpriteKind::ShockwaveSparks);
+        const float spd = burstMode ? (1.0f + r2 * 2.4f) : (0.4f + r2 * 1.0f);
+        p.position = worldPosition + Vec3{std::cos(theta) * 0.12f, 0.28f, std::sin(theta) * 0.12f};
+        p.velocity = {std::cos(theta) * spd, 0.45f + r3 * 1.5f, std::sin(theta) * spd};
+        p.lifetime = 0.75f + r3 * 0.55f;
+        p.startSize = 0.62f * emissionScale;
+        p.endSize = 1.35f * emissionScale;
+        p.colorStart = {1.0f, 0.90f, 0.58f, 0.98f};
+        p.colorEnd = {0.30f, 0.10f, 0.06f, 0.0f};
+        p.additive = (p.spriteKind != VfxSpriteKind::SmokePlumeFlipbook);
+        break;
+    }
+    case AaaVfxPreset::DustKickUp: {
+        p.spriteKind = VfxSpriteKind::DustPuff;
+        p.position = worldPosition + Vec3{(r1 - 0.5f) * 0.30f, 0.06f + r3 * 0.10f, (r2 - 0.5f) * 0.30f};
+        p.velocity = {(r1 - 0.5f) * 0.55f, 0.14f + r3 * 0.26f, (r2 - 0.5f) * 0.55f};
+        p.lifetime = 0.85f + r2 * 0.55f;
+        p.startSize = 0.30f * emissionScale;
+        p.endSize = 0.85f * emissionScale;
+        p.colorStart = {0.72f, 0.64f, 0.52f, 0.45f};
+        p.colorEnd = {0.56f, 0.50f, 0.42f, 0.0f};
+        p.additive = false;
+        p.angularVel = (r2 - 0.5f) * 0.8f;
+        break;
+    }
+    case AaaVfxPreset::WaterSplashBurst: {
+        p.spriteKind = VfxSpriteKind::WaterSplashCrown;
+        p.position = worldPosition + Vec3{std::cos(theta) * 0.18f * r2, 0.05f, std::sin(theta) * 0.18f * r2};
+        p.velocity = {std::cos(theta) * (0.9f + r3 * 1.4f), 1.6f + r2 * 1.5f, std::sin(theta) * (0.9f + r3 * 1.4f)};
+        p.lifetime = 0.55f + r2 * 0.35f;
+        p.startSize = 0.26f * emissionScale;
+        p.endSize = 0.40f * emissionScale;
+        p.colorStart = {0.78f, 0.93f, 1.0f, 0.92f};
+        p.colorEnd = {0.32f, 0.58f, 0.90f, 0.0f};
+        p.additive = true;
+        break;
+    }
+    case AaaVfxPreset::SwordSlashTrail: {
+        const float roll = nextRand01(rng_);
+        p.spriteKind = (roll < 0.70f) ? VfxSpriteKind::SwordSlashArc : VfxSpriteKind::ShockwaveSparks;
+        p.position = worldPosition + Vec3{(r1 - 0.5f) * 0.45f, 0.9f + (r2 - 0.5f) * 0.55f, 0.10f + (r3 - 0.5f) * 0.25f};
+        p.velocity = {(r1 - 0.5f) * 1.4f, 0.35f + r3 * 0.55f, 0.22f};
+        p.lifetime = 0.26f + r2 * 0.20f;
+        p.startSize = 0.95f * emissionScale;
+        p.endSize = 1.30f * emissionScale;
+        p.colorStart = {1.0f, 0.92f, 0.98f, 0.95f};
+        p.colorEnd = {1.0f, 0.38f, 0.66f, 0.0f};
+        p.additive = true;
+        p.rotation = r1 * 6.28318f;
+        break;
+    }
+    case AaaVfxPreset::EmberRiseDrift: {
+        p.spriteKind = VfxSpriteKind::EmberMote;
+        p.position = worldPosition + Vec3{(r1 - 0.5f) * 0.85f, 0.10f + r2 * 0.55f, (r3 - 0.5f) * 0.85f};
+        p.velocity = {(r2 - 0.5f) * 0.32f, 0.55f + r3 * 0.85f, (r1 - 0.5f) * 0.32f};
+        p.lifetime = 1.15f + r2 * 0.95f;
+        p.startSize = 0.10f * emissionScale;
+        p.endSize = 0.04f * emissionScale;
+        p.colorStart = {1.0f, 0.72f, 0.28f, 1.0f};
+        p.colorEnd = {1.0f, 0.26f, 0.05f, 0.0f};
+        p.additive = true;
+        break;
+    }
+    case AaaVfxPreset::HealSparkleAura: {
+        p.spriteKind = VfxSpriteKind::HealSparkle;
+        const float rad = 0.22f + r2 * 0.42f;
+        p.position = worldPosition + Vec3{std::cos(theta) * rad, 0.15f + r3 * 1.35f, std::sin(theta) * rad};
+        p.velocity = {-std::sin(theta) * 0.28f, 0.72f + r2 * 0.52f, std::cos(theta) * 0.28f};
+        p.lifetime = 1.05f + r3 * 0.55f;
+        p.startSize = 0.20f * emissionScale;
+        p.endSize = 0.34f * emissionScale;
+        p.colorStart = {0.72f, 1.0f, 0.80f, 0.95f};
+        p.colorEnd = {0.42f, 1.0f, 0.62f, 0.0f};
+        p.additive = true;
+        break;
+    }
+    case AaaVfxPreset::ElectricArcDischarge: {
+        p.spriteKind = (r2 < 0.72f) ? VfxSpriteKind::ElectricArcZap : VfxSpriteKind::SciFiPlasmaFlipbook;
+        p.position = worldPosition + Vec3{(r1 - 0.5f) * 0.75f, 0.45f + (r3 - 0.5f) * 0.75f, (r2 - 0.5f) * 0.40f};
+        p.velocity = {(r1 - 0.5f) * 0.9f, (r3 - 0.5f) * 0.9f, 0.20f};
+        p.lifetime = 0.16f + r2 * 0.22f;
+        p.startSize = 0.55f * emissionScale;
+        p.endSize = 0.80f * emissionScale;
+        p.colorStart = {0.42f, 0.86f, 1.0f, 1.0f};
+        p.colorEnd = {0.35f, 0.55f, 1.0f, 0.0f};
         p.additive = true;
         p.velocityStretch = true;
         break;

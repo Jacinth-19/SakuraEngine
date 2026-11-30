@@ -752,6 +752,112 @@ int main(int argc, char** argv) {
                 sakura::renderer::SoftwareRenderer::savePng(shot23, img);
                 std::cout << "[SakuraEngine v0.8.0] Captured " << shot23 << " (1920x1080 2x2-SSAA Sprite VFX + Sun Flare + GTA NPCs)\n";
             }
+
+            // 4. Capture 24_vfx_flipbook_library.png (1920x1080 contact sheet of every procedural 4x4 flipbook)
+            {
+                sakura::VfxSpriteAtlasLibrary lib;
+                lib.generateAllAtlases(256u);
+
+                constexpr std::uint32_t W = 1920u;
+                constexpr std::uint32_t H = 1080u;
+                sakura::renderer::ImageRGBA8 sheet{};
+                sheet.width = W;
+                sheet.height = H;
+                sheet.pixels.resize(static_cast<std::size_t>(W) * H * 4u, 255u);
+
+                auto blendPixel = [&](std::uint32_t x, std::uint32_t y, const sakura::Vec3& rgb, float a) {
+                    if (x >= W || y >= H) return;
+                    const std::size_t i = (static_cast<std::size_t>(y) * W + x) * 4u;
+                    const float ia = 1.0f - sakura::clamp(a, 0.0f, 1.0f);
+                    sheet.pixels[i + 0u] = static_cast<std::uint8_t>(sakura::clamp(
+                        (rgb.x * sakura::clamp(a, 0.0f, 1.0f) + static_cast<float>(sheet.pixels[i + 0u]) / 255.0f * ia) * 255.0f, 0.0f, 255.0f));
+                    sheet.pixels[i + 1u] = static_cast<std::uint8_t>(sakura::clamp(
+                        (rgb.y * sakura::clamp(a, 0.0f, 1.0f) + static_cast<float>(sheet.pixels[i + 1u]) / 255.0f * ia) * 255.0f, 0.0f, 255.0f));
+                    sheet.pixels[i + 2u] = static_cast<std::uint8_t>(sakura::clamp(
+                        (rgb.z * sakura::clamp(a, 0.0f, 1.0f) + static_cast<float>(sheet.pixels[i + 2u]) / 255.0f * ia) * 255.0f, 0.0f, 255.0f));
+                };
+
+                // Studio-dark backdrop with a soft top glow.
+                for (std::uint32_t y = 0; y < H; ++y) {
+                    for (std::uint32_t x = 0; x < W; ++x) {
+                        const float t = static_cast<float>(y) / static_cast<float>(H);
+                        const float glow = std::exp(-((static_cast<float>(x) - W * 0.5f) * (static_cast<float>(x) - W * 0.5f)) /
+                                                     (W * W * 0.09f) - (static_cast<float>(y) * static_cast<float>(y)) / (H * H * 0.22f));
+                        sakura::Vec3 c{0.055f + 0.02f * glow, 0.062f + 0.03f * glow, 0.082f + 0.05f * glow};
+                        c = c * (1.0f - 0.25f * t * t);
+                        const std::size_t i = (static_cast<std::size_t>(y) * W + x) * 4u;
+                        sheet.pixels[i + 0u] = static_cast<std::uint8_t>(c.x * 255.0f);
+                        sheet.pixels[i + 1u] = static_cast<std::uint8_t>(c.y * 255.0f);
+                        sheet.pixels[i + 2u] = static_cast<std::uint8_t>(c.z * 255.0f);
+                        sheet.pixels[i + 3u] = 255u;
+                    }
+                }
+                const std::uint32_t cols = 5u;
+                const std::uint32_t rows = 3u;
+                const float cardW = 354.0f;
+                const float cardH = 214.0f;
+                const float padX = 47.0f;
+                const float padY = 201.0f;
+                const float gapX = 14.0f;
+                const float gapY = 18.0f;
+
+                for (std::size_t k = 0; k < static_cast<std::size_t>(sakura::VfxSpriteKind::Count); ++k) {
+                    const std::uint32_t cx = static_cast<std::uint32_t>(k % cols);
+                    const std::uint32_t cy = static_cast<std::uint32_t>(k / cols);
+                    if (cy >= rows) break;
+                    const float x0 = padX + static_cast<float>(cx) * (cardW + gapX);
+                    const float y0 = padY + static_cast<float>(cy) * (cardH + gapY);
+                    // Card + border
+                    for (std::uint32_t y = static_cast<std::uint32_t>(y0); y < static_cast<std::uint32_t>(y0 + cardH); ++y) {
+                        for (std::uint32_t x = static_cast<std::uint32_t>(x0); x < static_cast<std::uint32_t>(x0 + cardW); ++x) {
+                            const bool border = (y < static_cast<std::uint32_t>(y0) + 1u) ||
+                                                (y + 1u >= static_cast<std::uint32_t>(y0 + cardH)) ||
+                                                (x < static_cast<std::uint32_t>(x0) + 1u) ||
+                                                (x + 1u >= static_cast<std::uint32_t>(x0 + cardW));
+                            blendPixel(x, y, border ? sakura::Vec3{0.24f, 0.27f, 0.35f} : sakura::Vec3{0.082f, 0.094f, 0.122f}, 1.0f);
+                        }
+                    }
+                    // Four animation frames of this flipbook, laid out as a strip.
+                    const sakura::ImageData& atlasImg = lib.atlas(static_cast<sakura::VfxSpriteKind>(k));
+                    const float frameSize = 76.0f;
+                    const float totalStrip = frameSize * 4.0f + 12.0f;
+                    const float stripX = x0 + (cardW - totalStrip) * 0.5f;
+                    const float stripY = y0 + (cardH - frameSize) * 0.5f - 4.0f;
+                    for (int f = 0; f < 4; ++f) {
+                        const float fx = stripX + static_cast<float>(f) * (frameSize + 4.0f);
+                        const float phase = static_cast<float>(f) / 3.0f * 0.85f;
+                        for (int py = 0; py < static_cast<int>(frameSize); ++py) {
+                            for (int px = 0; px < static_cast<int>(frameSize); ++px) {
+                                const sakura::Vec2 uv{static_cast<float>(px) / frameSize, static_cast<float>(py) / frameSize};
+                                const sakura::Vec4 tex = sakura::VfxSpriteAtlasLibrary::sampleFlipbookFrame(atlasImg, uv, phase);
+                                if (tex.w <= 0.004f) continue;
+                                const float radial = 1.0f - 0.55f * sakura::saturate(
+                                    (uv.x - 0.5f) * (uv.x - 0.5f) + (uv.y - 0.5f) * (uv.y - 0.5f));
+                                blendPixel(static_cast<std::uint32_t>(fx) + static_cast<std::uint32_t>(px),
+                                           static_cast<std::uint32_t>(stripY) + static_cast<std::uint32_t>(py),
+                                           {tex.x * radial, tex.y * radial, tex.z * radial}, tex.w);
+                            }
+                        }
+                    }
+                    // Type accent underline (sci-fi kinds get cyan, natural ones sakura pink).
+                    const bool sciFi = (k == static_cast<std::size_t>(sakura::VfxSpriteKind::SciFiPlasmaFlipbook) ||
+                                        k == static_cast<std::size_t>(sakura::VfxSpriteKind::ElectricArcZap) ||
+                                        k == static_cast<std::size_t>(sakura::VfxSpriteKind::LensGlint));
+                    const sakura::Vec3 accent = sciFi ? sakura::Vec3{0.38f, 0.86f, 1.0f} : sakura::Vec3{0.96f, 0.47f, 0.62f};
+                    for (std::uint32_t y = static_cast<std::uint32_t>(y0 + cardH - 7.0f);
+                         y < static_cast<std::uint32_t>(y0 + cardH - 4.0f); ++y) {
+                        for (std::uint32_t x = static_cast<std::uint32_t>(x0 + 18.0f);
+                             x < static_cast<std::uint32_t>(x0 + cardW - 18.0f); ++x) {
+                            blendPixel(x, y, accent, 0.85f);
+                        }
+                    }
+                }
+
+                const std::string shot24 = outDir + "/24_vfx_flipbook_library.png";
+                sakura::renderer::SoftwareRenderer::savePng(shot24, sheet);
+                std::cout << "[SakuraEngine v0.8.0] Captured " << shot24
+                          << " (1920x1080 Procedural 4x4 Flipbook VFX Library)\n";
+            }
             return 0;
         }
     }

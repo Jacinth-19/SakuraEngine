@@ -16,7 +16,16 @@ enum class VfxSpriteKind : std::uint8_t {
     SciFiPlasmaFlipbook = 2,
     SakuraMagicBurst = 3,
     ShockwaveSparks = 4,
-    Count = 5
+    // --- v0.9.0 AAA flipbook expansion: the complete "basic VFX" starter library ---
+    ExplosionFireball = 5,
+    ElectricArcZap = 6,
+    DustPuff = 7,
+    WaterSplashCrown = 8,
+    EmberMote = 9,
+    SwordSlashArc = 10,
+    HealSparkle = 11,
+    LensGlint = 12,
+    Count = 13
 };
 
 const char* vfxSpriteKindName(VfxSpriteKind kind) noexcept;
@@ -46,6 +55,14 @@ enum class AaaVfxPreset : std::uint8_t {
     SciFiPlasmaCoreAnomaly = 3,    // Sci-Fi: Cyan/Magenta Plasma Singularity + Electric Arcs
     SciFiHexShieldImpact = 4,      // Sci-Fi: Hexagonal Forcefield Ripple + Ionized Sparks
     SciFiThrusterIonPlume = 5,     // Sci-Fi: Focused Blue-White Ion Jet + Heat Haze
+    // --- v0.9.0 complete basic-VFX kit ---
+    ExplosionFireballBurst = 6,    // Non-Sci-Fi: Rolling fireball + smoke + debris
+    DustKickUp = 7,                // Non-Sci-Fi: Ground dust / footstep kick-up
+    WaterSplashBurst = 8,          // Non-Sci-Fi: Crown splash + droplets
+    SwordSlashTrail = 9,           // Non-Sci-Fi: Crescent katana slash trail + sparks
+    EmberRiseDrift = 10,           // Non-Sci-Fi: Drifting amber embers
+    HealSparkleAura = 11,          // Non-Sci-Fi: Rising healing sparkles
+    ElectricArcDischarge = 12,     // Sci-Fi: Forks of electric plasma arc
 };
 
 const char* aaaVfxPresetName(AaaVfxPreset preset) noexcept;
