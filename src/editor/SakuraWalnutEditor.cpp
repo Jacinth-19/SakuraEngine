@@ -1779,8 +1779,8 @@ void SakuraEditorLayer::DrawAssetBrowserPanel() {
         RebuildStudioAssetCatalog();
         PopulateAssetThumbnails();
     }
-    ImGui::SameLine( std::max(440.0f, ImGui::GetWindowWidth() - 185.0f) );
-    ImGui::SetNextItemWidth(115.0f);
+    ImGui::SameLine( std::max(430.0f, ImGui::GetWindowWidth() - 165.0f) );
+    ImGui::SetNextItemWidth(112.0f);
     ImGui::SliderFloat("##ThumbZoom", &editorPrefs_.assetThumbnailSize, 52.0f, 148.0f, "%.0f px");
     if (ImGui::IsItemHovered() && std::abs(ImGui::GetIO().MouseWheel) > 0.01f) {
         editorPrefs_.assetThumbnailSize = clamp(editorPrefs_.assetThumbnailSize + ImGui::GetIO().MouseWheel * 10.0f, 52.0f, 148.0f);
