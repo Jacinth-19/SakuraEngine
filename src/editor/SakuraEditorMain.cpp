@@ -22,6 +22,7 @@
 #include "sakura/engine/SimulationBinding.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/renderer/Volumetrics.hpp"
+#include "sakura/platform/Platform.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 
@@ -279,7 +280,24 @@ void paintText(sakura::renderer::ImageRGBA8& image, float x, float y, const std:
 }
 } // namespace
 
+namespace {
+
+// The studio writes its generated content (dialogue graphs, shader graphs, timelines, localization) next
+// to the assets it reads. Resolving that root through the platform layer means the same binary works from
+// the repository, from a zip deployment next to the .exe, and from inside a macOS .app.
+std::string assetRoot() {
+    static const std::string root = [] {
+        const auto resolved = sakura::platform::findAssetDirectory();
+        if (!resolved.empty()) return resolved.string();
+        return std::string{"assets"};
+    }();
+    return root;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    std::cout << sakura::platform::platformSummary() << std::endl;
     // Check if "--capture-suite <dir>" was requested to generate all Editor & VFX showcase media
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--capture-suite") == 0 && i + 1 < argc) {
@@ -376,10 +394,10 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--capture-v060") == 0 && i + 1 < argc) {
             const std::string outDir = argv[i + 1];
             std::filesystem::create_directories(outDir);
-            std::filesystem::create_directories("assets/dialogue");
-            std::filesystem::create_directories("assets/config");
-            std::filesystem::create_directories("assets/shaders");
-            std::filesystem::create_directories("assets/timelines");
+            std::filesystem::create_directories(assetRoot() + "/dialogue");
+            std::filesystem::create_directories(assetRoot() + "/config");
+            std::filesystem::create_directories(assetRoot() + "/shaders");
+            std::filesystem::create_directories(assetRoot() + "/timelines");
 
             // 0. Export canonical YAML assets (yaml-cpp)
             {

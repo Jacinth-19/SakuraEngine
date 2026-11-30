@@ -5,6 +5,7 @@
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/anime/WickedAnimeSystems.hpp"
 #include "sakura/core/Scene.hpp"
+#include "sakura/platform/Platform.hpp"
 #include "sakura/editor/PhosphorIcons.hpp"
 #include "sakura/editor/SakuraWalnutEditor.hpp"
 #include "sakura/editor/ScatterAndHistory.hpp"
@@ -5149,8 +5150,151 @@ void testV0107Volumetrics() {
               << "], mirror camera y " << mirrorCamera.position.y << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.8 -- the platform layer: what ships on Windows, Linux and macOS, and what each one needs.
+// ---------------------------------------------------------------------------
+void testV0108Platforms() {
+    namespace fs = std::filesystem;
+    using namespace sakura::platform;
+
+    const PlatformInfo info = platformInfo();
+    require(info.os != OperatingSystem::Unknown, "the build must know which OS it was compiled for");
+    require(info.arch != Architecture::Unknown, "the build must know its architecture");
+    require(info.isDesktop, "Windows, Linux and macOS are the three desktop targets");
+    require(!info.osName.empty() && !info.archName.empty(), "platform names must be printable");
+    require(!info.defaultRenderer.empty(), "every desktop target names its renderer");
+    require(!info.targetTriple.empty() && info.targetTriple.find(info.archName) == 0,
+            "the target triple must start with the architecture");
+
+    // The suffixes are what a packaging script keys off; getting one wrong means shipping a DLL that
+    // nobody loads.
+#if defined(_WIN32)
+    require(info.executableSuffix == ".exe", "Windows binaries are .exe");
+    require(info.dynamicLibrarySuffix == ".dll" && info.dynamicLibraryPrefix.empty(), "Windows libraries are foo.dll");
+#elif defined(__APPLE__)
+    require(info.executableSuffix.empty(), "macOS binaries have no suffix");
+    require(info.dynamicLibrarySuffix == ".dylib" && info.dynamicLibraryPrefix == "lib", "macOS libraries are libfoo.dylib");
+#else
+    require(info.executableSuffix.empty(), "Linux binaries have no suffix");
+    require(info.dynamicLibrarySuffix == ".so" && info.dynamicLibraryPrefix == "lib", "Linux libraries are libfoo.so");
+#endif
+
+    require(sharedLibraryName("sakura") == info.dynamicLibraryPrefix + "sakura" + info.dynamicLibrarySuffix,
+            "a bare stem must be decorated for the platform");
+    require(sharedLibraryName("libvulkan.so.1") == "libvulkan.so.1",
+            "an already-decorated library name must pass through untouched");
+
+    // Asset discovery: the same order the editor and the Vulkan demo rely on.
+    const auto paths = assetSearchPaths();
+    require(!paths.empty(), "there must be at least one place to look for assets");
+    for (const auto& path : paths) {
+        require(path.is_absolute(), "asset search paths must be absolute so the cwd cannot change them");
+    }
+    const fs::path found = findAssetDirectory();
+    require(!found.empty() && fs::is_directory(found), "the repository's assets directory must be discoverable");
+    require(fs::exists(found / "fonts"), "the found assets directory must be the engine's own");
+
+#if !defined(_WIN32)
+    // The environment override wins over everything, which is what makes CI and the packaged build
+    // reproducible without a config file.
+    const fs::path overrideDir = fs::temp_directory_path() / "sakura_asset_probe";
+    fs::create_directories(overrideDir);
+    const char* previous = std::getenv("SAKURA_ASSET_DIR");
+    const std::string previousValue = previous != nullptr ? std::string{previous} : std::string{};
+    ::setenv("SAKURA_ASSET_DIR", overrideDir.c_str(), 1);
+    const auto overridden = assetSearchPaths();
+    require(!overridden.empty() && overridden.front() == overrideDir.lexically_normal(),
+            "SAKURA_ASSET_DIR must be the first asset search path");
+    if (previousValue.empty()) {
+        ::unsetenv("SAKURA_ASSET_DIR");
+    } else {
+        ::setenv("SAKURA_ASSET_DIR", previousValue.c_str(), 1);
+    }
+#endif
+
+    // User data is per-platform and must be absolute on a normal desktop login.
+    const fs::path dataDir = userDataDirectory("SakuraProbe");
+    require(dataDir.filename() == "SakuraProbe", "the user data directory ends with the application name");
+    require(dataDir.is_absolute(), "the user data directory must be absolute");
+
+    // Vulkan loader candidates: the per-platform list is the difference between "works on my machine"
+    // and "works on a machine that only has the driver" (macOS has no system Vulkan at all).
+    const auto loaders = vulkanLoaderCandidates();
+    require(!loaders.empty(), "every desktop target has at least one Vulkan loader candidate");
+#if defined(_WIN32)
+    require(std::find(loaders.begin(), loaders.end(), std::string{"vulkan-1.dll"}) != loaders.end(),
+            "Windows loads vulkan-1.dll");
+#elif defined(__APPLE__)
+    require(std::find(loaders.begin(), loaders.end(), std::string{"libMoltenVK.dylib"}) != loaders.end(),
+            "macOS has no system Vulkan: MoltenVK is the loader");
+    const auto extensions = requiredVulkanInstanceExtensions();
+    require(std::find(extensions.begin(), extensions.end(), std::string{"VK_KHR_portability_enumeration"}) != extensions.end(),
+            "MoltenVK is a portability implementation and must be asked for explicitly");
+#else
+    require(std::find(loaders.begin(), loaders.end(), std::string{"libvulkan.so.1"}) != loaders.end(),
+            "Linux loads libvulkan.so.1");
+    require(requiredVulkanInstanceExtensions().empty(),
+            "a native Vulkan platform needs no portability extension");
+#endif
+
+    // The checklist is data, so it is testable: a distribution item that silently disappears is a
+    // release that silently breaks.
+    const auto checklist = deploymentChecklist();
+    require(checklist.size() >= 4u, "a shipping checklist has more than one item");
+    bool hasAssets = false;
+    bool hasRuntime = false;
+    bool hasSigning = false;
+    for (const auto& item : checklist) {
+        require(!item.area.empty() && !item.detail.empty(), "every checklist item says what and where");
+        hasAssets = hasAssets || item.area == "Assets";
+        hasRuntime = hasRuntime || item.area == "Runtime";
+        hasSigning = hasSigning || item.area == "Signing";
+    }
+    require(hasAssets, "shaders and assets beside the binary are a deployment item on every platform");
+    require(hasRuntime, "every platform has a runtime dependency worth writing down");
+#if defined(__APPLE__)
+    require(hasSigning, "an unsigned macOS bundle is blocked by Gatekeeper");
+#endif
+
+    // The dynamic library wrapper is exercised against a real system library, so it is not dead code
+    // that only wakes up on a machine nobody tests on.
+#if defined(_WIN32)
+    SharedLibrary kernel;
+    require(kernel.open("kernel32.dll"), "kernel32.dll must load on Windows");
+    require(kernel.symbol("GetCurrentProcess") != nullptr, "kernel32 exports GetCurrentProcess");
+#elif defined(__APPLE__)
+    SharedLibrary system;
+    require(system.open("/usr/lib/libSystem.B.dylib"), "libSystem must load on macOS");
+    require(system.symbol("malloc") != nullptr, "libSystem exports malloc");
+#else
+    SharedLibrary libc;
+    require(libc.open("libc.so.6"), "libc must load on Linux");
+    require(libc.symbol("malloc") != nullptr, "libc exports malloc");
+#endif
+    SharedLibrary missing;
+    require(!missing.open("libsakura_does_not_exist_anywhere_0123456789"), "a missing library must fail cleanly");
+    require(!missing.isOpen() && missing.symbol("anything") == nullptr, "a failed open leaves no handle");
+    require(!missing.lastError().empty(), "a failed open must explain itself");
+
+    std::cout << "Platform: " << platformSummary() << ", " << checklist.size() << " deployment checks, "
+              << "asset dir " << found.string() << ", user data " << dataDir.string() << std::endl;
+}
+
 int main() {
     try {
+        // The suite reads and writes `assets/...` with relative paths, exactly like the studio does. Run
+        // from the build tree (which is what `ctest --test-dir build/<preset>` does), those paths would
+        // not resolve, so the working directory is moved to the resolved engine root first. This is the
+        // same platform:: asset discovery the shipped binaries use -- the tests exercise it rather than
+        // hard-coding a path.
+        {
+            const auto assets = sakura::platform::findAssetDirectory();
+            if (!assets.empty() && assets.has_parent_path()) {
+                std::error_code ec;
+                std::filesystem::current_path(assets.parent_path(), ec);
+                if (!ec) std::cout << "asset root: " << assets.string() << std::endl;
+            }
+        }
         testMatrixAndQuatConventions();
         testGeneratedSphereAndAnimeMeshes();
         testDemoSceneAndGpuContracts();
@@ -5183,7 +5327,8 @@ int main() {
         testV0105ScreenSpaceEffects();
         testV0106SkyAndCar();
         testV0107Volumetrics();
-        std::cout << "SakuraEngine v0.10.7 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
+        testV0108Platforms();
+        std::cout << "SakuraEngine v0.10.8 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

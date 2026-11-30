@@ -1,3 +1,4 @@
+#include "sakura/platform/Platform.hpp"
 #include "sakura/vulkan/Application.hpp"
 
 #include "sakura/anime/WickedAnimeRig.hpp"
@@ -484,6 +485,7 @@ private:
     }
 
     void createInstance() {
+        std::cout << sakura::platform::platformSummary() << "\n";
         checkVk(volkInitialize(), "volkInitialize");
         std::uint32_t loaderApi = VK_API_VERSION_1_2;
         if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&loaderApi);
@@ -495,10 +497,29 @@ private:
         appInfo.engineVersion = VK_MAKE_API_VERSION(0, 0, 5, 0);
         appInfo.apiVersion = (loaderApi >= VK_API_VERSION_1_3) ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
 
+        std::uint32_t extensionCount = 0;
+        checkVk(vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr), "vkEnumerateInstanceExtensionProperties");
+        std::vector<VkExtensionProperties> availableExtensions(extensionCount);
+        checkVk(vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, availableExtensions.data()), "vkEnumerateInstanceExtensionProperties");
+
         std::uint32_t glfwExtensionCount = 0;
         const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
         if (!glfwExtensions || glfwExtensionCount == 0) throw std::runtime_error("GLFW did not provide Vulkan instance extensions.");
         std::vector<const char*> extensions(glfwExtensions, glfwExtensions + glfwExtensionCount);
+
+        // macOS has no native Vulkan: MoltenVK is a *portability* implementation, and the loader reports
+        // zero devices unless the application asks for VK_KHR_portability_enumeration and sets the
+        // matching create flag. `platform::` owns that knowledge so this file carries no #ifdefs.
+        bool enumeratePortability = false;
+        for (const std::string& required : sakura::platform::requiredVulkanInstanceExtensions()) {
+            if (!containsInstanceExtension(availableExtensions, required.c_str())) {
+                std::cout << "Platform extension unavailable: " << required << "\n";
+                continue;
+            }
+            extensions.push_back(required.c_str());
+            if (required == "VK_KHR_portability_enumeration") enumeratePortability = true;
+        }
+
 
         std::uint32_t layerCount = 0;
         checkVk(vkEnumerateInstanceLayerProperties(&layerCount, nullptr), "vkEnumerateInstanceLayerProperties");
@@ -507,10 +528,6 @@ private:
         const char* validationLayer = "VK_LAYER_KHRONOS_validation";
         validationEnabled_ = containsLayer(layers, validationLayer);
 
-        std::uint32_t extensionCount = 0;
-        checkVk(vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr), "vkEnumerateInstanceExtensionProperties");
-        std::vector<VkExtensionProperties> availableExtensions(extensionCount);
-        checkVk(vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, availableExtensions.data()), "vkEnumerateInstanceExtensionProperties");
         const bool debugUtilsAvailable = containsInstanceExtension(availableExtensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         if (validationEnabled_ && debugUtilsAvailable) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
@@ -523,6 +540,10 @@ private:
 
         VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         createInfo.pApplicationInfo = &appInfo;
+        if (enumeratePortability) {
+            createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+            std::cout << "Vulkan portability enumeration: enabled (MoltenVK)\n";
+        }
         createInfo.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
         createInfo.ppEnabledExtensionNames = extensions.data();
         if (validationEnabled_) {

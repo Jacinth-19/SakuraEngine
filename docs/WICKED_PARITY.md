@@ -51,8 +51,8 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 
 | Feature | State | Why / what is missing |
 | --- | --- | --- |
-| DX12 and Metal renderers | **Open** | No D3D12/Metal SDK or device in this environment; a Metal path would mean MoltenVK or a Metal RHI plus a second shader variant set |
-| Console platforms (Xbox Series, PS5) | **Open** | Requires vendor SDKs and NDAs — cannot be built or verified here |
+| DX12 and Metal renderers | **Open** | No D3D12/Metal device in this environment. macOS runs on MoltenVK (Vulkan on Metal) since v0.10.8, which is not a Metal backend: a native one would mean a second RHI and an MSL shader variant set |
+| Console platforms (Xbox Series, PS5) | **Open** | Requires vendor SDKs and NDAs — cannot be built or verified here; Wicked has the same limitation |
 | GPU integration of the new passes | **Partial** | The four compute passes (motion vectors, GTAO, bokeh DOF, TAA resolve) exist, compile to SPIR-V and are dispatched by `VulkanRenderer` between the scene pass and the composite; the water plain, the decal stickers and the height-fog shaft term are drawn in the scene/composite too. None of it has been executed here (no Vulkan ICD in this image), and each piece has an env kill-switch |
 | Reversed-Z, MSAA, FXAA | **Open** | Depth buffer and pipeline state changes; not attempted |
 | Environment reflections (probe/IBL) | **Added** | one lat-long radiance map with 8 prefiltered mip levels + an irradiance convolution, read by the sky quad, the floor, the water and every material; planar reflections arrived in v0.10.7 (exact ray about a single plane, plus a screen-space version in `post.frag`), but there is still no per-scene probe array |
@@ -543,3 +543,64 @@ double reflection is identity, camera handedness, ray/origin signs).
   coupling, no chromatic split and no per-light caustic.
 - The CPU cloud pass costs ~1.4 s per 1280×720 frame at quarter resolution in this sandbox, so it is a
   capture path; it is not something to run at 60 fps.
+
+## v0.10.8 — three platforms, one project, and what "shipping" means on each
+
+Wicked Engine's answer to Windows/Linux/macOS is three project systems and three renderers (DX12 on
+Windows, Vulkan on Linux, Metal on Apple). This engine made the opposite bet: **one CMake project and one
+renderer**, with every platform difference expressed as data. This round makes that bet real instead of
+implied.
+
+### 1. The platform layer is code, not documentation
+
+`include/sakura/platform/Platform.hpp` + `src/platform/Platform.cpp`:
+
+- `platformInfo()` — OS, architecture, target triple, executable/library suffixes, default renderer,
+  decided at compile time so a binary cannot misreport itself.
+- `executablePath()` / `executableDirectory()` — `GetModuleFileNameW` on Windows, `_NSGetExecutablePath`
+  on macOS, `/proc/self/exe` with a filesystem fallback on Linux.
+- `assetSearchPaths()` / `findAssetDirectory()` — an ordered contract (env override → portable `<exe>/assets`
+  → macOS `Contents/Resources/assets` → Linux `../share/sakura/assets` → cwd → ancestors of the exe and
+  the cwd). **A directory called `assets` only counts if it carries the marker directories `fonts/` and
+  `ui/`** — that rule exists because the first CI-preset run failed: an empty `build/ci/assets` left behind
+  by a tool shadowed the real tree, and the test suite said "the game UI sheet is missing".
+- `userDataDirectory()` — `%APPDATA%`, `~/Library/Application Support`, `$XDG_DATA_HOME`.
+- `vulkanLoaderCandidates()` — `vulkan-1.dll`, `libvulkan.so.1`, and on macOS `libvulkan.1.dylib` /
+  `libMoltenVK.dylib` including the Homebrew and `@executable_path/../Frameworks` locations.
+- `requiredVulkanInstanceExtensions()` — on Apple, `VK_KHR_portability_enumeration` and
+  `VK_KHR_get_physical_device_properties2`, consumed by `VulkanRenderer::createInstance()` which also sets
+  `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR`. Without that pair MoltenVK enumerates zero devices.
+- `deploymentChecklist()` — per-platform, unit-tested items (loader, runtime, bundle, signing,
+  distribution), and `--platform-report` prints them next to the resolved paths so a bug report carries the
+  machine's real deployment state.
+- `SharedLibrary` — one `dlopen`/`LoadLibrary` wrapper; the tests open libc / libSystem / kernel32 and
+  resolve a symbol, so the wrapper is exercised rather than compiled.
+
+### 2. The build system carries the platform
+
+- `CMakePresets.json`: `linux-release`, `linux-debug`, `linux-ubsan`, `ci`, `windows-msvc`,
+  `windows-ninja-clang`, `macos-arm64`, `macos-x64` (universal), `macos-xcode`, with matching build and
+  test presets.
+- `cmake/SakuraPlatform.cmake`: platform detection and target triple, a macOS deployment target of 11.0
+  (MoltenVK's floor), Windows `/utf-8` and the UTF-16 build, Linux `$ORIGIN` RPATH, `.app` bundle properties
+  from `cmake/MacOSXBundleInfo.plist.in`, an install layout shared by all three, and CPack output (ZIP /
+  TGZ / DragNDrop).
+- `-DSAKURA_STATIC_RUNTIME=ON` for a Windows build that does not need the MSVC redistributable.
+
+### 3. Proof and honest status
+
+Verified here: `cmake --preset linux-release` → build → 33/33 tests; `cmake --preset ci` → build →
+`100% tests passed out of 1`; `--platform-report` output above. Configured but **not** verified: the
+Windows and macOS presets, both of which need a machine this repository has never had.
+
+What is not true:
+
+- **No Windows or macOS build has been run.** The presets are written, the platform code is unit-tested on
+  Linux, and the MoltenVK instance flags are reasoned from the extension's specification — not observed.
+- **DX12 and native Metal do not exist.** Wicked ships them; this engine has one Vulkan backend plus
+  MoltenVK. That is a real gap, not a packaging difference.
+- **No signing automation.** The checklist names codesign/notarytool and Authenticode; no CI job runs them.
+- **The Linux glibc baseline is a recommendation, not a test.** Nothing here builds in an old container to
+  prove the ABI claim.
+- **No GPU execution**, unchanged from previous rounds: the platform layer runs, the renderer does not.
+- Console targets remain out of reach for the same reason as Wicked's: vendor SDKs and NDAs.

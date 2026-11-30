@@ -1,3 +1,4 @@
+#include "sakura/platform/Platform.hpp"
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/editor/ViewportGizmoUndo.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
@@ -883,6 +884,34 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
+        if (arg == "--platform-report") {
+            // What a support ticket needs: which OS and architecture this binary is, which renderer it
+            // will use, whether a Vulkan loader exists, where it looks for assets, and the deployment
+            // items for this platform. Prints the same data the unit test asserts on.
+            namespace pf = sakura::platform;
+            std::cout << pf::platformSummary() << "\n\n";
+            const auto info = pf::platformInfo();
+            std::cout << "os:            " << info.osName << "\n"
+                      << "arch:          " << info.archName << "\n"
+                      << "triple:        " << info.targetTriple << "\n"
+                      << "renderer:      " << info.defaultRenderer << "\n"
+                      << "executable:    " << pf::executablePath().string() << "\n"
+                      << "user data:     " << pf::userDataDirectory().string() << "\n\n"
+                      << "asset search order:\n";
+            for (const auto& path : pf::assetSearchPaths()) std::cout << "  " << path.string() << "\n";
+            std::cout << "\nvulkan loader candidates:\n";
+            for (const auto& loader : pf::vulkanLoaderCandidates()) std::cout << "  " << loader << "\n";
+            const auto required = pf::requiredVulkanInstanceExtensions();
+            std::cout << "\nrequired instance extensions: "
+                      << (required.empty() ? std::string{"none (native Vulkan)"} : std::string{}) << "\n";
+            for (const auto& extension : required) std::cout << "  " << extension << "\n";
+            std::cout << "\ndeployment checklist for " << info.osName << ":\n";
+            for (const auto& item : pf::deploymentChecklist()) {
+                std::cout << "  [" << (item.required ? "required" : "recommended") << "] " << item.area
+                          << ": " << item.detail << "\n";
+            }
+            return 0;
+        }
         if (arg == "--render-suite" && i + 1 < argc) outDir = argv[++i];
         else if (arg == "--render-gif-frames" && i + 1 < argc) gifDir = argv[++i];
         else if (arg == "--single" && i + 1 < argc) singleOut = argv[++i];

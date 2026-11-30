@@ -1,10 +1,16 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.10.0 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.10.8 LANGUAGES C CXX)
+
+# Windows / Linux / macOS: one project, one renderer (Vulkan 1.3), three deployment stories.
+# Everything platform-specific lives in cmake/SakuraPlatform.cmake and src/platform/Platform.cpp.
+include(cmake/SakuraPlatform.cmake)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
 option(SAKURA_BUILD_STUDIO_CLI "Build the multi-threaded C++20 reference renderer & showcase CLI" ON)
 option(SAKURA_BUILD_WALNUT_EDITOR "Build the StudioCherno/Walnut Dear ImGui Docking Anime Editor" ON)
 option(SAKURA_BUILD_TESTS "Build the full engine, Jolt, RmlUi, BVH, NavMesh, Audio, Netcode & Walnut tests" ON)
+option(SAKURA_ENABLE_PACKAGING "Configure CPack for a shippable build (ZIP / TGZ / DragNDrop)" OFF)
+option(SAKURA_STATIC_RUNTIME "Link the C++ runtime statically (Windows: /MT, Linux/macOS: -static-libstdc++)" OFF)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
@@ -86,6 +92,7 @@ endif()
 # 4. Core Production Anime Engine Library
 add_library(sakura_core
     src/core/Math.cpp
+    src/platform/Platform.cpp
     src/core/GpuMemoryModel.cpp
     src/core/Scene.cpp
     src/anime/VrmCharacterAsset.cpp
@@ -158,6 +165,14 @@ if(UNIX)
     target_link_libraries(sakura_core PUBLIC m dl)
 endif()
 target_compile_features(sakura_core PUBLIC cxx_std_20)
+sakura_apply_platform(sakura_core)
+if(SAKURA_STATIC_RUNTIME)
+    if(MSVC)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    else()
+        add_link_options(-static-libstdc++ -static-libgcc)
+    endif()
+endif()
 if(MSVC)
     target_compile_options(sakura_core PRIVATE /W4 /permissive-)
 else()
@@ -196,11 +211,16 @@ target_link_libraries(sakura_walnut PUBLIC sakura_core)
 if(SAKURA_BUILD_WALNUT_EDITOR)
     add_executable(SakuraWalnutEditor src/editor/SakuraEditorMain.cpp)
     target_link_libraries(SakuraWalnutEditor PRIVATE sakura_walnut)
+    sakura_apply_platform(SakuraWalnutEditor)
+    sakura_set_rpath(SakuraWalnutEditor)
+    sakura_make_bundle(SakuraWalnutEditor "Sakura Studio" "dev.sakura.engine.studio")
 endif()
 
 if(SAKURA_BUILD_STUDIO_CLI)
     add_executable(SakuraStudioCLI src/cli/SakuraStudioCLI.cpp)
     target_link_libraries(SakuraStudioCLI PRIVATE sakura_core)
+    sakura_apply_platform(SakuraStudioCLI)
+    sakura_set_rpath(SakuraStudioCLI)
     if(MSVC)
         target_compile_options(SakuraStudioCLI PRIVATE /W4 /permissive-)
     else()
@@ -293,4 +313,24 @@ if(SAKURA_BUILD_VULKAN_DEMO)
         endif()
         message(STATUS "GLFW 3.3 / glslc not found: compiling VulkanRenderer.cpp via sakura_vulkan13_rhi_obj + volk 1.3; SakuraWalnutEditor, SakuraStudioCLI, and tests remain active.")
     endif()
+endif()
+
+# ---------------------------------------------------------------------------------------------
+# Install layout and packaging (all three platforms): one tree with the binaries, assets and SPIR-V.
+# `cmake --install build --prefix dist` produces exactly what CPack archives.
+# ---------------------------------------------------------------------------------------------
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/" DESTINATION "assets" OPTIONAL)
+if(SAKURA_GLSLC OR SAKURA_GLSLANG)
+    install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders/" DESTINATION "shaders" OPTIONAL)
+endif()
+if(SAKURA_BUILD_WALNUT_EDITOR)
+    install(TARGETS SakuraWalnutEditor
+        RUNTIME DESTINATION "." BUNDLE DESTINATION "." COMPONENT Runtime)
+endif()
+if(SAKURA_BUILD_STUDIO_CLI)
+    install(TARGETS SakuraStudioCLI RUNTIME DESTINATION "." COMPONENT Runtime)
+endif()
+
+if(SAKURA_ENABLE_PACKAGING)
+    sakura_configure_packaging()
 endif()
