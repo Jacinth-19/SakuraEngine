@@ -243,6 +243,154 @@ vec3 applyScreenSpaceReflections(vec2 uv, vec3 worldPos, vec3 N, vec3 V) {
     return hitColor * (strength * confidence);
 }
 
+// ---------------------------------------------------------------------------
+// Volumetric clouds (mirror of renderer::marchCloudLayer / cloudDensityAt)
+//
+// A slab between two altitudes, marched with a 3-tap sun march and a Henyey-Greenstein phase so the
+// sun side of a cloud is bright and its underside is grey. The constants match CloudLayerSettings'
+// defaults; `cloudParam` packs the clock into envParams.y as coverage.
+// ---------------------------------------------------------------------------
+const float kCloudBase = 220.0;
+const float kCloudThickness = 300.0;
+
+float cloudSaturate(float x) { return clamp(x, 0.0, 1.0); }
+// Integer hash, bit-identical to renderer's hashUint: a sin-based hash is chaotic in the last bits, so
+// an FMA contraction on the CPU or a 1-ulp sin on the GPU would give a completely different cloud field.
+uint cloudHashUint(uint x) {
+    x ^= x >> 16;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return x;
+}
+
+float cloudHash(vec2 p) {
+    uvec2 cell = uvec2(ivec2(floor(p)) + ivec2(32768));
+    uint h = cloudHashUint(cell.x * 0x9E3779B1u ^ cloudHashUint(cell.y + 0x85EBCA77u));
+    return float(h & 0x00FFFFFFu) / 16777216.0;
+}
+
+// Henyey-Greenstein, normalised to 1/(4 pi) at g = 0 exactly like renderer::cloudPhaseHG.
+float cloudPhase(float cosTheta, float g) {
+    float g2 = g * g;
+    return (1.0 - g2) / (12.566370614 * pow(1.0 + g2 - 2.0 * g * cosTheta, 1.5));
+}
+
+float cloudValueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    const float a = cloudHash(i);
+    const float b = cloudHash(i + vec2(1.0, 0.0));
+    const float c = cloudHash(i + vec2(0.0, 1.0));
+    const float d = cloudHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float cloudDensity(vec3 worldPosition, float coverage, float timeSec) {
+    const float kCloudBase = 780.0;
+    const float kCloudThickness = 820.0;
+    float height = worldPosition.y - kCloudBase;
+    if (height < 0.0 || height > kCloudThickness) return 0.0;
+    // Height field, not a uniform slab: each column has its own top, so a ray crosses real gaps
+    // between puffs instead of averaging a veil over 800 m of path. Mirrors renderer::cloudDensityAt.
+    const vec2 domain = vec2(17.3, 9.1);
+    vec2 drift = vec2(timeSec * 0.010, timeSec * 0.004);
+    vec2 base = vec2(worldPosition.x + drift.x, worldPosition.z + drift.y) * 0.0009 + domain;
+    vec2 detail = vec2(worldPosition.x + drift.x, worldPosition.z + drift.y) * 0.0042 + vec2(4.1, -1.7) + domain;
+    float field = cloudValueNoise(base) * 0.68 + cloudValueNoise(detail) * 0.32;
+    float threshold = 0.62 - 0.42 * coverage;
+    field = cloudSaturate((field - threshold) / 0.22);
+    field = field * field * (0.35 + 0.65 * field);
+    if (field <= 0.0) return 0.0;
+    float columnTop = kCloudThickness * (0.05 + 0.95 * field);
+    if (height > columnTop) return 0.0;
+    float heightFraction = height / max(columnTop, 1.0);
+    float profile = pow(cloudSaturate(heightFraction * 3.4), 0.55) *
+                    (1.0 - cloudSaturate((heightFraction - 0.58) / 0.42));
+    float shoulder = smoothstep(0.0, 0.22, columnTop - height);
+    return cloudSaturate(profile * shoulder * field);
+}
+
+// rgb = in-scattered light, a = transmittance (1 = no cloud). Mirrors renderer::marchCloudLayer.
+vec4 marchClouds(vec3 cameraPosition, vec3 viewDirection, float coverage, float timeSec) {
+    const float kCloudBase = 780.0;
+    const float kCloudThickness = 820.0;
+    const vec3 sunDirection = normalize(scene.lightDir.xyz);
+    float layerTop = kCloudBase + kCloudThickness;
+    float tEnter = 0.0;
+    float tExit = 0.0;
+    if (abs(viewDirection.y) < 1e-4) {
+        if (cameraPosition.y < kCloudBase || cameraPosition.y > layerTop) return vec4(0.0, 0.0, 0.0, 1.0);
+        tExit = kCloudThickness * 2.0;
+    } else {
+        float t0 = (kCloudBase - cameraPosition.y) / viewDirection.y;
+        float t1 = (layerTop - cameraPosition.y) / viewDirection.y;
+        tEnter = max(min(t0, t1), 0.0);
+        tExit = max(t0, t1);
+        if (tExit <= tEnter) return vec4(0.0, 0.0, 0.0, 1.0);
+        tExit = min(tExit, tEnter + 12000.0);
+    }
+    const int steps = 32;
+    float stepLength = (tExit - tEnter) / float(steps);
+    float jitter = cloudHash(floor(gl_FragCoord.xy * 0.37));
+    float transmittance = 1.0;
+    vec3 inscatter = vec3(0.0);
+    float phase = cloudPhase(dot(viewDirection, sunDirection), 0.42) * 8.0;
+    const vec3 sunColour = scene.lightColor.rgb;
+    const vec3 skyColour = mix(scene.skyTopColor.rgb, scene.skyHorizonColor.rgb, 0.45) * 1.15;
+    for (int step = 0; step < steps; ++step) {
+        float t = tEnter + (float(step) + jitter) * stepLength;
+        vec3 samplePoint = cameraPosition + viewDirection * t;
+        float density = cloudDensity(samplePoint, coverage, timeSec);
+        if (density <= 1e-4) continue;
+        float opticalDepth = 0.0;
+        for (int s = 1; s <= 3; ++s) {
+            opticalDepth += cloudDensity(samplePoint + sunDirection * (60.0 * float(s)), coverage, timeSec) * 60.0;
+        }
+        float sunTransmittance = exp(-opticalDepth * 0.055 * 0.9);
+        float extinction = exp(-density * 0.055 * stepLength);
+        float heightFraction = cloudSaturate((samplePoint.y - kCloudBase) / kCloudThickness);
+        float underside = 0.30 + 0.70 * cloudSaturate(heightFraction * 1.6);
+        float topLift = 0.55 + 0.45 * cloudSaturate(heightFraction * 2.2);
+        vec3 lighting = sunColour * (phase * sunTransmittance * topLift * 1.6) + skyColour * (0.46 * underside);
+        inscatter += lighting * (1.0 - extinction) * transmittance;
+        transmittance *= extinction;
+        if (transmittance < 0.01) break;
+    }
+    return vec4(inscatter, cloudSaturate(transmittance));
+}
+
+// Planar reflection: a horizontal reflector's reflection ray is the mirror of the view ray about the
+// surface plane (renderer::mirrorRayAboutPlane). For a floor at y = planeHeight that is just flipping
+// the ray's Y, which is why a wet floor can reflect the props standing on it without a second pass.
+vec3 planarReflection(vec2 uv, vec3 worldPos, vec3 N, vec3 V, float planeHeight) {
+    if (N.y < 0.55) return vec3(0.0);
+    float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+    float strength = clamp(0.04 + fresnel * 0.96, 0.0, 1.0) * 0.45;
+    if (strength < 0.02) return vec3(0.0);
+    vec3 ray = vec3(-V.x, V.y, -V.z);          // mirrored about the horizontal plane
+    ray = normalize(ray);
+    vec3 hitColour = environmentRadiance(ray, 0.2);
+    int steps = (scene.lightCounts.z >= 2u) ? 22 : 12;
+    for (int s = 1; s <= steps; ++s) {
+        vec3 p = worldPos + ray * (0.20 * float(s));
+        if (p.y < planeHeight) break;
+        vec4 clip = scene.viewProj * vec4(p, 1.0);
+        if (clip.w <= 0.05) break;
+        vec2 ruv = (clip.xy / clip.w) * 0.5 + 0.5;
+        if (ruv.x < 0.01 || ruv.x > 0.99 || ruv.y < 0.01 || ruv.y > 0.99) break;
+        float marched = length(p - scene.cameraPos.xyz);
+        float stored = texture(hdrGBufTex, ruv).w;
+        if (stored > 0.0 && stored < 400.0 && marched > stored && marched < stored + 0.7) {
+            hitColour = texture(hdrSceneTex, ruv).rgb;
+            break;
+        }
+    }
+    return hitColour * strength;
+}
+
 // Screen-space GI and horizon occlusion. Reflections and contact shadows used to live here but are now
 // separate, general terms (applyScreenSpaceReflections / contactShadowVisibility).
 void applyAnimeRtx(vec2 uv, inout vec3 col, uint tier) {
@@ -675,6 +823,23 @@ void main() {
 
     // Projected decals and height fog for every surface in front of the sky (the sky is neither
     // decal-receiving nor fogged).
+    if (centerDepth <= 0.0 || centerDepth >= 400.0) {
+        // Sky pixels: march the cloud slab and composite it over the sky the sky.frag drew.
+        const mat4 invViewProjClouds = inverse(scene.viewProj);
+        const float ndcX = inUV.x * 2.0 - 1.0;
+        const float ndcY = 1.0 - inUV.y * 2.0;
+        const vec4 farPoint = invViewProjClouds * vec4(ndcX, ndcY, 1.0, 1.0);
+        const vec3 viewRay = normalize(farPoint.xyz / max(farPoint.w, 1e-5) - scene.cameraPos.xyz);
+        if (scene.envParams.y > 0.01) {
+            const vec4 clouds = marchClouds(scene.cameraPos.xyz, viewRay, clamp(scene.envParams.y, 0.0, 1.0),
+                                            scene.envParams.x);
+            // Fade the deck out at the horizon: a grazing ray integrates kilometres of cloud and
+            // saturates into a hard white band along the skyline.
+            const float horizonFade = smoothstep(-0.01, 0.10, viewRay.y);
+            const vec3 withClouds = col * clouds.a + clouds.rgb;
+            col = mix(col, withClouds, horizonFade);
+        }
+    }
     if (centerDepth > 0.0 && centerDepth < 400.0) {
         const vec3 worldPosition = reconstructWorldPos(inUV, centerDepth);
         const mat4 invViewProj = inverse(scene.viewProj);
@@ -682,6 +847,8 @@ void main() {
         const vec3 viewDirection = normalize(scene.cameraPos.xyz - worldPosition);
         col = applyDecals(col, worldPosition);
         col *= contactShadowVisibility(worldPosition);
+        // Planar reflection for horizontal glossy surfaces: the wet floor and the water plain.
+        col += planarReflection(inUV, worldPosition, worldNormal, viewDirection, 0.02);
         // Additive, so a reflection brightens a surface instead of replacing its shading.
         col += applyScreenSpaceReflections(inUV, worldPosition, worldNormal, viewDirection);
         col = applyHeightFog(col, inUV, centerDepth);

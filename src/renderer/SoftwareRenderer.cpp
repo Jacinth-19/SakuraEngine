@@ -1,6 +1,7 @@
 #include "sakura/renderer/SoftwareRenderer.hpp"
 
 #include "sakura/renderer/AnimeSky.hpp"
+#include "sakura/renderer/Volumetrics.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
 
 #include <algorithm>
@@ -725,6 +726,98 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
         for (std::thread& th : workers) th.join();
     };
 
+    // --- v0.10.7 volumetric clouds: one quarter-resolution march, then a bilinear lookup per pixel.
+    // This is the CPU mirror of the half-resolution compute pass: the expensive part is the march, and
+    // neighbouring sky pixels see almost the same cloud, so marching every pixel would be wasteful.
+    struct CloudImage {
+        int width{0};
+        int height{0};
+        std::vector<Vec4> texels;
+
+        Vec4 sample(float u, float v) const noexcept {
+            if (texels.empty() || width < 2 || height < 2) return Vec4{0.0f, 0.0f, 0.0f, 1.0f};
+            const float fx = saturate(u) * static_cast<float>(width - 1);
+            const float fy = saturate(v) * static_cast<float>(height - 1);
+            const int x0 = std::min(static_cast<int>(fx), width - 2);
+            const int y0 = std::min(static_cast<int>(fy), height - 2);
+            const float tx = fx - static_cast<float>(x0);
+            const float ty = fy - static_cast<float>(y0);
+            const Vec4 a = texels[static_cast<std::size_t>(y0) * width + x0];
+            const Vec4 b = texels[static_cast<std::size_t>(y0) * width + x0 + 1];
+            const Vec4 c = texels[static_cast<std::size_t>(y0 + 1) * width + x0];
+            const Vec4 d = texels[static_cast<std::size_t>(y0 + 1) * width + x0 + 1];
+            const Vec4 top{a.x + (b.x - a.x) * tx, a.y + (b.y - a.y) * tx, a.z + (b.z - a.z) * tx,
+                           a.w + (b.w - a.w) * tx};
+            const Vec4 bottom{c.x + (d.x - c.x) * tx, c.y + (d.y - c.y) * tx, c.z + (d.z - c.z) * tx,
+                              c.w + (d.w - c.w) * tx};
+            return Vec4{top.x + (bottom.x - top.x) * ty, top.y + (bottom.y - top.y) * ty,
+                        top.z + (bottom.z - top.z) * ty, top.w + (bottom.w - top.w) * ty};
+        }
+    };
+
+    CloudImage cloudImage;
+    MoodPalette skyMood = mood;
+    if (settings.cloudLayer != nullptr) {
+        // The volumetric slab replaces the analytic band: two cloud models in one sky is a bug, not a
+        // feature, and the band would be marched over as solid rock.
+        skyMood.sky.cloudCover = 0.0f;
+        // Quarter resolution, then blurred once: the march is the expensive part and two neighbouring
+        // sky pixels see almost the same cloud. Half resolution keeps slightly crisper puffs but keeps the
+        // per-ray dither visible as streaks, and a cloud deck is soft by nature.
+        cloudImage.width = std::max(2, static_cast<int>(rw) / 4);
+        cloudImage.height = std::max(2, static_cast<int>(rh) / 4);
+        cloudImage.texels.assign(static_cast<std::size_t>(cloudImage.width) * cloudImage.height,
+                                 Vec4{0.0f, 0.0f, 0.0f, 1.0f});
+        CloudLayerSettings marchSettings = *settings.cloudLayer;
+        marchSettings.steps = std::min(marchSettings.steps, 32);   // quarter res buys the step budget back
+        const float fCloudW = static_cast<float>(cloudImage.width);
+        const float fCloudH = static_cast<float>(cloudImage.height);
+        parallelRows(static_cast<std::uint32_t>(cloudImage.height), [&](std::uint32_t y) {
+            const float v = (static_cast<float>(y) + 0.5f) / fCloudH;
+            const float ndcY = v * 2.0f - 1.0f;
+            for (int x = 0; x < cloudImage.width; ++x) {
+                const float u = (static_cast<float>(x) + 0.5f) / fCloudW;
+                const float ndcX = u * 2.0f - 1.0f;
+                const Vec4 nearW4 = invViewProj * Vec4{ndcX, ndcY, 0.0f, 1.0f};
+                const Vec4 farW4 = invViewProj * Vec4{ndcX, ndcY, 1.0f, 1.0f};
+                const Vec3 nearW{nearW4.x / nearW4.w, nearW4.y / nearW4.w, nearW4.z / nearW4.w};
+                const Vec3 farW{farW4.x / farW4.w, farW4.y / farW4.w, farW4.z / farW4.w};
+                const Vec3 dir = normalize(farW - nearW);
+                const CloudMarchResult clouds =
+                    marchCloudLayer(settings.camera.position, dir, marchSettings, settings.elapsedSeconds);
+                cloudImage.texels[static_cast<std::size_t>(y) * cloudImage.width + x] =
+                    Vec4{clouds.inscatter.x, clouds.inscatter.y, clouds.inscatter.z, clouds.transmittance};
+            }
+        });
+
+        // A quarter-resolution march with a dithered start is noisy by construction; sampling it with a
+        // bilinear tap turns that noise into visible grain. A separable 5-tap blur costs nothing at this
+        // resolution and leaves the puff silhouettes intact, which is the same trade a half-res compute
+        // pass makes when it upsamples with a depth-aware filter.
+        CloudImage blurred = cloudImage;
+        const int w = cloudImage.width;
+        const int h = cloudImage.height;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                Vec4 sum{0.0f, 0.0f, 0.0f, 0.0f};
+                float weight = 0.0f;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int sx = std::clamp(x + dx, 0, w - 1);
+                        const int sy = std::clamp(y + dy, 0, h - 1);
+                        const float k = (dx == 0 && dy == 0) ? 4.0f : ((dx == 0 || dy == 0) ? 2.0f : 1.0f);
+                        const Vec4 t = cloudImage.texels[static_cast<std::size_t>(sy) * w + sx];
+                        sum = Vec4{sum.x + t.x * k, sum.y + t.y * k, sum.z + t.z * k, sum.w + t.w * k};
+                        weight += k;
+                    }
+                }
+                blurred.texels[static_cast<std::size_t>(y) * w + x] =
+                    Vec4{sum.x / weight, sum.y / weight, sum.z / weight, sum.w / weight};
+            }
+        }
+        cloudImage.texels.swap(blurred.texels);
+    }
+
     const float capsuleConeAngle = radians(rig.config.capsuleShadowAngleDeg);
     const float capsuleStrength = rig.config.capsuleShadowsEnabled ? (1.0f - saturate(rig.config.capsuleShadowFade)) : 0.0f;
 
@@ -741,7 +834,16 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
             const Vec3 rayDir = normalize(farW - nearW);
 
             const std::size_t pidx = static_cast<std::size_t>(y) * rw + x;
-            Vec3 col = evaluateAnimeSky(rayDir, keyDir, mood, settings.elapsedSeconds);
+            Vec3 col = evaluateAnimeSky(rayDir, keyDir, skyMood, settings.elapsedSeconds);
+            if (!cloudImage.texels.empty() && rayDir.y > -0.02f) {
+                // Fade the deck out at the horizon: a grazing ray integrates kilometres of cloud and
+                // saturates to a hard white band along the skyline, which reads as a bug even though it
+                // is exactly what the integral says.
+                const float horizonFade = smoothstep(-0.01f, 0.10f, rayDir.y);
+                const Vec4 clouds = cloudImage.sample(u, v);
+                const Vec3 over{col.x * clouds.w + clouds.x, col.y * clouds.w + clouds.y, col.z * clouds.w + clouds.z};
+                col = mix(Vec3{col.x, col.y, col.z}, over, horizonFade);
+            }
             debugShadeBuf[pidx] = col * 0.5f;
 
             // Analytic stage floor intersection at y = 0 (within radius 14m)
@@ -774,7 +876,13 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                         // Water-mirror reflection of anime sky + Hybrid BVH Ray-Traced Scene Reflection!
                         const float ripple = std::sin(radial * 16.0f - settings.elapsedSeconds * 3.8f) * 0.015f;
                         const Vec3 floorN = normalize(Vec3{ripple, 1.0f, ripple * 0.7f});
-                        const Vec3 reflDir = normalize(rayDir - 2.0f * dot(rayDir, floorN) * floorN);
+                        // Planar reflection: for a horizontal mirror the reflected ray is the mirror of
+                        // the view ray about the plane, so the reflector matrix from Volumetrics can be
+                        // used directly instead of re-deriving the bounce.
+                        Vec3 mirrorOrigin{};
+                        Vec3 mirrorDir{};
+                        mirrorRayAboutPlane(hitPos, rayDir, 0.0f, mirrorOrigin, mirrorDir);
+                        const Vec3 reflDir = settings.planarReflection ? mirrorDir : normalize(rayDir - 2.0f * dot(rayDir, floorN) * floorN);
                         const float fresnel = std::pow(1.0f - saturate(-rayDir.y), 2.8f);
                         const Vec3 skyRefl = evaluateAnimeSky(reflDir, keyDir, mood, settings.elapsedSeconds);
                         Vec3 mirrorCol = skyRefl * 0.85f;
@@ -789,7 +897,44 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                                 mirrorCol = mix(mirrorCol, rtReflCol * shadedRefl, distFade * 0.88f);
                             }
                         }
-                        floorCol = mix(floorCol, mirrorCol, clamp(0.24f + 0.54f * fresnel, 0.0f, 0.76f));
+                        // A planar mirror is a *sharp* reflection: the reflected ray is exact, so the
+                        // nearest hit is where the car actually appears. The glossy trace above is for
+                        // rough wet concrete; this branch is the still-water case and it stays crisp.
+                        if (settings.planarReflection && settings.hybridRayBvh != nullptr &&
+                            !settings.hybridRayBvh->empty()) {
+                            Ray mirrorRay{};
+                            mirrorRay.origin = hitPos + Vec3{0.0f, 0.012f, 0.0f};
+                            mirrorRay.direction = reflDir;
+                            mirrorRay.tMax = 24.0f;
+                            const RayHit planarHit = settings.hybridRayBvh->raycastClosest(mirrorRay);
+                            if (planarHit.hit) {
+                                const float ndl = saturate(dot(planarHit.normal, keyDir));
+                                const float reach = 1.0f - smoothstep(4.0f, 14.0f, planarHit.t);
+                                mirrorCol = planarHit.baseColor * (0.30f + 0.85f * ndl) * 1.25f;
+                                // Still water: the mirror is sharp and strong, and the water darkens what is
+                                // under it so the reflected car reads against it instead of over it.
+                                floorCol *= 0.62f;
+                                floorCol = mix(floorCol, mirrorCol, clamp(0.70f + 0.24f * fresnel, 0.0f, 0.92f) * (0.55f + 0.45f * reach));
+                            } else {
+                                floorCol = mix(floorCol, mirrorCol, clamp(0.24f + 0.54f * fresnel, 0.0f, 0.76f));
+                            }
+                        } else {
+                            floorCol = mix(floorCol, mirrorCol, clamp(0.24f + 0.54f * fresnel, 0.0f, 0.76f));
+                        }
+
+                        // Caustics: the wet part of the floor is under water, so the light reaching it has
+                        // been focused by the surface. The pattern is centred on its own mean, which is
+                        // why the floor does not dim when the effect is switched on.
+                        if (settings.caustics != nullptr) {
+                            // Puddles, not a disc: the caustics belong where there is standing water, so the
+                            // pattern is gated by the same kind of noise the grid floor uses for its puddles.
+                            const float puddle = valueNoise2(Vec2{hitPos.x * 0.55f + 3.7f, hitPos.z * 0.55f - 1.9f});
+                            const float wetness = saturate(smoothstep(0.46f, 0.68f, puddle) * 1.15f) *
+                                                  (1.0f - smoothstep(9.0f, 13.5f, radial));
+                            const float caustic = causticAt(Vec2{hitPos.x, hitPos.z}, settings.elapsedSeconds,
+                                                            0.25f, *settings.caustics);
+                            floorCol *= 1.0f + (caustic * 2.0f - 1.0f) * wetness * 0.75f;
+                        }
 
                         // Shadow Map PCF + Hybrid BVH Soft Sun Shadows + RTAO + Clustered Point Lights!
                         float shadow = shadowMap.samplePcf(hitPos, true);

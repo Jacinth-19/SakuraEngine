@@ -45,6 +45,7 @@
 #include "sakura/renderer/PostProcessStack.hpp"
 #include "sakura/renderer/AnimeSky.hpp"
 #include "sakura/renderer/ProceduralMeshes.hpp"
+#include "sakura/renderer/Volumetrics.hpp"
 #include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/engine/SimulationBinding.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
@@ -4969,6 +4970,185 @@ void testV0106SkyAndCar() {
               << " normals outward" << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.7 -- volumetric clouds, caustics, and the geometry of a planar reflection.
+// ---------------------------------------------------------------------------
+void testV0107Volumetrics() {
+    using namespace sakura;
+    using namespace sakura::renderer;
+
+    // ---- clouds: the slab has the altitude it claims ----
+    // The deck the renderer actually ships: cumulus based at 780 m, a kilometre of weather on top.
+    CloudLayerSettings clouds{};
+    clouds.baseAltitudeMeters = 780.0f;
+    clouds.thicknessMeters = 820.0f;
+    clouds.coverage = 0.66f;
+    clouds.density = 0.055f;
+    clouds.noiseScale = 0.0009f;
+    clouds.detailScale = 0.0042f;
+
+    require(cloudDensityAt(Vec3{0.0f, 700.0f, 0.0f}, clouds, 0.0f) == 0.0f, "no cloud below the slab");
+    require(cloudDensityAt(Vec3{0.0f, 1700.0f, 0.0f}, clouds, 0.0f) == 0.0f, "no cloud above the slab");
+    float maxDensity = 0.0f;
+    for (int i = 0; i < 64; ++i) {
+        const Vec3 p{static_cast<float>(i) * 237.0f, 1080.0f, static_cast<float>(i) * 361.0f};
+        maxDensity = std::max(maxDensity, cloudDensityAt(p, clouds, 0.0f));
+    }
+    require(maxDensity > 0.2f, "a covered slab must have dense samples inside it");
+    require(maxDensity <= 1.0f, "cloud density must be normalised");
+
+    // ---- clouds: the march ----
+    const Vec3 groundEye{0.0f, 1.7f, 0.0f};
+    // A single vertical ray can legitimately pass through a gap -- that is what a broken cloud deck
+    // is. The deck is therefore sampled over a fan of directions, the way the sky is.
+    const auto fanTransmittance = [](const CloudLayerSettings& layer, int count, float& minT, float& meanT) {
+        minT = 1.0f;
+        meanT = 0.0f;
+        for (int i = 0; i < count; ++i) {
+            const float azimuth = 6.2831853f * static_cast<float>(i) / static_cast<float>(count);
+            const Vec3 dir = normalize(Vec3{std::cos(azimuth) * 0.55f, 1.0f, std::sin(azimuth) * 0.55f});
+            const CloudMarchResult sample = marchCloudLayer(Vec3{0.0f, 1.7f, 0.0f}, dir, layer, 0.0f);
+            require(sample.hitLayer, "every upward ray from the ground must enter the slab");
+            require(sample.transmittance >= 0.0f && sample.transmittance <= 1.0f,
+                    "transmittance must stay in [0,1]");
+            require(sample.inscatter.x >= 0.0f && sample.inscatter.y >= 0.0f && sample.inscatter.z >= 0.0f,
+                    "inscatter must not be negative");
+            minT = std::min(minT, sample.transmittance);
+            meanT += sample.transmittance / static_cast<float>(count);
+        }
+    };
+
+    float minTransmittance = 1.0f;
+    float meanTransmittance = 0.0f;
+    fanTransmittance(clouds, 48, minTransmittance, meanTransmittance);
+    require(minTransmittance < 0.30f, "a broken deck must have directions that block most of the light");
+    require(meanTransmittance < 0.90f, "a covered sky must block light on average");
+    require(meanTransmittance > 0.25f, "a broken deck must still have gaps: it is not overcast");
+
+    // A deep, solid deck must be much darker than a thin broken one: this is the march integrating
+    // optical depth, not a constant tint.
+    CloudLayerSettings deepDeck = clouds;
+    deepDeck.thicknessMeters = 3000.0f;
+    deepDeck.coverage = 0.95f;
+    float deepMin = 1.0f;
+    float deepMean = 1.0f;
+    fanTransmittance(deepDeck, 48, deepMin, deepMean);
+    require(deepMean < 0.60f, "a deep overcast deck must block most of the light");
+    require(deepMin < 0.05f, "some view directions must be fully opaque");
+    require(deepMean < meanTransmittance, "a thicker deck must transmit less than a broken one");
+
+    const CloudMarchResult down = marchCloudLayer(groundEye, Vec3{0.0f, -1.0f, 0.0f}, clouds, 0.0f);
+    require(!down.hitLayer && down.transmittance > 0.999f, "looking at the floor must not enter the cloud slab");
+
+    CloudLayerSettings clearSky = clouds;
+    clearSky.coverage = 0.0f;
+    float clearMin = 0.0f;
+    float clearMean = 0.0f;
+    fanTransmittance(clearSky, 48, clearMin, clearMean);
+    require(clearMean > meanTransmittance, "less coverage must let more light through on average");
+
+    // More steps must converge, not oscillate: the extinction is a monotone product along the ray.
+    CloudLayerSettings coarse = deepDeck;
+    coarse.steps = 8;
+    CloudLayerSettings fine = deepDeck;
+    fine.steps = 256;
+    const CloudMarchResult coarseResult = marchCloudLayer(groundEye, Vec3{0.0f, 1.0f, 0.1f}, coarse, 0.0f);
+    const CloudMarchResult fineResult = marchCloudLayer(groundEye, Vec3{0.0f, 1.0f, 0.1f}, fine, 0.0f);
+    require(fineResult.stepsTaken > coarseResult.stepsTaken, "the fine march must actually take more steps");
+    require(fineResult.transmittance <= coarseResult.transmittance + 0.02f,
+            "a finer march must not let more light through than the coarse one");
+
+    // The sun belongs to the caller, and it decides the shading: a deck lit from above shadows itself,
+    // a deck lit from below does not, so the underside-lit slab must come out brighter.
+    // A dense deck, so the sun taps are guaranteed to cross cloud rather than slip through a gap.
+    CloudLayerSettings litAbove = deepDeck;
+    litAbove.sunDirection = Vec3{0.2f, 0.9f, 0.2f};
+    CloudLayerSettings litBelow = deepDeck;
+    litBelow.sunDirection = Vec3{0.2f, -0.9f, 0.2f};
+    const CloudMarchResult fromAbove = marchCloudLayer(groundEye, Vec3{0.0f, 1.0f, 0.1f}, litAbove, 0.0f);
+    const CloudMarchResult fromBelow = marchCloudLayer(groundEye, Vec3{0.0f, 1.0f, 0.1f}, litBelow, 0.0f);
+    require(fromAbove.sunTransmittance < fromBelow.sunTransmittance,
+            "a sun above the deck must be shadowed by the deck itself");
+    require(std::abs(fromBelow.inscatter.y - fromAbove.inscatter.y) > 1.0e-5f,
+            "the sun's side must change the light the slab scatters");
+
+    // A far clip on the march: a grazing ray must not integrate tens of kilometres of cloud field.
+    CloudLayerSettings clipped = clouds;
+    clipped.maxMarchMeters = 600.0f;
+    const CloudMarchResult nearOnly = marchCloudLayer(groundEye, Vec3{1.0f, 0.02f, 0.0f}, clipped, 0.0f);
+    const CloudMarchResult unclipped = marchCloudLayer(groundEye, Vec3{1.0f, 0.02f, 0.0f}, clouds, 0.0f);
+    require(nearOnly.transmittance >= unclipped.transmittance, "a shorter march cannot add extinction");
+
+    // Phase: forward scattering is brighter than back scattering, and isotropic is 1/(4pi).
+    require(cloudPhaseHG(1.0f, 0.42f) > cloudPhaseHG(-1.0f, 0.42f), "clouds must be brighter towards the sun");
+    require(std::abs(cloudPhaseHG(0.3f, 0.0f) - 1.0f / (4.0f * 3.14159265f)) < 1.0e-5f,
+            "an isotropic phase function must be 1/(4 pi)");
+
+    const CloudMarchResult again = marchCloudLayer(groundEye, Vec3{0.0f, 1.0f, 0.1f}, clouds, 0.0f);
+    const CloudMarchResult twice = marchCloudLayer(groundEye, Vec3{0.0f, 1.0f, 0.1f}, clouds, 0.0f);
+    require(std::abs(again.transmittance - twice.transmittance) < 1.0e-6f, "the cloud march must be deterministic");
+
+    // ---- caustics ----
+    CausticsSettings caustics{};
+    float minCaustic = 1.0f;
+    float maxCaustic = 0.0f;
+    double sum = 0.0;
+    constexpr int kSamples = 64;
+    for (int y = 0; y < kSamples; ++y) {
+        for (int x = 0; x < kSamples; ++x) {
+            const float value = causticAt(Vec2{static_cast<float>(x) * 0.137f, static_cast<float>(y) * 0.137f}, 1.3f, 0.4f,
+                                          caustics);
+            minCaustic = std::min(minCaustic, value);
+            maxCaustic = std::max(maxCaustic, value);
+            sum += static_cast<double>(value);
+        }
+    }
+    const double mean = sum / static_cast<double>(kSamples * kSamples);
+    require(minCaustic >= 0.0f && maxCaustic <= 1.0f, "caustics must stay in [0,1]");
+    require(maxCaustic - minCaustic > 0.25f, "caustics must actually have filaments, not a flat wash");
+    require(mean > 0.38 && mean < 0.62, "caustics must average about half: the pattern redistributes light");
+
+    CausticsSettings flat = caustics;
+    flat.contrast = 0.0f;
+    require(std::abs(causticAt(Vec2{0.4f, 0.9f}, 0.0f, 0.0f, flat) - 0.5f) < 1.0e-4f,
+            "zero contrast must be a flat half");
+    require(causticAt(Vec2{0.4f, 0.9f}, 0.0f, 4.0f, caustics) < causticAt(Vec2{0.4f, 0.9f}, 0.0f, 0.0f, caustics),
+            "deep water must dim the caustic");
+    require(std::abs(causticAt(Vec2{1.7f, -0.3f}, 0.0f, 0.2f, caustics) -
+                     causticAt(Vec2{1.7f, -0.3f}, 0.9f, 0.2f, caustics)) > 1.0e-4f,
+            "the caustic pattern must move with time");
+
+    // ---- planar reflection ----
+    constexpr float planeY = 0.35f;
+    const Mat4 mirror = planarReflectionMatrix(planeY);
+    const Vec3 above{1.4f, 2.1f, -0.7f};
+    const Vec3 mirrored = transformPoint(mirror, above);
+    require(std::abs(mirrored.y - (2.0f * planeY - above.y)) < 1.0e-5f, "the mirror matrix must flip Y about the plane");
+    require(std::abs(mirrored.x - above.x) < 1.0e-6f && std::abs(mirrored.z - above.z) < 1.0e-6f,
+            "a planar mirror must not move X or Z");
+    const Vec3 mirroredTwice = transformPoint(mirror, mirrored);
+    require(std::abs(mirroredTwice.y - above.y) < 1.0e-5f, "reflecting twice must return the original");
+
+    // The mirror camera looks up when the real camera looks down.
+    const MirrorCamera mirrorCamera = mirrorCameraAboutPlane(Vec3{0.0f, 2.0f, 5.0f}, normalize(Vec3{0.0f, -0.4f, -1.0f}),
+                                                            Vec3{0.0f, 1.0f, 0.0f}, planeY);
+    require(mirrorCamera.position.y < planeY, "the reflection camera must sit under the mirror");
+    require(mirrorCamera.forward.y > 0.3f, "the reflection camera must look up at what the real camera looks down from");
+    require(std::abs(length(mirrorCamera.forward) - 1.0f) < 1.0e-5f, "the mirror camera's forward must stay unit");
+
+    Vec3 rayOrigin{};
+    Vec3 rayDirection{};
+    mirrorRayAboutPlane(Vec3{0.0f, 1.0f, 0.0f}, Vec3{0.0f, 1.0f, 0.0f}, 0.0f, rayOrigin, rayDirection);
+    require(rayOrigin.y < 0.0f && rayDirection.y < 0.0f, "a mirrored ray must leave the mirrored origin downwards");
+    require(isReflectableFrom(Vec3{0.0f, 0.5f, 0.0f}, 0.0f), "a point above the mirror can be seen in it");
+    require(!isReflectableFrom(Vec3{0.0f, -0.5f, 0.0f}, 0.0f), "a point below the mirror cannot");
+
+    std::cout << "Volumetrics: cloud transmittance min " << minTransmittance << " mean " << meanTransmittance
+              << " (deep mean " << deepMean << ", clear " << clearMean << ", sun " << again.sunTransmittance
+              << "), caustics mean " << mean << " range [" << minCaustic << ", " << maxCaustic
+              << "], mirror camera y " << mirrorCamera.position.y << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -5002,7 +5182,8 @@ int main() {
         testV0104SimulationBindings();
         testV0105ScreenSpaceEffects();
         testV0106SkyAndCar();
-        std::cout << "SakuraEngine v0.10.6 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
+        testV0107Volumetrics();
+        std::cout << "SakuraEngine v0.10.7 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

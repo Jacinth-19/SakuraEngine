@@ -83,7 +83,9 @@ void main() {
     // have to know what time it is -- only the CPU model does.
     const float nightFactor = clamp(scene.skyHorizonColor.a, 0.0, 1.0);
     const float timeSec = scene.envParams.x;
-    const float cloudCover = clamp(scene.envParams.y, 0.0, 1.0);
+    // renderParams0.z, not envParams.y: envParams.y is the *volumetric* deck's coverage, and when that
+    // deck is on this analytic band has to be off or the sky carries two cloud models at once.
+    const float cloudCover = clamp(scene.renderParams0.z, 0.0, 1.0);
     const float sunScale = max(scene.envParams.z, 0.2);
     const float starPower = clamp(scene.envParams.w, 0.0, 1.0);
     const float moonPhase = clamp(float(scene.lightCounts.w) / 255.0, 0.0, 1.0);

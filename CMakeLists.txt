@@ -134,6 +134,7 @@ add_library(sakura_core
     src/renderer/SurfaceLibrary.cpp
     src/renderer/AnimeSky.cpp
     src/renderer/ProceduralMeshes.cpp
+    src/renderer/Volumetrics.cpp
     src/renderer/SoftwareRenderer.cpp
     src/vulkan/Vulkan13ModernRHI.cpp
 )

@@ -6,6 +6,7 @@
 #include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/VFXSystem.hpp"
 #include "sakura/renderer/AnimeSky.hpp"
+#include "sakura/renderer/Volumetrics.hpp"
 
 #include <cstdint>
 #include <string>
@@ -53,6 +54,13 @@ struct RenderFrameSettings {
 
     // Advanced AAA Anime features (SDF face lighting, stencil see-through bangs, hair cast shadows, speed lines, etc.)
     AnimeAdvancedRenderFeatures advancedAnime{};
+
+    // v0.10.7: a volumetric cloud layer, marched at quarter resolution once per frame and composited
+    // over sky pixels. When set, it replaces the analytic cloud band in renderer::animeSkyRadiance.
+    const CloudLayerSettings* cloudLayer{nullptr};
+    // v0.10.7: caustics on the wet stage floor, plus the planar-reflection ray for the mirror.
+    const CausticsSettings* caustics{nullptr};
+    bool planarReflection{false};
 
     // Optional live Wicked VFX meshes (EmittedParticleSystem billboards & HairParticleSystem meadow strands)
     // Second billboard pass: depth-faded sprites drawn after the opaque scene, back to front.

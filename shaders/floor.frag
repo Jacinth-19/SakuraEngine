@@ -126,6 +126,25 @@ float floorShadow(vec4 lightClip) {
     return mix(1.0, shadow, clamp(scene.backLightDir.w, 0.0, 1.0));
 }
 
+// Caustics under the wet floor (mirror of renderer::causticAt). Two warped ridge fields: the warp is
+// what makes refracted light look like filaments rather than marble. The pattern is centred on its own
+// mean so it redistributes light instead of dimming the floor by half.
+float causticPattern(vec2 worldXZ, float timeSec, float waterDepth) {
+    const float scale = 2.4;
+    const float speed = 0.35;
+    const float sharpness = 6.0;
+    vec2 p = vec2(worldXZ.x * scale + timeSec * speed, worldXZ.y * scale - timeSec * speed * 0.6);
+    float warpX = noise2(vec2(p.x * 0.7 + 11.3, p.y * 0.7 - 4.7)) - 0.5;
+    float warpY = noise2(vec2(p.x * 0.7 - 7.1, p.y * 0.7 + 3.3)) - 0.5;
+    vec2 warped = p + vec2(warpX, warpY) * 0.55;
+    float ridgeA = 1.0 - abs(noise2(warped) * 2.0 - 1.0);
+    float ridgeB = 1.0 - abs(noise2(vec2(warped.x * 1.7 + 5.5, warped.y * 1.7 - 2.5)) * 2.0 - 1.0);
+    float shaped = pow(clamp(ridgeA * 0.62 + ridgeB * 0.48, 0.0, 1.0), sharpness);
+    const float centre = 0.5 / (1.0 + 0.35 * sharpness);
+    float depthFade = exp(-max(waterDepth, 0.0) * 0.25);
+    return clamp((0.5 + (shaped - centre) * 2.0 * 0.85) * depthFade, 0.0, 1.0);
+}
+
 void main() {
     float r = length(inWorldPos.xz);
     float fade = 1.0 - smoothstep(8.0, 22.0, r);
@@ -151,6 +170,12 @@ void main() {
     col = mix(col, vec3(0.36, 0.43, 0.58), major);
     col = mix(col, vec3(0.84, 0.28, 0.32), axisX);
     col = mix(col, vec3(0.24, 0.62, 0.94), axisZ);
+
+    // Caustics live in the wet zone and fade in with the mirror strength, so the dry concrete keeps
+    // its texture and only the puddles carry the pattern. Doubling keeps the mean at 1.0: the pattern
+    // redistributes the light that is already there.
+    const float caustic = causticPattern(inWorldPos.xz, scene.envParams.x, 0.25);
+    col *= mix(1.0, caustic * 2.0, clamp(reflStrength, 0.0, 1.0) * 0.6);
 
     float pedestalAlpha = 0.0;
     if (scene.renderParams1.z > 0.5) {

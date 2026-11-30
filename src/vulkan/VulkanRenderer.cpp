@@ -424,6 +424,10 @@ private:
     // The anime sky model: the renderer owns the clock, and every sky colour, the key light and the
     // shadow frustum are derived from it (renderer::animeSkyPalette / animeSkyLighting).
     renderer::AnimeSkySettings skySettings_{};
+    // v0.10.7: the volumetric cloud deck. When it is on, sky.frag's analytic band is switched off and
+    // post.frag marches renderer::CloudLayerSettings instead, so the sky never carries two cloud models.
+    bool volumetricCloudsEnabled_{false};
+    float volumetricCloudCoverage_{0.66f};
 
     void initWindow() {
         if (glfwInit() != GLFW_TRUE) {
@@ -3158,7 +3162,8 @@ private:
         scene.skyHorizonColor = {skyPalette.horizon.x, skyPalette.horizon.y, skyPalette.horizon.z,
                                  skyPalette.nightFactor};
         scene.skyGroundColor = {skyPalette.ground.x, skyPalette.ground.y, skyPalette.ground.z, 0.24f};
-        scene.renderParams0 = {1.25f, 1.15f, 0.65f, 0.58f};
+        // .z is the analytic cloud band's cover; it goes to zero when the volumetric deck is on.
+        scene.renderParams0 = {1.25f, 1.15f, volumetricCloudsEnabled_ ? 0.0f : skySettings_.cloudCover, 0.58f};
         const float beat = pulseEnabled_ ? (0.5f + 0.5f * std::sin(elapsedSeconds * 4.2f)) : 0.0f;
         scene.renderParams1 = {1.15f, 0.95f, 1.0f, beat};
         scene.outlineOverride = {0.075f, 0.045f, 0.13f, cartoonOutlineEnabled_ ? 1.35f : 0.0f};
@@ -3166,7 +3171,8 @@ private:
         scene.viewportSize = {static_cast<float>(swapchainExtent_.width), static_cast<float>(swapchainExtent_.height),
             1.0f / static_cast<float>(swapchainExtent_.width), 1.0f / static_cast<float>(swapchainExtent_.height)};
         scene.debugParams = {static_cast<std::uint32_t>(debugMode_), 0u, shadowsEnabled_ ? 1u : 0u, matcapEnabled_ ? 1u : 0u};
-        scene.envParams = {elapsedSeconds, skySettings_.cloudCover, skySettings_.sunDiscScale,
+        scene.envParams = {elapsedSeconds, volumetricCloudsEnabled_ ? volumetricCloudCoverage_ : 0.0f,
+                           skySettings_.sunDiscScale,
                            skySettings_.starIntensity * skyPalette.nightFactor + 0.02f};
         scene.selectionOutline = {1.0f, 0.43f, 0.08f, 1.0f};
         // .w carries the moon phase in [0,255]; sky.frag decodes it to give the moon a terminator.

@@ -55,10 +55,10 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 | Console platforms (Xbox Series, PS5) | **Open** | Requires vendor SDKs and NDAs — cannot be built or verified here |
 | GPU integration of the new passes | **Partial** | The four compute passes (motion vectors, GTAO, bokeh DOF, TAA resolve) exist, compile to SPIR-V and are dispatched by `VulkanRenderer` between the scene pass and the composite; the water plain, the decal stickers and the height-fog shaft term are drawn in the scene/composite too. None of it has been executed here (no Vulkan ICD in this image), and each piece has an env kill-switch |
 | Reversed-Z, MSAA, FXAA | **Open** | Depth buffer and pipeline state changes; not attempted |
-| Environment reflections (probe/IBL) | **Added** | one lat-long radiance map with 8 prefiltered mip levels + an irradiance convolution, read by the sky quad, the floor, the water and every material; still no planar reflections and no per-scene probe array |
+| Environment reflections (probe/IBL) | **Added** | one lat-long radiance map with 8 prefiltered mip levels + an irradiance convolution, read by the sky quad, the floor, the water and every material; planar reflections arrived in v0.10.7 (exact ray about a single plane, plus a screen-space version in `post.frag`), but there is still no per-scene probe array |
 | Parallax occlusion, displacement, tessellation | **Open** | Material/shader features not present |
-| Volumetric clouds | **Open** | Height fog + HG in-scatter only |
-| FFT ocean, SPH/fluid in-engine, caustics | **Partial** | Analytic water and a tested SPH solver exist, but neither is driven by scene nodes |
+| Volumetric clouds | **Added (v0.10.7)** | a height-field cumulus deck marched with self-shadowing, HG phase and Beer–Lambert extinction — CPU reference plus a `post.frag` march; still no 3D volume, no temporal reprojection and no half-res compute pass |
+| FFT ocean, SPH/fluid in-engine, caustics | **Partial** | Analytic water and a tested SPH solver exist, but neither is driven by scene nodes; caustics (v0.10.7) are a stylised ridge pattern gated by the floor's wet mask, not a refracted photon map |
 | Decals in the renderer | **Partial** | Projection + tile binning only; no decal draw pass or atlas |
 | Lightmap bake integration | **Partial** | bake -> encode -> upload plan -> material sampler is wired; no GPU path-traced bounce, no per-vertex UV2, no `.sakutex` for atlases |
 | Soft body / ragdoll in the scene | **Added (CPU)** | `RagdollSkinBinding` produces a skinning palette, `LatticeDeform` embeds mesh vertices in the soft body, `VehicleRig` drives body/wheel transforms and `emitFromMeshSurface` emits area-weighted particles; none of it is yet driven by the renderer's demo frame |
@@ -447,3 +447,99 @@ an outline like any other prop.
   vertex-colour paint rather than an authored paint shader with clearcoat.
 - Sky time is manual (K/J). There is no day-night *cycle* driving it, and the environment radiance map is
   rebuilt only when the content layer is created, so the IBL lags a big clock change.
+
+## v0.10.7 — cloud decks you can stand under, caustics that move, a mirror that is exact
+
+Wicked's `features.txt` lists volumetric cloud / atmospheric scattering, caustics on water and planar
+reflections. This round adds all three — with the CPU reference as the definition and the shaders as the
+port, not the other way around.
+
+### 1. Volumetric clouds: a height field, not a slab
+
+`renderer::CloudLayerSettings` + `cloudDensityAt` + `marchCloudLayer` (`include/sakura/renderer/Volumetrics.hpp`,
+`src/renderer/Volumetrics.cpp`):
+
+- **Density is a height field.** Each noise column owns its own top (`columnTop = thickness · (0.05 + 0.95 ·
+  field)`), so a ray crosses real gaps between puffs. The first version was a uniform slab with 3D-ish
+  noise, and it integrated to overcast: 500 m of path averages any horizontal detail away, which is exactly
+  what the first capture of this round looked like — a milky wash with no cloud in it.
+- **The march** is 32 steps with a dithered start, a 3-tap sun march (60 m reach) for self-shadowing,
+  Beer–Lambert extinction and energy-conserving in-scatter (`lighting · (1 − extinction) · transmittance`).
+- **Lighting has shape**: the undersides get `0.30 + 0.70 · height`, the tops get `0.55 + 0.45 · height`,
+  so a grazing ray that only ever sees the base of a deck does not come out as bright as one that crosses a
+  sunlit summit.
+- **The sun belongs to the caller** (`CloudLayerSettings::sunDirection`). A deck lit from a sun the sky
+  disagrees with is the one thing that always reads as fake, so `--capture-atmosphere` feeds it
+  `animeSkySunDirection()` and `animeSkyPalette().keyColour`.
+- **The hash is integer, and that mattered.** The first version used `fract(sin(dot(p, …)) · 43758.5)`. That
+  hash is chaotic in the last bits: building the library with `-mfma` and building the same file with plain
+  `-O2` produced *different cloud fields* (mean transmittance 0.918 vs 0.886, min 0.657 vs 0.455) from the
+  same source, and a GPU's `sin` would disagree with both. It is now `hashUint()` (an xorshift-multiply
+  integer hash) on quantised cell coordinates, mirrored bit-for-bit in `post.frag`, so the CPU reference and
+  the shader describe the same sky.
+- A `maxMarchMeters` clip keeps a grazing ray from integrating tens of kilometres of field through 32
+  samples, which aliases into static rather than haze.
+
+### 2. Where it is wired
+
+- **Software renderer (real path, produces the capture):** a quarter-resolution march (`CloudImage`), a
+  separable 5-tap blur to kill the per-ray dither, then a bilinear lookup per sky pixel composited as
+  `sky · transmittance + inscatter`, faded out at the horizon. When a cloud layer is set,
+  `skyMood.sky.cloudCover` is forced to 0: two cloud models in one sky is a bug, not a feature.
+- **GLSL:** `post.frag` carries the same density/march (`cloudDensity`, `marchClouds`), the same integer
+  hash and the same 0.22 contrast window, and composites over sky pixels using the reconstructed view ray.
+  `sky.frag`'s analytic band now reads `renderParams0.z` instead of `envParams.y`, and `VulkanRenderer` zeroes
+  it when the volumetric deck is on, so the sky can never carry both.
+
+### 3. Caustics
+
+`renderer::CausticsSettings` / `causticAt`: two warp-displaced ridge fields, raised to a `sharpness` and
+**centred on their own mean** (`0.5 / (1 + 0.35 · sharpness)`) before being applied, because caustics
+redistribute light rather than add it. The first version was not centred, and the unit test caught it
+immediately: mean 0.193, i.e. switching the effect on dimmed the floor by 60%. Depth falloff is
+`exp(−depth · falloff)`.
+
+Wired in `SoftwareRenderer` (puddle noise gates it, so the dry concrete keeps its texture) and in
+`floor.frag` (`causticPattern`, gated by the floor's own `reflStrength` wet zone, doubled so the mean stays
+1.0).
+
+### 4. Planar reflections
+
+`planarReflectionMatrix(h)` (`y' = 2h − y`, verified to be its own inverse), `mirrorRayAboutPlane`,
+`isReflectableFrom` and `mirrorCameraAboutPlane` (which flips forward.y and *negates* up.x/up.z — a double
+mirror, so the image is not left-right swapped). In `SoftwareRenderer` a `planarReflection` frame traces the
+mirrored ray through the scene BVH and shades the nearest hit, darkened water underneath so the reflected car
+reads against it; `post.frag` gained a screen-space `planarReflection()` for horizontal glossy surfaces.
+
+### Proof
+
+`--capture-atmosphere docs/renders/44_volumetrics_caustics_reflections.png` — four 640×360 frames through
+`SoftwareRenderer::renderFrame`: **CLOUD SLAB FROM BELOW** (cover 66%, sky transmittance 45%, min 0.4%),
+**SUNWARD: FORWARD LOBE**, **CAUSTICS ON THE WET FLOOR** (mean 54%, peak 100%) and **PLANAR MIRROR OF THE
+CAR** (mirrored ray traced against the car's 1332 triangles). `testV0107Volumetrics` pins the march (density
+in the slab and *not* below or above it, a broken deck that still has gaps, a deep deck that blocks light,
+step-count convergence, the sun above the deck shadowing it, the far clip), the caustics (range, filaments,
+mean ≈ 0.5, flat at contrast 0, depth falloff, time variation) and the mirror algebra (flip about the plane,
+double reflection is identity, camera handedness, ray/origin signs).
+
+### What is not true here
+
+- **None of the GLSL ran on a GPU.** `post.frag`, `floor.frag` and `sky.frag` compile through glslang
+  (29 of 31 shaders compile; the two that do not are `hybrid_raytrace.comp` and `pathtracer.comp`, which the
+  validator cannot parse because it has no `GL_EXT_ray_query` — both predate this round) and their maths is
+  mirrored by the unit-tested CPU functions — nothing more.
+- The GPU deck has **no temporal reprojection, no half-res compute pass and no blue-noise offset**: it is a
+  full-resolution march in the composite with a hash-jittered start, which is why the CPU path marches at a
+  quarter of the resolution instead. A `clouds.comp` half-res pass with a depth-aware upsample is the next
+  step, not a shipped one.
+- The cloud field is **2.5D**: a 2D noise height field, not a 3D volume. There is no vertical wind shear, no
+  multiple scattering, no powder term and no cloud shadow cast onto the ground.
+- Cloud lighting has no shadow-map coupling: the deck does not darken when a cloud is between the sun and the
+  camera except through its own sun march.
+- Planar reflection in the software path is **one plane at y = 0**, traced against the car's BVH only (the
+  stage, the torii and the character are not in that BVH in the capture); the GPU path is a screen-space
+  march that shows nothing that is off-screen, exactly like the SSR it sits next to.
+- Caustics are a **stylised ridge pattern**, not a refracted photon map: there is no water surface mesh
+  coupling, no chromatic split and no per-light caustic.
+- The CPU cloud pass costs ~1.4 s per 1280×720 frame at quarter resolution in this sandbox, so it is a
+  capture path; it is not something to run at 60 fps.

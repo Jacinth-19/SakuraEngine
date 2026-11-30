@@ -21,6 +21,8 @@
 #include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/engine/SimulationBinding.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
+#include "sakura/renderer/Volumetrics.hpp"
+#include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 
 namespace {
@@ -1852,6 +1854,164 @@ int main(int argc, char** argv) {
                       << " soft sprites, sun altitude " << renderer::animeSkySunDirection(dusk).y
                       << ", moon altitude " << renderer::animeSkyMoonDirection(nightSky).y
                       << ", night factor " << renderer::animeSkyPalette(nightSky).nightFactor << std::endl;
+            return 0;
+        }
+
+        if (std::strcmp(argv[i], "--capture-atmosphere") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+            using namespace sakura;
+            using namespace sakura::renderer;
+
+            // One shot, four truths about the volume: the cloud slab from below, the same slab seen
+            // sunward (where the forward lobe is), caustics on the wet floor, and the car mirrored in
+            // that floor. Every pixel is SoftwareRenderer::renderFrame -- the clouds are
+            // renderer::marchCloudLayer, the caustics are renderer::causticAt, the mirror ray is
+            // renderer::mirrorRayAboutPlane, the same three functions shift.frag/post.frag port.
+            auto rig = anime::WickedAnimeRig::createShowcase();
+            SoftwareRenderer sw;
+
+            SportsCarSpec carSpec = makeSportsCarSpec();
+            carSpec.origin = {0.55f, 0.0f, -0.75f};
+            carSpec.yawDegrees = 24.0f;
+            const SportsCarParts car = makeSportsCar(carSpec);
+            std::vector<MeshData> worldMeshes{car.mesh};
+
+            // The floor reflection is traced against the car through the same SAH BVH the editor uses.
+            SceneBVH bvh;
+            bvh.appendMesh(car.mesh, Mat4::identity(), Vec3{0.86f, 0.16f, 0.22f}, 9100u, Vec3{0.0f, 0.0f, 0.0f},
+                           0.24f, 0.35f);
+            bvh.buildSAH();
+
+            CloudLayerSettings clouds{};
+            clouds.coverage = 0.66f;
+            clouds.baseAltitudeMeters = 780.0f;
+            clouds.thicknessMeters = 820.0f;
+            clouds.density = 0.055f;
+            clouds.steps = 32;
+            clouds.ambient = 0.46f;
+            clouds.noiseScale = 0.0009f;   // puffs a kilometre across, so they read as cumulus
+            clouds.detailScale = 0.0042f;
+            clouds.windX = 0.06f;
+            clouds.windZ = 0.02f;
+
+            CausticsSettings caustics{};
+            caustics.scale = 2.4f;
+            caustics.contrast = 0.85f;
+
+            AnimeSkySettings daySky{};
+            daySky.timeOfDayHours = 14.4f;
+            daySky.cloudCover = 0.34f;
+            daySky.turbidity = 0.35f;
+            daySky.starIntensity = 0.0f;
+
+            AnimeSkySettings goldenSky{};
+            goldenSky.timeOfDayHours = 18.08f;
+            goldenSky.cloudCover = 0.42f;
+            goldenSky.turbidity = 0.62f;
+
+            // Look straight into the sun for the forward-scattering panel: an anti-solar camera would
+            // show the back lobe and look like a hole in the sky.
+            const Vec3 sunAhead = normalize(Vec3{animeSkySunDirection(goldenSky).x, 0.0f, animeSkySunDirection(goldenSky).z});
+            const CameraSetup sunwardCamera{Vec3{0.55f, 1.05f, -0.75f} + sunAhead * 5.4f + Vec3{0.0f, 0.55f, 0.0f},
+                                            Vec3{0.55f, 4.90f, -0.75f}, 64.0f};
+
+            const CameraSetup cloudCamera{{5.50f, 1.05f, 5.10f}, {1.30f, 4.60f, -1.30f}, 62.0f};
+            // Down at the wet floor: the caustic filaments have to be readable, so the camera is high
+            // and steep rather than grazing.
+            const CameraSetup causticCamera{{0.30f, 3.10f, 3.30f}, {0.30f, 0.0f, -0.60f}, 52.0f};
+            // Low across the floor for the mirror: the car's reflection needs the plane to be seen almost
+            // edge-on, the way a wet street reads at night.
+            const CameraSetup mirrorCamera{{4.60f, 0.95f, 4.40f}, {0.25f, 0.45f, -0.45f}, 50.0f};
+
+            const auto shoot = [&](const CameraSetup& camera, const AnimeSkySettings& skyIn, int mood,
+                                   const CloudLayerSettings* layer, const CausticsSettings* caus, bool planar,
+                                   float seconds) {
+                // A cloud deck lit from a sun the sky disagrees with is the one thing that always reads as
+                // fake, so the layer takes the palette's own sun.
+                CloudLayerSettings lit = clouds;
+                const AnimeSkyPalette palette = animeSkyPalette(skyIn);
+                lit.sunDirection = animeSkySunDirection(skyIn);
+                lit.sunColour = palette.keyColour * (0.55f + 0.45f * (1.0f - palette.nightFactor));
+                lit.skyColour = mix(palette.zenith, palette.horizon, 0.45f) * 1.15f;
+                const CloudLayerSettings* layerSettings = (layer != nullptr) ? &lit : nullptr;
+                RenderFrameSettings shot{};
+                shot.width = 640u;
+                shot.height = 360u;
+                shot.supersample2x = true;
+                shot.elapsedSeconds = seconds;
+                shot.skyMood = mood;
+                shot.skyOverride = &skyIn;
+                shot.camera = camera;
+                shot.extraOpaqueWorldMeshes = &worldMeshes;
+                shot.advancedAnime.sdfFaceShadowEnabled = true;
+                shot.advancedAnime.kuwaharaBackground = false;
+                shot.cloudLayer = layerSettings;
+                shot.caustics = caus;
+                shot.planarReflection = planar;
+                shot.hybridRayBvh = &bvh;
+                shot.enableHybridRayTracing = planar;
+                shot.reflectionRoughness = 0.03f;
+                return sw.renderFrame(rig, shot);
+            };
+
+            const ImageRGBA8 cloudDay = shoot(cloudCamera, daySky, 0, &clouds, nullptr, false, 2.40f);
+            const ImageRGBA8 cloudSunward = shoot(sunwardCamera, goldenSky, 1, &clouds, nullptr, false, 5.10f);
+            const ImageRGBA8 causticFloor = shoot(causticCamera, daySky, 1, &clouds, &caustics, false, 3.30f);
+            const ImageRGBA8 mirrorFloor = shoot(mirrorCamera, daySky, 1, &clouds, &caustics, true, 3.30f);
+
+            ImageRGBA8 image = SoftwareRenderer::composeQuadBreakdown(
+                cloudDay, cloudSunward, causticFloor, mirrorFloor,
+                "CLOUD SLAB FROM BELOW", "SUNWARD: FORWARD LOBE", "CAUSTICS ON THE WET FLOOR", "PLANAR MIRROR OF THE CAR");
+
+            const Vec3 inkCream{0.97f, 0.93f, 0.88f};
+            const Vec3 inkGold{0.96f, 0.73f, 0.23f};
+            const Vec3 inkTeal{0.18f, 0.84f, 0.76f};
+            const Vec3 inkLav{0.66f, 0.62f, 0.96f};
+
+            // The numbers are the reference's own, measured on the same frame the panels were drawn from.
+            float minTransmittance = 1.0f;
+            float meanTransmittance = 0.0f;
+            constexpr int kFan = 48;
+            for (int k = 0; k < kFan; ++k) {
+                const float azimuth = 6.2831853f * static_cast<float>(k) / static_cast<float>(kFan);
+                const Vec3 dir = normalize(Vec3{std::cos(azimuth) * 0.6f, 1.0f, std::sin(azimuth) * 0.6f});
+                const CloudMarchResult m = marchCloudLayer(Vec3{0.0f, 1.7f, 0.0f}, dir, clouds, 2.40f);
+                minTransmittance = std::min(minTransmittance, m.transmittance);
+                meanTransmittance += m.transmittance / static_cast<float>(kFan);
+            }
+            double causticSum = 0.0;
+            float causticMax = 0.0f;
+            for (int y = 0; y < 32; ++y) {
+                for (int x = 0; x < 32; ++x) {
+                    const float v = causticAt(Vec2{static_cast<float>(x) * 0.19f, static_cast<float>(y) * 0.19f}, 3.30f,
+                                              0.25f, caustics);
+                    causticSum += static_cast<double>(v);
+                    causticMax = std::max(causticMax, v);
+                }
+            }
+            const float causticMean = static_cast<float>(causticSum / 1024.0);
+
+            const std::string cloudLine = "COVER " + std::to_string(static_cast<int>(clouds.coverage * 100.0f)) +
+                                          " PCT, SKY T " +
+                                          std::to_string(static_cast<int>(meanTransmittance * 100.0f)) + " PCT";
+            const std::string slabLine = "SLAB " + std::to_string(static_cast<int>(clouds.baseAltitudeMeters)) + "-" +
+                                         std::to_string(static_cast<int>(clouds.baseAltitudeMeters + clouds.thicknessMeters)) +
+                                         " M, " + std::to_string(clouds.steps) + " STEPS, 3-TAP SUN";
+            const std::string causticLine = "CAUSTICS MEAN " + std::to_string(static_cast<int>(causticMean * 100.0f)) +
+                                            " PCT, PEAK " + std::to_string(static_cast<int>(causticMax * 100.0f)) + " PCT";
+            const std::string mirrorLine = "MIRROR y = 2h - y, " + std::to_string(bvh.triangleCount()) + " TRIS";
+            paintText(image, 22.0f, 658.0f, cloudLine, inkCream, 2.0f, 0.92f);
+            paintText(image, 22.0f, 684.0f, slabLine, inkGold, 2.0f, 0.9f);
+            paintText(image, 668.0f, 658.0f, causticLine, inkTeal, 2.0f, 0.9f);
+            paintText(image, 668.0f, 684.0f, mirrorLine, inkLav, 2.0f, 0.9f);
+
+            const std::string path = outDir + "/44_volumetrics_caustics_reflections.png";
+            SoftwareRenderer::savePng(path, image);
+            std::cout << "[SakuraEngine v0.10.7] Captured " << path << " -- cloud transmittance mean "
+                      << meanTransmittance << " min " << minTransmittance << ", caustics mean " << causticMean
+                      << " peak " << causticMax << ", mirror traced against " << bvh.triangleCount() << " tris"
+                      << std::endl;
             return 0;
         }
 
