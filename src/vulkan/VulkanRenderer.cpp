@@ -233,6 +233,13 @@ private:
 
     bool vtEnabled_{true};               // SAKURA_VULKAN_VT=0 keeps the plain watermark
     bool vtReady_{false};
+    // Baked lightmap: the CPU bake -> TextureUpload plan -> material sampler path. The stage bounds
+    // below are duplicated in vrm.frag (lightmapUv), so keep them in step with the shader.
+    static constexpr std::uint32_t kLightmapResolution = 32u;
+    static constexpr float kLightmapHalfExtent = 8.0f;
+    static constexpr float kLightmapPlaneHeight = 0.03f;
+    TextureResource lightmapTexture_{};
+    bool lightmapReady_{false};
     std::uint32_t vtPageSize_{128};
     std::uint32_t vtTilesPerRow_{8};
     std::uint32_t vtAtlasSize_{1024};
@@ -1309,12 +1316,13 @@ private:
         skinInfo.pBindings = skinBindings.data();
         checkVk(vkCreateDescriptorSetLayout(device_, &skinInfo, nullptr, &skinSetLayout_), "vkCreateDescriptorSetLayout(skin)");
 
-        std::array<VkDescriptorSetLayoutBinding, 7> materialBindings{};
+        std::array<VkDescriptorSetLayoutBinding, 8> materialBindings{};
         materialBindings[0].binding = 0;
         materialBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         materialBindings[0].descriptorCount = 1;
         materialBindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        for (std::uint32_t binding = 1; binding <= 6; ++binding) {
+        // 1 base colour, 2 shade, 3 normal, 4 emissive, 5 rim, 6 matcap, 7 baked lightmap.
+        for (std::uint32_t binding = 1; binding <= 7; ++binding) {
             materialBindings[binding].binding = binding;
             materialBindings[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             materialBindings[binding].descriptorCount = 1;
@@ -1832,16 +1840,18 @@ private:
 
         for (std::size_t i = 0; i < materials_.size(); ++i) {
             VkDescriptorBufferInfo materialBufferInfo{materials_[i].uniform.buffer, 0, sizeof(MaterialUniform)};
-            const std::array<VkDescriptorImageInfo, 6> materialImages{
-                baseInfo, baseInfo, normalInfo, baseInfo, baseInfo, matcapInfo};
-            std::array<VkWriteDescriptorSet, 7> materialWrites{};
+            const VkDescriptorImageInfo lightmapInfo =
+                lightmapReady_ ? textureDescriptor(lightmapTexture_) : baseInfo;
+            const std::array<VkDescriptorImageInfo, 7> materialImages{
+                baseInfo, baseInfo, normalInfo, baseInfo, baseInfo, matcapInfo, lightmapInfo};
+            std::array<VkWriteDescriptorSet, 8> materialWrites{};
             materialWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             materialWrites[0].dstSet = materials_[i].descriptor;
             materialWrites[0].dstBinding = 0;
             materialWrites[0].descriptorCount = 1;
             materialWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             materialWrites[0].pBufferInfo = &materialBufferInfo;
-            for (std::uint32_t binding = 1; binding <= 6; ++binding) {
+            for (std::uint32_t binding = 1; binding <= 7; ++binding) {
                 materialWrites[binding] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 materialWrites[binding].dstSet = materials_[i].descriptor;
                 materialWrites[binding].dstBinding = binding;
@@ -2085,6 +2095,7 @@ private:
 
         ensurePostFxChain();
         ensureVirtualTexture();
+        ensureLightmap();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -2241,6 +2252,63 @@ private:
     }
 
     // Dispatches the resolve into vtResolved_ and clears the feedback counter for this frame.
+    // ---------------------------------------------------------------------------------------
+    // Baked lightmap: bakeLightmapIrradiance() -> encodeLightmapRgba8() -> planTextureUpload() ->
+    // a sampled material texture. The bake is a real hemisphere bake (occluders supported); the demo
+    // scene bakes the light rig over the stage plane with no occluder geometry wired in, which the
+    // docs state rather than hide.
+    // ---------------------------------------------------------------------------------------
+    void ensureLightmap() {
+        if (lightmapReady_) return;
+        if (device_ == VK_NULL_HANDLE) return;
+        try {
+            const sakura::Vec3 up{0.0f, 1.0f, 0.0f};
+            const sakura::renderer::LightmapGrid grid = sakura::renderer::makeLightmapGrid(
+                sakura::Vec3{-kLightmapHalfExtent, kLightmapPlaneHeight, -kLightmapHalfExtent},
+                sakura::Vec3{1.0f, 0.0f, 0.0f}, sakura::Vec3{0.0f, 0.0f, 1.0f},
+                kLightmapHalfExtent * 2.0f, kLightmapHalfExtent * 2.0f, up,
+                kLightmapResolution, kLightmapResolution);
+
+            const std::vector<sakura::renderer::BakeLight> lights = sakura::renderer::stageBakeLights();
+            const std::vector<sakura::renderer::BakeOccluder> occluders = sakura::renderer::stageBakeOccluders();
+
+            sakura::renderer::BakeSettings bake{};
+            bake.hemisphereSamples = 32;
+            bake.ambient = 0.0f;
+            const std::vector<sakura::Vec3> irradiance = sakura::renderer::bakeLightmapIrradiance(
+                grid.positions, grid.normals, lights, occluders, bake);
+            if (irradiance.size() != grid.positions.size()) throw std::runtime_error("lightmap bake produced no texels");
+
+            const std::vector<std::uint8_t> rgba = sakura::renderer::encodeLightmapRgba8(irradiance, {});
+            sakura::ImportedTexture imported{};
+            imported.width = grid.width;
+            imported.height = grid.height;
+            imported.format = sakura::TextureFormat::Rgba8;
+            imported.sourceChannelCount = 4;
+            imported.mips.push_back({grid.width, grid.height, 0u, static_cast<std::uint32_t>(rgba.size())});
+            imported.payload = rgba;
+
+            const sakura::TextureUploadPlan plan = sakura::planTextureUpload(imported);
+            if (!plan.valid) throw std::runtime_error("lightmap upload plan rejected the bake: " + plan.error);
+            if (plan.totalBytes != rgba.size()) throw std::runtime_error("lightmap upload plan sized the bake wrong");
+
+            // The bake is colour, so sRGB; the plan supplies the extent and the format family.
+            lightmapTexture_ = createTexture(plan.width, plan.height, imported.payload,
+                vkFormatForGpuTexture(plan.format, true), VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+            lightmapReady_ = lightmapTexture_.image.image != VK_NULL_HANDLE;
+
+            float peak = 0.0f;
+            for (const sakura::Vec3& texel : irradiance) peak = std::max({peak, texel.x, texel.y, texel.z});
+            std::cout << "[vulkan] lightmap baked: " << plan.width << "x" << plan.height << " "
+                      << sakura::gpuTextureFormatVulkanName(plan.format) << ", " << plan.totalBytes
+                      << " bytes through the TextureUpload plan, peak irradiance " << peak << "\n";
+        } catch (const std::exception& error) {
+            std::cerr << "[vulkan] lightmap bake unavailable (" << error.what()
+                      << "); materials keep the analytic ambient term\n";
+            lightmapReady_ = false;
+        }
+    }
+
     void recordVirtualTextureSampling(VkCommandBuffer commandBuffer) {
         if (!vtReady_ || vtPipeline_ == VK_NULL_HANDLE) return;
         // Reset the atomic counter: the shader appends this frame's misses on top.
@@ -3418,6 +3486,21 @@ private:
             destroyTexture(studioMatcapTexture_);
             destroyTexture(noiseTexture_);
             destroyTexture(spriteTexture_);
+            destroyTexture(lightmapTexture_);
+            lightmapReady_ = false;
+            // Virtual texturing owns an atlas, a resolved image, two buffers and a compute pipeline.
+            destroyTexture(vtAtlas_);
+            destroyImage(vtResolved_);
+            destroyBuffer(vtPageTable_);
+            destroyBuffer(vtFeedback_);
+            if (vtPipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(device_, vtPipeline_, nullptr);
+            if (vtPipelineLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(device_, vtPipelineLayout_, nullptr);
+            if (vtSetLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, vtSetLayout_, nullptr);
+            vtPipeline_ = VK_NULL_HANDLE;
+            vtPipelineLayout_ = VK_NULL_HANDLE;
+            vtSetLayout_ = VK_NULL_HANDLE;
+            vtSet_ = VK_NULL_HANDLE;
+            vtReady_ = false;
             if (shadowSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, shadowSampler_, nullptr);
             if (offscreenSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, offscreenSampler_, nullptr);
             if (postShadowSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, postShadowSampler_, nullptr);

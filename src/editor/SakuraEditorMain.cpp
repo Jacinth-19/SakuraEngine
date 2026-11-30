@@ -1090,6 +1090,45 @@ int main(int argc, char** argv) {
                       << " | fog tau@30m " << fogOpticalDepth(cam.position, cam.position + cam.forward * 30.0f, fog)
                       << " | water h " << waterHeight(waves, {2.0f, 14.0f}, 0.9f) << " m"
                       << " | TAA " << history.frameIndex << " frames\n";
+
+            // The lightmap half of the same pass: bake the stage plane with the renderer's light rig,
+            // encode exactly as the upload path does, and write the atlas out so the bake is visible.
+            {
+                using namespace sakura::renderer;
+                const LightmapGrid grid = makeLightmapGrid(Vec3{-8.0f, 0.03f, -8.0f}, Vec3{1.0f, 0.0f, 0.0f},
+                    Vec3{0.0f, 0.0f, 1.0f}, 16.0f, 16.0f, Vec3{0.0f, 1.0f, 0.0f}, 32u, 32u);
+                BakeSettings bake{};
+                bake.hemisphereSamples = 32;
+                bake.ambient = 0.0f;
+                const std::vector<Vec3> irradiance = bakeLightmapIrradiance(
+                    grid.positions, grid.normals, stageBakeLights(), stageBakeOccluders(), bake);
+                const std::vector<std::uint8_t> rgba = encodeLightmapRgba8(irradiance, {});
+                float peak = 0.0f;
+                double mean = 0.0;
+                for (const Vec3& texel : irradiance) {
+                    peak = std::max({peak, texel.x, texel.y, texel.z});
+                    mean += texel.x + texel.y + texel.z;
+                }
+                mean = irradiance.empty() ? 0.0 : mean / (3.0 * static_cast<double>(irradiance.size()));
+
+                ImageRGBA8 lightmap{};
+                lightmap.width = 256u;
+                lightmap.height = 256u;
+                lightmap.pixels.assign(static_cast<std::size_t>(lightmap.width) * lightmap.height * 4u, 255u);
+                for (std::uint32_t y = 0; y < lightmap.height; ++y) {
+                    for (std::uint32_t x = 0; x < lightmap.width; ++x) {
+                        const std::size_t src = static_cast<std::size_t>(y * 32u / 256u) * 32u + (x * 32u / 256u);
+                        const std::size_t dst = static_cast<std::size_t>(y) * lightmap.width + x;
+                        for (int c = 0; c < 3; ++c) lightmap.pixels[dst * 4u + c] = rgba[src * 4u + c];
+                        lightmap.pixels[dst * 4u + 3u] = 255u;
+                    }
+                }
+                const std::string lightmapPath = outDir + "/39_lightmap_bake.png";
+                sakura::renderer::SoftwareRenderer::savePng(lightmapPath, lightmap);
+                std::cout << "[SakuraEngine v0.10.2] Captured " << lightmapPath << " -- bake 32x32 texels, peak "
+                          << peak << " mean " << mean << " linear irradiance, " << rgba.size()
+                          << " B RGBA8 (sRGB, coverage in alpha)\n";
+            }
             return 0;
         }
 

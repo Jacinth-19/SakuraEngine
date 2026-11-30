@@ -4101,6 +4101,108 @@ void testV0102VirtualTextureGpuSampling() {
               << " resident pages, CPU/GPU resolvers agree, feedback keys packed (mip|y|x)" << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.2 -- the lightmap path has to end in the frame: bake -> encode -> TextureUpload plan ->
+// sampler. A bake nobody uploads is the gap this closes; these checks hold the links together.
+// ---------------------------------------------------------------------------
+void testV0102LightmapBakeUploadContract() {
+    using namespace shadercheck;
+    using sakura::renderer::BakeLight;
+    using sakura::renderer::BakeOccluder;
+    using sakura::renderer::BakeSettings;
+    using sakura::renderer::LightmapGrid;
+
+    // A 8x8 grid on the floor, one directional key light straight down.
+    const LightmapGrid grid = sakura::renderer::makeLightmapGrid(
+        sakura::Vec3{-4.0f, 0.0f, -4.0f}, sakura::Vec3{1.0f, 0.0f, 0.0f}, sakura::Vec3{0.0f, 0.0f, 1.0f},
+        8.0f, 8.0f, sakura::Vec3{0.0f, 1.0f, 0.0f}, 8u, 8u);
+    require(grid.positions.size() == 64u && grid.normals.size() == 64u, "the bake grid must be width*height texels");
+    require(grid.positions.front().x < grid.positions[1].x, "the bake grid must be row-major in u");
+    const sakura::Vec2 firstUv = grid.uvOf(grid.positions.front());
+    require(firstUv.x > 0.0f && firstUv.x < 0.1f, "the first texel centre must sit just inside the grid");
+
+    std::vector<BakeLight> lights(1);
+    lights[0].isDirectional = true;
+    lights[0].direction = sakura::Vec3{0.0f, -1.0f, 0.0f};
+    lights[0].color = sakura::Vec3{1.0f, 0.9f, 0.8f};
+    lights[0].intensity = 1.0f;
+
+    BakeSettings bake{};
+    bake.hemisphereSamples = 32;
+    bake.ambient = 0.0f;
+    const std::vector<sakura::Vec3> open = sakura::renderer::bakeLightmapIrradiance(
+        grid.positions, grid.normals, lights, {}, bake);
+    require(open.size() == 64u, "the bake must return one texel per grid position");
+    for (const sakura::Vec3& texel : open) {
+        require(texel.x > 0.0f && texel.y > 0.0f, "an unoccluded floor under a key light must receive light");
+    }
+    // Deterministic: the same input must not produce a different atlas (no RNG state in the bake).
+    const std::vector<sakura::Vec3> again = sakura::renderer::bakeLightmapIrradiance(
+        grid.positions, grid.normals, lights, {}, bake);
+    for (std::size_t i = 0; i < open.size(); ++i) {
+        require(std::abs(open[i].x - again[i].x) < 1.0e-7f, "the bake must be deterministic");
+    }
+
+    // Drop a slab over the whole grid: the bake must go dark, which proves occluders are honoured.
+    std::vector<BakeOccluder> occluders(1);
+    occluders[0].min = sakura::Vec3{-8.0f, 1.0f, -8.0f};
+    occluders[0].max = sakura::Vec3{8.0f, 2.0f, 8.0f};
+    const std::vector<sakura::Vec3> shadowed = sakura::renderer::bakeLightmapIrradiance(
+        grid.positions, grid.normals, lights, occluders, bake);
+    require(shadowed.size() == open.size(), "an occluded bake must keep the grid");
+    float shadowedMax = 0.0f;
+    for (const sakura::Vec3& texel : shadowed) shadowedMax = std::max(shadowedMax, texel.x);
+    require(shadowedMax < open.front().x * 0.5f, "geometry above the grid must occlude the bake");
+
+    // Encoding: sRGB, coverage in alpha, endpoints exact.
+    require(sakura::renderer::lightmapSrgbEncode(0.0f) == 0.0f, "sRGB encode must map 0 to 0");
+    require(std::abs(sakura::renderer::lightmapSrgbEncode(1.0f) - 1.0f) < 1.0e-5f, "sRGB encode must map 1 to 1");
+    require(sakura::renderer::lightmapSrgbEncode(0.25f) < sakura::renderer::lightmapSrgbEncode(0.5f),
+            "sRGB encode must be monotonic");
+    require(std::abs(sakura::renderer::lightmapSrgbEncode(4.0f) - 1.0f) < 1.0e-5f,
+            "sRGB encode must clamp HDR irradiance");
+
+    std::vector<float> coverage(open.size(), 1.0f);
+    coverage[3] = 0.0f;
+    const std::vector<std::uint8_t> rgba = sakura::renderer::encodeLightmapRgba8(open, coverage);
+    require(rgba.size() == open.size() * 4u, "RGBA8 encoding must be four bytes per texel");
+    require(rgba[3u * 4u + 3u] == 0u && rgba[4u + 3u] == 255u, "alpha must carry the coverage mask");
+    require(rgba[0] > 0u, "a lit texel must not encode to black");
+
+    // The bake becomes an ImportedTexture and goes through the same upload plan a .sakutex does.
+    sakura::ImportedTexture imported{};
+    imported.width = grid.width;
+    imported.height = grid.height;
+    imported.format = sakura::TextureFormat::Rgba8;
+    imported.sourceChannelCount = 4;
+    imported.mips.push_back({grid.width, grid.height, 0u, static_cast<std::uint32_t>(rgba.size())});
+    imported.payload = rgba;
+
+    const sakura::TextureUploadPlan plan = sakura::planTextureUpload(imported);
+    require(plan.valid, ("the lightmap upload plan must accept the bake: " + plan.error).c_str());
+    require(plan.format == sakura::GpuTextureFormat::Rgba8Unorm, "a lightmap bake is an RGBA8 texture");
+    require(!plan.requiresTextureCompressionBC, "RGBA8 must not need BC support");
+    require(plan.width == 8u && plan.height == 8u && plan.mipLevels == 1u, "the plan must mirror the bake extent");
+    require(plan.totalBytes == rgba.size(), "the plan must size the payload exactly");
+    require(plan.levels.size() == 1u && plan.levels[0].bufferOffset == 0u,
+            "a single-level lightmap must start at the head of the payload");
+
+    // Shader side: the material set declares the bake and consumes it.
+    const std::string vrmFragment = readShader("vrm.frag");
+    require(vrmFragment.find("layout(set = 2, binding = 7) uniform sampler2D lightmapTex;") != std::string::npos,
+            "vrm.frag must bind the baked lightmap at material binding 7");
+    require(vrmFragment.find("texture(lightmapTex") != std::string::npos,
+            "the material shader must actually sample the baked lightmap");
+    require(vrmFragment.find("const float kLightmapHalfExtent = 8.0;") != std::string::npos,
+            "the shader's lightmap projection must use the renderer's kLightmapHalfExtent");
+    require(vrmFragment.find("baked.a") != std::string::npos,
+            "the shader must reject unbaked texels through the coverage alpha");
+
+    std::cout << "Lightmap: 8x8 bake (" << open.size() << " texels, deterministic, occluders honoured) -> "
+              << plan.totalBytes << " B " << sakura::gpuTextureFormatVulkanName(plan.format)
+              << " upload plan -> material binding 7" << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -4128,6 +4230,7 @@ int main() {
         testV0102VulkanPostFxChainContract();
         testV0102EnvironmentPassesContract();
         testV0102VirtualTextureGpuSampling();
+        testV0102LightmapBakeUploadContract();
         std::cout << "SakuraEngine v0.10.2 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {

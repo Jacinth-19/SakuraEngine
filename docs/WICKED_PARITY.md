@@ -21,7 +21,7 @@ this repository, not against older docs. Statuses mean:
 | Interactive water | Gerstner sum, analytic normals, Jacobian crest foam, Fresnel shading | `renderer::waterHeight/Normal/Foam/shadeWater` |
 | Tiled decals | projector UV + screen-tile binning (the lists a tiled forward pass uploads) | `renderer::projectIntoDecal`, `binDecals` |
 | Virtual textures | page table, ancestor-mip fallback, one-shot feedback queue, occupancy mip bias, flat GPU table + `vt_sample.comp` resolve + feedback readback | `renderer::VirtualTextureTable`, `vt_sample.comp` |
-| Lightmap baking | deterministic cosine-hemisphere gather with AABB occlusion | `renderer::bakeLightmapIrradiance` |
+| Lightmap baking | deterministic cosine-hemisphere gather with AABB occlusion, sRGB encode, `TextureUpload` plan, material sampling | `renderer::bakeLightmapIrradiance`, `vrm.frag` binding 7 |
 | Soft particles | depth fade + depth-buffer collision response | `renderer::softParticleFade`, `collideParticleWithDepth` |
 | Soft body | PBD lattice (structural + shear constraints, ground friction) | `SoftBodyLattice` |
 | Ragdoll | verlet chain with hinge limits, pinning, ground contact | `RagdollChain` |
@@ -59,7 +59,7 @@ with lanes/fragments/acks/RTT, `SnapshotReplicator` deltas) now exceeds `wi::net
 | Volumetric clouds | **Open** | Height fog + HG in-scatter only |
 | FFT ocean, SPH/fluid in-engine, caustics | **Partial** | Analytic water and a tested SPH solver exist, but neither is driven by scene nodes |
 | Decals in the renderer | **Partial** | Projection + tile binning only; no decal draw pass or atlas |
-| Lightmap bake integration | **Partial** | CPU bake exists; no GPU path-traced bounce and no asset format for the atlas |
+| Lightmap bake integration | **Partial** | bake -> encode -> upload plan -> material sampler is wired; no GPU path-traced bounce, no per-vertex UV2, no `.sakutex` for atlases |
 | Soft body / ragdoll in the scene | **Partial** | Solvers are standalone; not yet bound to Jolt bodies or skinned meshes |
 | Impostors, mesh-emitted GPU particles, texture atlas packing | **Open** | — |
 | Texture streaming for materials | **Partial** | `AssetResidency` + VT page table exist; no async material upload |
@@ -162,4 +162,36 @@ same axis/offset helpers, the sentinel and the feedback key packing
 **Not done:** the residency pattern is seeded in code (mip 0 full, part of mip 1) instead of streaming
 from disk; the atlas is a procedurally baked page grid, not imported textures; there is no
 `TextureUpload`-driven page uploader, and no per-material VT binding — one virtual texture feeds one
-material. Lightmap baking still stops at the CPU bake.
+material. The lightmap half is described in the next section.
+
+### Lightmap: the bake reaches the material
+
+A deterministic bake existed; nothing consumed it. Now:
+
+1. `renderer::makeLightmapGrid()` lays a texel-centre grid over the stage plane and
+   `renderer::stageBakeLights()`/`stageBakeOccluders()` describe the demo rig (key light, a warm
+   practical near one corner, a box proxy for the figure). Both the Vulkan renderer and the capture
+   tool call those, so the bake they produce cannot drift apart.
+2. `bakeLightmapIrradiance()` gathers a cosine hemisphere per texel against the occluder boxes.
+3. `encodeLightmapRgba8()` sRGB-encodes the irradiance and puts the **coverage mask in alpha**, so a
+   shader can tell an unlit texel from an unbaked one.
+4. The encoded texels are wrapped in an `ImportedTexture` and validated by `planTextureUpload()` —
+   the same plan a `.sakutex` asset goes through. The plan supplies the extent and format
+   (`VK_FORMAT_R8G8B8A8_SRGB`) that `createTexture()` uploads with.
+5. `vrm.frag` binds it at material binding 7 and folds it into the ambient term
+   (`ambient = mix(ambient, ambient * 0.45 + bakedGi, bakeWeight * 0.75)`), with the stage bounds and
+   plane height duplicated as `kLightmapHalfExtent` / `kLightmapPlaneHeight` and asserted by the test.
+
+`--capture-postfx` also writes `docs/renders/39_lightmap_bake.png` (the 32x32 bake upscaled, 4096 B
+RGBA8) so the bake is visible rather than described: peak 1.02 / mean 0.55 linear irradiance, the warm
+practical in one corner and a dark contact ring where the figure proxy stands.
+
+`testV0102LightmapBakeUploadContract` checks the grid layout and `uvOf`, that an open floor under a key
+light receives light, determinism (bake twice, identical), that a slab overhead darkens the bake, the
+sRGB endpoints/monotonicity/clamp, the coverage alpha, the upload plan (Rgba8Unorm, one level, exact
+byte count) and the shader's binding 7 + coverage-alpha usage.
+
+**Not done:** no path-traced bounce (the bake is direct + ambient only), no per-vertex lightmap UV2 —
+the material projects the stage bake from above — and the atlas is not written as a `.sakutex` asset.
+The shader fade keeps a tall mesh from being lit by the texel under its feet, but that is an
+approximation, not a UV unwrap.

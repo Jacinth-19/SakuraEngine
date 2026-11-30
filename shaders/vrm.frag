@@ -71,6 +71,9 @@ layout(set = 2, binding = 3) uniform sampler2D normalTex;
 layout(set = 2, binding = 4) uniform sampler2D emissiveTex;
 layout(set = 2, binding = 5) uniform sampler2D rimTex;
 layout(set = 2, binding = 6) uniform sampler2D matcapTex;
+// Baked lightmap: irradiance baked on the CPU (bakeLightmapIrradiance), encoded to sRGB RGBA8 and
+// uploaded through the TextureUpload plan. Alpha is coverage, so an unbaked texel can be rejected.
+layout(set = 2, binding = 7) uniform sampler2D lightmapTex;
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
@@ -87,6 +90,9 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 layout(location = 0) out vec4 outColor;
+
+const float kLightmapHalfExtent = 8.0;
+const float kLightmapPlaneHeight = 0.03;
 layout(location = 1) out vec4 outGBuffer;
 
 float hash31(vec3 p) {
@@ -277,7 +283,16 @@ void main() {
     vec3 skyBounceUp = mix(scene.skyHorizonColor.rgb, scene.skyTopColor.rgb, 0.55);
     vec3 skyBounceDown = mix(scene.skyGroundColor.rgb, scene.skyHorizonColor.rgb, 0.25);
     vec3 skyHemi = mix(skyBounceDown, skyBounceUp, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    // The stage is 16 m across and the bake is taken on the floor plane; the bounds and the plane
+    // height are the same constants the renderer bakes with (kLightmapHalfExtent / kLightmapPlaneHeight).
+    const vec2 lightmapUv = (inWorldPos.xz + vec2(kLightmapHalfExtent)) / (2.0 * kLightmapHalfExtent);
+    const vec4 baked = texture(lightmapTex, clamp(lightmapUv, vec2(0.0), vec2(1.0)));
+    // Fade the bake out as geometry leaves the floor, so a tall mesh is not lit by the texel under
+    // its feet alone.
+    const float bakeWeight = baked.a * smoothstep(3.5, 0.15, abs(inWorldPos.y - kLightmapPlaneHeight));
+    const vec3 bakedGi = baked.rgb;
     vec3 ambient = mix(scene.ambientColor.rgb, skyHemi, 0.38) * scene.ambientColor.a;
+    ambient = mix(ambient, ambient * 0.45 + bakedGi, clamp(bakeWeight, 0.0, 1.0) * 0.75);
 
     vec3 finalRgb = vec3(0.0);
     vec3 rimContrib = vec3(0.0);

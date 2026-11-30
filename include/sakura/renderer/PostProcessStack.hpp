@@ -331,6 +331,39 @@ std::vector<Vec3> bakeLightmapIrradiance(const std::vector<Vec3>& positions, con
                                          const std::vector<BakeLight>& lights, const std::vector<BakeOccluder>& occluders,
                                          const BakeSettings& settings = {});
 
+// The demo stage's bake rig: a cool key light, a warm practical near one corner and a box proxy for
+// the figure standing on the stage. Shared by the Vulkan renderer and the capture tool so the two
+// cannot drift apart; a game would feed its own lights and collider boxes here instead.
+std::vector<BakeLight> stageBakeLights();
+std::vector<BakeOccluder> stageBakeOccluders();
+
+// Texel-centre bake grid on a plane: `width * height` positions spanning the plane, row-major, so
+// texel (x, y) of the returned image is `y * width + x`. The renderer bakes a ground lightmap with
+// this and the tests use it to keep the demo and the assertions on the same layout.
+struct LightmapGrid {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    Vec3 origin{};
+    Vec3 axisU{1.0f, 0.0f, 0.0f};
+    Vec3 axisV{0.0f, 0.0f, 1.0f};
+    Vec3 normal{0.0f, 1.0f, 0.0f};
+    float extentU = 1.0f;
+    float extentV = 1.0f;
+    std::vector<Vec3> positions;
+    std::vector<Vec3> normals;
+    // uv of a world position inside the grid, for the shader-side projection.
+    Vec2 uvOf(Vec3 worldPosition) const noexcept;
+};
+LightmapGrid makeLightmapGrid(Vec3 origin, Vec3 axisU, Vec3 axisV, float extentU, float extentV, Vec3 normal,
+                              std::uint32_t width, std::uint32_t height);
+
+// Linear irradiance -> the sRGB-encoded RGBA8 texels an `ImportedTexture` carries. Alpha is the
+// coverage mask (1 where a surface was baked, 0 where the bake had nothing), so a shader can tell a
+// deliberately-black texel from an unlit one.
+float lightmapSrgbEncode(float linear) noexcept;
+std::vector<std::uint8_t> encodeLightmapRgba8(const std::vector<Vec3>& irradiance,
+                                              const std::vector<float>& coverage);
+
 // Ray/AABB slab test used by the bake and the placement checks. `tMin` < 0 on a miss.
 bool rayIntersectsAabb(Vec3 origin, Vec3 direction, const BakeOccluder& box, float& tMin);
 

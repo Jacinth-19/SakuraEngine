@@ -601,6 +601,85 @@ bool rayIntersectsAabb(Vec3 origin, Vec3 direction, const BakeOccluder& box, flo
     return true;
 }
 
+std::vector<BakeLight> stageBakeLights() {
+    std::vector<BakeLight> lights(2);
+    lights[0].isDirectional = true;
+    lights[0].direction = Vec3{-0.42f, -0.80f, -0.36f};
+    lights[0].color = Vec3{1.0f, 0.96f, 0.90f};
+    lights[0].intensity = 0.70f;
+
+    lights[1].position = Vec3{4.0f, 3.2f, 3.6f};
+    lights[1].color = Vec3{1.0f, 0.70f, 0.42f};
+    lights[1].intensity = 14.0f;
+    lights[1].radius = 1.6f;
+    return lights;
+}
+
+std::vector<BakeOccluder> stageBakeOccluders() {
+    std::vector<BakeOccluder> occluders(1);
+    // Box proxy for the ~2.2 m figure at the origin: enough to darken the floor around its feet.
+    occluders[0].min = Vec3{-0.55f, 0.0f, -0.45f};
+    occluders[0].max = Vec3{0.55f, 2.2f, 0.45f};
+    return occluders;
+}
+
+Vec2 LightmapGrid::uvOf(Vec3 worldPosition) const noexcept {
+    const Vec3 relative = worldPosition - origin;
+    const float u = (extentU > 1.0e-5f) ? dot(relative, axisU) / extentU : 0.0f;
+    const float v = (extentV > 1.0e-5f) ? dot(relative, axisV) / extentV : 0.0f;
+    return Vec2{u, v};
+}
+
+LightmapGrid makeLightmapGrid(Vec3 origin, Vec3 axisU, Vec3 axisV, float extentU, float extentV, Vec3 normal,
+                              std::uint32_t width, std::uint32_t height) {
+    LightmapGrid grid;
+    grid.origin = origin;
+    grid.axisU = axisU;
+    grid.axisV = axisV;
+    grid.normal = normal;
+    grid.extentU = extentU;
+    grid.extentV = extentV;
+    grid.width = width;
+    grid.height = height;
+    if (width == 0u || height == 0u) return grid;
+
+    grid.positions.reserve(static_cast<std::size_t>(width) * height);
+    grid.normals.reserve(static_cast<std::size_t>(width) * height);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < width; ++x) {
+            // Texel centres, so a bake never samples exactly on the boundary between two texels.
+            const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(width);
+            const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
+            grid.positions.push_back(origin + axisU * (u * extentU) + axisV * (v * extentV));
+            grid.normals.push_back(normal);
+        }
+    }
+    return grid;
+}
+
+float lightmapSrgbEncode(float linear) noexcept {
+    const float clamped = std::clamp(linear, 0.0f, 1.0f);
+    const float encoded = (clamped <= 0.0031308f) ? clamped * 12.92f
+                                                  : 1.055f * std::pow(clamped, 1.0f / 2.4f) - 0.055f;
+    return std::clamp(encoded, 0.0f, 1.0f);
+}
+
+std::vector<std::uint8_t> encodeLightmapRgba8(const std::vector<Vec3>& irradiance,
+                                              const std::vector<float>& coverage) {
+    std::vector<std::uint8_t> rgba;
+    if (irradiance.empty()) return rgba;
+    rgba.resize(irradiance.size() * 4u);
+    for (std::size_t i = 0; i < irradiance.size(); ++i) {
+        const float cover = (i < coverage.size()) ? std::clamp(coverage[i], 0.0f, 1.0f) : 1.0f;
+        const Vec3& texel = irradiance[i];
+        rgba[i * 4u + 0u] = static_cast<std::uint8_t>(std::lround(lightmapSrgbEncode(texel.x) * 255.0f));
+        rgba[i * 4u + 1u] = static_cast<std::uint8_t>(std::lround(lightmapSrgbEncode(texel.y) * 255.0f));
+        rgba[i * 4u + 2u] = static_cast<std::uint8_t>(std::lround(lightmapSrgbEncode(texel.z) * 255.0f));
+        rgba[i * 4u + 3u] = static_cast<std::uint8_t>(std::lround(cover * 255.0f));
+    }
+    return rgba;
+}
+
 std::vector<Vec3> bakeLightmapIrradiance(const std::vector<Vec3>& positions, const std::vector<Vec3>& normals,
                                          const std::vector<BakeLight>& lights,
                                          const std::vector<BakeOccluder>& occluders, const BakeSettings& settings) {
