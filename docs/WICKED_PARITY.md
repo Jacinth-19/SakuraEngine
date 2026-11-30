@@ -353,3 +353,97 @@ pixel, while FXAA deliberately blurs along it.
 - No GPU execution in this image: the `post.frag` claims are compile-verified
   (`tools/validate_shaders.cjs`, 27 compiled / 4 skipped / 0 failed) and mirrored by a unit-tested CPU
   port — not run on a device.
+
+## v0.10.6 — soft particles get their pass, the sky gets a clock, the studio gets a car
+
+### 1. Soft particles: the second billboard pass
+
+`softParticleFade()` has existed and been tested since v0.10.1 while being *unreachable*: billboards draw
+inside the scene render pass, and a pass cannot sample the depth attachment it is writing. Fading a
+particle needs the distance to the geometry behind it, so the fade had nowhere to live.
+
+The renderer now has a **second billboard pass**:
+
+- `softRenderPass_` — one colour attachment (`hdrScene_`, `LOAD`), **no depth attachment**, final layout
+  `SHADER_READ_ONLY_OPTIMAL`.
+- It is recorded *after* `vkCmdEndRenderPass` of the scene pass and before the composite. That ordering
+  is the whole trick: `hdrGBuffer_`'s `finalLayout` from the scene pass is already
+  `SHADER_READ_ONLY_OPTIMAL`, so at that point it is a sampled image and not an attachment.
+- `shaders/softBillboard.vert/.frag` — the same camera-facing quad, plus the world position, so the
+  fragment stage can compute `length(world - cameraPos)` and ask the g-buffer how far the floor is.
+  `softParticleFade()` is ported line for line; a particle past the surface gets alpha 0 and is
+  discarded, so no depth attachment is needed for correctness.
+- 20 puffs are drawn per frame — a drifting ring of stage mist and a steam column off the car.
+
+`SoftwareRenderer::renderFrame` gained the same pass in CPU form (`RenderFrameSettings::softParticles`):
+after the opaque scene, sorted back to front, each pixel fading by `softParticleFade(gBuffer.w,
+particleDistance, softRange)` against the same function.
+
+`--capture-car-sky docs/renders/43_car_sky_softparticles.png` is four 640×360 frames rendered through
+that path: **MIST DEPTH FADE** (0.55 m range), **HARD BILLBOARDS** (the identical frame with
+`softRange = 0`, i.e. the old hard cut), **MOON + STARS** (a 20.2 h clock aimed along the moon's own
+azimuth, so the disc is in frame) and **GOLDEN HOUR** (18.12 h). The night panel is the weakest of the
+four — stage mist in front of a moonlit sky washes the contrast out — and it is left in rather than
+dropped, because it is the only frame that shows a night the sky model actually computed.
+
+### 2. The anime sky has a model, a clock and a moon
+
+Before this round the sky was three hard-coded colours in `makeSceneUniform` and a cloud band in
+`sky.frag`; the software renderer had its own `MoodPalette`, tuned by hand. Neither could answer "what
+time is it", so "sunset" was a preset someone liked.
+
+`include/sakura/renderer/AnimeSky.hpp` is now the single source of truth:
+
+- `animeSkySunElevation(hours)` — 0 at 06:00 and 18:00, +1 at noon, -1 at midnight; the sun's altitude
+  peaks at 62°.
+- `animeSkySunDirection` / `animeSkyMoonDirection` (the moon is anti-solar with a 14° tilt, which is
+  where a full moon actually is) and `animeMoonIlluminatedFraction(phase)`.
+- `animeSkyPalette` — six keyframes between deep night and noon, interpolated **by sun elevation**, so
+  the palette is continuous through sunset instead of stepping at an hour boundary. Turbidity warms the
+  horizon and lifts the ambient.
+- `animeSkyLighting` — key direction/colour/intensity, fill and ambient. Below the horizon the **moon
+  becomes the key light**, which is why a night scene still has a directional shadow.
+- `animeSkyRadiance` — gradient, horizon glow, two-octave cumulus with a sun-side silver lining, stars,
+  a Milky Way band, the sun disc with corona and a **phased moon** whose disc is deliberately kept under
+  the bloom threshold.
+
+The Vulkan UBO is filled from the palette every frame; `sky.frag` never looks at the clock — it is told
+the night factor in `skyHorizonColor.a`, the cloud cover/sun scale/star intensity in `envParams` and the
+moon phase in `lightCounts.w`. `K` advances the clock half an hour, `J` rewinds it. `SoftwareRenderer`
+calls `animeSkyRadiance()` directly (its three moods are now three clocks: 17.55, 18.05, 22.5), so the
+capture and the game cannot disagree about where the sun is.
+
+Tested in `testV0106SkyAndCar`: sunrise/sunset at exactly 06:00/18:00, the midnight sun below the
+horizon and the moon above it, night factor 0 at noon and 1 at midnight, the night zenith darker than the
+day zenith, a warm horizon at golden hour and a cool one at noon, `sunUp` following altitude, moonlight
+dimmer than sunlight, cloud cover 0 producing no clouds, phase 0.5 a full moon and 0 a new moon, the
+night sky far darker than the day sky, the sun disc dominating its own sky, **no seam at the horizon**,
+linear exposure and never-negative radiance.
+
+### 3. A sports car that can be measured
+
+`include/sakura/renderer/ProceduralMeshes.hpp` / `makeSportsCar()`: a lofted body (eight rounded-rectangle
+cross-sections swept along the length, squashed underneath), a glass greenhouse, four wheels with a tyre
+barrel, rim disc and annulus, a rear wing with supports, a splitter, sills and four lamp clusters. Each
+part is a closed shell, so a scan of the mesh says whether it is watertight: **840 vertices, 1332
+triangles, 0 open edges by position, signed volume +5.51 m³**, 4.40 m long, 1.95 m wide, 1.20 m tall,
+wheels on the ground at the stated 2.65 m wheelbase / 1.62 m track. Deterministic, and a 90° yaw swaps
+the footprint as it should. It renders through the software renderer's prop toon material (vertex colour
+is the paint) and is appended to the Vulkan demo scene with its own material, casting shadows and drawing
+an outline like any other prop.
+
+### What is still not true
+
+- **Nothing here ran on a GPU.** The second pass, the new sky shader and the car draw are compile-verified
+  (`tools/validate_shaders.cjs`: 29 compiled / 4 skipped / 0 failed) and their maths is unit-tested on the
+  CPU, but no Vulkan device exists in this image. The soft-billboard pass in particular is a *record*
+  path: barriers and layout transitions are reasoned, not observed.
+- The GPU soft pass draws 20 fixed puffs driven by `elapsedSeconds`, not the simulation's particle system:
+  there is still no GPU particle emitter feeding it.
+- The moon phase reaches the shader through `lightCounts.w` as a byte. That is a packing decision, not a
+  UBO field, because adding one field would touch fifteen shader declarations.
+- The car is a **procedural** mesh: it has no interior, no suspension animation and no wheel spin yet
+  (the vehicle rig from v0.10.4 is not wired to it). Its Vulkan material uses the demo material path with
+  vertex-colour paint rather than an authored paint shader with clearcoat.
+- Sky time is manual (K/J). There is no day-night *cycle* driving it, and the environment radiance map is
+  rebuilt only when the content layer is created, so the IBL lags a big clock change.

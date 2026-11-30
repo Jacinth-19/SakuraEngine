@@ -132,6 +132,8 @@ add_library(sakura_core
     src/editor/ViewportGizmoUndo.cpp
     src/engine/SimulationBinding.cpp
     src/renderer/SurfaceLibrary.cpp
+    src/renderer/AnimeSky.cpp
+    src/renderer/ProceduralMeshes.cpp
     src/renderer/SoftwareRenderer.cpp
     src/vulkan/Vulkan13ModernRHI.cpp
 )

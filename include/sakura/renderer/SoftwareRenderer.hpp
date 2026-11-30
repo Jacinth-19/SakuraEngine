@@ -5,6 +5,7 @@
 #include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/GpuModernRendering.hpp"
 #include "sakura/engine/VFXSystem.hpp"
+#include "sakura/renderer/AnimeSky.hpp"
 
 #include <cstdint>
 #include <string>
@@ -26,6 +27,17 @@ enum class RenderDebugView : std::uint32_t {
     WickedGizmoOverlay = 4
 };
 
+// One soft billboard: a camera-facing sprite whose alpha fades with the distance to the geometry
+// behind it, so a puff of mist dies into the surface it touches instead of cutting a hard edge
+// across it. This is the CPU mirror of the second billboard pass in `VulkanRenderer`.
+struct SoftParticle {
+    Vec3 position{};
+    float size = 0.35f;      // world radius
+    Vec3 colour{1.0f, 1.0f, 1.0f};
+    float alpha = 0.5f;
+    float softRange = 0.55f; // metres of fade at the intersection
+};
+
 struct RenderFrameSettings {
     std::uint32_t width{1280};
     std::uint32_t height{720};
@@ -36,11 +48,15 @@ struct RenderFrameSettings {
 
     // Sky / lighting mood preset: 0 = Sakura Twilight, 1 = Golden Sunset Shrine, 2 = Moonlit Cyber Stage
     int skyMood{0};
+    // Any hour of the day, not just the three presets: when set, this replaces the mood entirely.
+    const AnimeSkySettings* skyOverride{nullptr};
 
     // Advanced AAA Anime features (SDF face lighting, stencil see-through bangs, hair cast shadows, speed lines, etc.)
     AnimeAdvancedRenderFeatures advancedAnime{};
 
     // Optional live Wicked VFX meshes (EmittedParticleSystem billboards & HairParticleSystem meadow strands)
+    // Second billboard pass: depth-faded sprites drawn after the opaque scene, back to front.
+    const std::vector<SoftParticle>* softParticles{nullptr};
     const std::vector<MeshData>* extraAdditiveVfxMeshes{nullptr};
     const MeshData* hairMeadowMesh{nullptr};
 

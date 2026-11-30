@@ -6,6 +6,8 @@
 #include "sakura/engine/TextureImport.hpp"
 #include "sakura/engine/TextureUpload.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
+#include "sakura/renderer/AnimeSky.hpp"
+#include "sakura/renderer/ProceduralMeshes.hpp"
 #include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/vulkan/GpuMemoryAllocator.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
@@ -173,6 +175,8 @@ private:
     VkFormat hdrFormat_{VK_FORMAT_UNDEFINED};
     VkRenderPass shadowRenderPass_{VK_NULL_HANDLE};
     VkRenderPass sceneRenderPass_{VK_NULL_HANDLE};
+    std::size_t carIndex_{0};
+    std::size_t carMaterialIndex_{0};
     VkRenderPass postRenderPass_{VK_NULL_HANDLE};
     VkFramebuffer shadowFramebuffer_{VK_NULL_HANDLE};
     VkFramebuffer sceneFramebuffer_{VK_NULL_HANDLE};
@@ -182,6 +186,13 @@ private:
     VkDescriptorSetLayout materialSetLayout_{VK_NULL_HANDLE};
     VkDescriptorSetLayout postSetLayout_{VK_NULL_HANDLE};
     VkDescriptorSetLayout billboardSetLayout_{VK_NULL_HANDLE};
+    // Second billboard pass: its own layout (the g-buffer depth), its own render pass (colour only,
+    // because the scene pass's depth attachment cannot be sampled from inside it) and its own draw.
+    VkDescriptorSetLayout softBillboardSetLayout_{VK_NULL_HANDLE};
+    VkDescriptorSet softBillboardSet_{VK_NULL_HANDLE};
+    VkRenderPass softRenderPass_{VK_NULL_HANDLE};
+    VkFramebuffer softFramebuffer_{VK_NULL_HANDLE};
+    VkPipeline softBillboardPipeline_{VK_NULL_HANDLE};
     VkDescriptorSetLayout rmlUiSetLayout_{VK_NULL_HANDLE};
     VkDescriptorPool descriptorPool_{VK_NULL_HANDLE};
     VkDescriptorSet skinSet_{VK_NULL_HANDLE};
@@ -410,6 +421,9 @@ private:
     bool cartoonOutlineEnabled_{true};
     bool lookAtCameraEnabled_{true};
     bool aaEnabled_{true};
+    // The anime sky model: the renderer owns the clock, and every sky colour, the key light and the
+    // shadow frustum are derived from it (renderer::animeSkyPalette / animeSkyLighting).
+    renderer::AnimeSkySettings skySettings_{};
 
     void initWindow() {
         if (glfwInit() != GLFW_TRUE) {
@@ -1263,6 +1277,38 @@ private:
         sceneInfo.pDependencies = sceneDependencies.data();
         checkVk(vkCreateRenderPass(device_, &sceneInfo, nullptr, &sceneRenderPass_), "vkCreateRenderPass(scene)");
 
+        // Second billboard pass: one colour attachment (the HDR scene, loaded), no depth. Loading the
+        // colour is what makes it a second pass rather than a second guess.
+        VkAttachmentDescription softAttachment{};
+        softAttachment.format = hdrFormat_;
+        softAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        softAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        softAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        softAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        softAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        softAttachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        softAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkAttachmentReference softColour{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription softSubpass{};
+        softSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        softSubpass.colorAttachmentCount = 1;
+        softSubpass.pColorAttachments = &softColour;
+        VkSubpassDependency softDep{};
+        softDep.srcSubpass = VK_SUBPASS_EXTERNAL;
+        softDep.dstSubpass = 0;
+        softDep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        softDep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        softDep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        softDep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo softInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        softInfo.attachmentCount = 1;
+        softInfo.pAttachments = &softAttachment;
+        softInfo.subpassCount = 1;
+        softInfo.pSubpasses = &softSubpass;
+        softInfo.dependencyCount = 1;
+        softInfo.pDependencies = &softDep;
+        checkVk(vkCreateRenderPass(device_, &softInfo, nullptr, &softRenderPass_), "vkCreateRenderPass(softBillboard)");
+
         VkAttachmentDescription postAttachment{};
         postAttachment.format = swapchainFormat_;
         postAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1382,6 +1428,17 @@ private:
         billboardInfo.bindingCount = 1;
         billboardInfo.pBindings = &billboardBinding;
         checkVk(vkCreateDescriptorSetLayout(device_, &billboardInfo, nullptr, &billboardSetLayout_), "vkCreateDescriptorSetLayout(billboard)");
+
+        VkDescriptorSetLayoutBinding softBinding{};
+        softBinding.binding = 0;
+        softBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        softBinding.descriptorCount = 1;
+        softBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;   // g-buffer depth, for the soft fade
+        VkDescriptorSetLayoutCreateInfo softLayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        softLayoutInfo.bindingCount = 1;
+        softLayoutInfo.pBindings = &softBinding;
+        checkVk(vkCreateDescriptorSetLayout(device_, &softLayoutInfo, nullptr, &softBillboardSetLayout_),
+                "vkCreateDescriptorSetLayout(softBillboard)");
 
         VkDescriptorSetLayoutBinding rmlBinding{};
         rmlBinding.binding = 0;
@@ -1596,6 +1653,29 @@ private:
     void createDemoResources() {
         animeRig_ = anime::WickedAnimeRig::createShowcase();
         demoScene_ = animeRig_.scene;
+
+        // The sports car joins the demo scene as a real prop: the procedural mesh is baked into world
+        // space (yaw + placement) and gets its own material, so it is drawn, shadowed and outlined by
+        // the same paths as the character.
+        {
+            renderer::SportsCarSpec carSpec = renderer::makeSportsCarSpec();
+            carSpec.origin = {2.35f, 0.0f, -0.45f};
+            carSpec.yawDegrees = -24.0f;
+            const renderer::SportsCarParts car = renderer::makeSportsCar(carSpec);
+            MeshData carMesh = car.mesh;
+            carMesh.name = "SportsCar";
+            carIndex_ = demoScene_.meshes.size();
+            demoScene_.meshes.push_back(std::move(carMesh));
+
+            MaterialDefinition carMaterial{};
+            carMaterial.uniform.baseColorFactor = {1.0f, 1.0f, 1.0f, 1.0f};
+            carMaterial.uniform.shadeColorFactor = {0.34f, 0.10f, 0.16f, 1.0f};
+            carMaterial.uniform.rimColorFactor = {0.92f, 0.66f, 0.36f, 0.85f};
+            carMaterial.uniform.emissiveFactor = {0.0f, 0.0f, 0.0f, 1.0f};
+            carIndex_ = demoScene_.meshes.size() - 1u;
+            carMaterialIndex_ = demoScene_.materials.size();
+            demoScene_.materials.push_back(carMaterial);
+        }
         if (demoScene_.materials.size() > kMaxMaterialCount) throw std::runtime_error("Demo exceeds the configured material descriptor budget.");
         meshes_.reserve(demoScene_.meshes.size());
         for (std::size_t i = 0; i < demoScene_.meshes.size(); ++i) {
@@ -1686,6 +1766,16 @@ private:
         sceneInfo.layers = 1;
         checkVk(vkCreateFramebuffer(device_, &sceneInfo, nullptr, &sceneFramebuffer_), "vkCreateFramebuffer(scene)");
 
+        const std::array<VkImageView, 1> softAttachments{hdrScene_.view};
+        VkFramebufferCreateInfo softFbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        softFbInfo.renderPass = softRenderPass_;
+        softFbInfo.attachmentCount = 1;
+        softFbInfo.pAttachments = softAttachments.data();
+        softFbInfo.width = swapchainExtent_.width;
+        softFbInfo.height = swapchainExtent_.height;
+        softFbInfo.layers = 1;
+        checkVk(vkCreateFramebuffer(device_, &softFbInfo, nullptr, &softFramebuffer_), "vkCreateFramebuffer(softBillboard)");
+
         postFramebuffers_.resize(swapchainImageViews_.size(), VK_NULL_HANDLE);
         for (std::size_t i = 0; i < swapchainImageViews_.size(); ++i) {
             VkFramebufferCreateInfo postInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
@@ -1759,6 +1849,16 @@ private:
         billboardWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         billboardWrite.pImageInfo = &spriteInfo;
         vkUpdateDescriptorSets(device_, 1, &billboardWrite, 0, nullptr);
+
+        softBillboardSet_ = allocateDescriptorSet(softBillboardSetLayout_);
+        const VkDescriptorImageInfo gBufferInfo = offscreenDescriptor(hdrGBuffer_);
+        VkWriteDescriptorSet softWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        softWrite.dstSet = softBillboardSet_;
+        softWrite.dstBinding = 0;
+        softWrite.descriptorCount = 1;
+        softWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        softWrite.pImageInfo = &gBufferInfo;
+        vkUpdateDescriptorSets(device_, 1, &softWrite, 0, nullptr);
 
         rmlUiWhiteSet_ = allocateDescriptorSet(rmlUiSetLayout_);
         const VkDescriptorImageInfo whiteUiInfo = textureDescriptor(whiteTexture_);
@@ -2072,6 +2172,8 @@ private:
             true, 2, true, false, VK_COMPARE_OP_LESS, VK_CULL_MODE_NONE, false, vrmVfxBlend);
         outlinePipeline_ = createGraphicsPipeline("outline.vert", "outline.frag", modelPipelineLayout_, sceneRenderPass_,
             true, 2, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_FRONT_BIT, false, twoOpaque);
+        softBillboardPipeline_ = createGraphicsPipeline("softBillboard.vert", "softBillboard.frag", billboardPipelineLayout_,
+            softRenderPass_, false, 1, false, false, VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, false, oneColor);
         billboardPipeline_ = createGraphicsPipeline("billboard.vert", "billboard.frag", billboardPipelineLayout_, sceneRenderPass_,
             false, 2, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_NONE, false, billboardBlend);
         postPipeline_ = createGraphicsPipeline("post.vert", "post.frag", postPipelineLayout_, postRenderPass_,
@@ -2970,6 +3072,18 @@ private:
             toneMapMode_ = (toneMapMode_ + 1) % 7;
             hdr10SwapchainRequested_ = (toneMapMode_ == 6);
         }
+        if (keyPressed(GLFW_KEY_K)) {
+            // The clock: half an hour per press, wrapping around the day. Everything in the sky, the
+            // key light and the shadow frustum follows.
+            skySettings_.timeOfDayHours += 0.5f;
+            if (skySettings_.timeOfDayHours < 0.0f) skySettings_.timeOfDayHours += 24.0f;
+            if (skySettings_.timeOfDayHours >= 24.0f) skySettings_.timeOfDayHours -= 24.0f;
+        }
+        if (keyPressed(GLFW_KEY_J)) {
+            // J rewinds the clock by half an hour (K advances it).
+            skySettings_.timeOfDayHours -= 0.5f;
+            if (skySettings_.timeOfDayHours < 0.0f) skySettings_.timeOfDayHours += 24.0f;
+        }
         if (keyPressed(GLFW_KEY_M)) matcapEnabled_ = !matcapEnabled_;
         if (keyPressed(GLFW_KEY_B)) blushEnabled_ = !blushEnabled_;
         if (keyPressed(GLFW_KEY_G)) dofEnabled_ = !dofEnabled_;
@@ -3018,25 +3132,32 @@ private:
         scene.proj = perspective(radians(50.0f), aspect, 0.1f, 100.0f);
         scene.viewProj = scene.proj * scene.view;
 
-        const Vec3 lightPosition{-4.8f, 7.0f, 5.5f};
+        // Everything below is the anime sky model's output: the renderer owns the clock, not the colours.
+        const renderer::AnimeSkyPalette skyPalette = renderer::animeSkyPalette(skySettings_);
+        const renderer::AnimeSkyLighting skyLight = renderer::animeSkyLighting(skySettings_);
         const Vec3 lightTarget{0.0f, 1.0f, 0.0f};
+        const Vec3 lightPosition = lightTarget + skyLight.keyDirection * 12.0f;
         const Mat4 lightView = lookAt(lightPosition, lightTarget, {0.0f, 1.0f, 0.0f});
         const Mat4 lightProjection = orthographic(-5.2f, 5.2f, -5.2f, 5.2f, 0.1f, 24.0f);
         scene.lightViewProj = lightProjection * lightView;
 
         scene.cameraPos = {cameraPosition.x, cameraPosition.y, cameraPosition.z, 1.0f};
-        const Vec3 keyDirection = normalize(lightPosition - lightTarget);
-        scene.lightDir = {keyDirection.x, keyDirection.y, keyDirection.z, 0.0016f};
-        scene.lightColor = {1.0f, 0.82f, 0.68f, 1.22f};
-        scene.fillLightDir = {0.56f, 0.38f, 0.72f, 1.10f};
-        scene.fillLightColor = {0.35f, 0.48f, 0.86f, 0.78f};
+        scene.lightDir = {skyLight.keyDirection.x, skyLight.keyDirection.y, skyLight.keyDirection.z, 0.0016f};
+        scene.lightColor = {skyLight.keyColour.x, skyLight.keyColour.y, skyLight.keyColour.z, skyLight.keyIntensity};
+        scene.fillLightDir = {-skyLight.keyDirection.x * 0.6f + 0.42f, 0.38f, -skyLight.keyDirection.z * 0.6f + 0.36f, 1.10f};
+        scene.fillLightColor = {skyLight.fillColour.x, skyLight.fillColour.y, skyLight.fillColour.z, 0.78f};
         scene.backLightDir = {-0.36f, 0.52f, -0.76f, shadowsEnabled_ ? 0.82f : 0.0f};
         scene.backLightColor = {0.30f, 0.43f, 0.92f, 0.76f};
-        scene.ambientColor = {0.28f, 0.32f, 0.50f, 0.70f};
-        scene.fogColor = {0.34f, 0.37f, 0.58f, 0.012f};
-        scene.skyTopColor = {0.075f, 0.11f, 0.28f, capsuleShadowsEnabled_ ? 0.82f : 0.0f};
-        scene.skyHorizonColor = {0.82f, 0.46f, 0.57f, 0.22f};
-        scene.skyGroundColor = {0.085f, 0.11f, 0.19f, 0.24f};
+        scene.ambientColor = {skyLight.ambientColour.x, skyLight.ambientColour.y, skyLight.ambientColour.z, 0.70f};
+        const Vec3 fogColour = mix(skyPalette.horizon, skyPalette.zenith, 0.55f);
+        scene.fogColor = {fogColour.x, fogColour.y, fogColour.z, 0.012f};
+        scene.skyTopColor = {skyPalette.zenith.x, skyPalette.zenith.y, skyPalette.zenith.z,
+                             capsuleShadowsEnabled_ ? 0.82f : 0.0f};
+        // .a carries the night factor to sky.frag: that shader never looks at the clock, it is told
+        // how dark it is by the same model the CPU uses.
+        scene.skyHorizonColor = {skyPalette.horizon.x, skyPalette.horizon.y, skyPalette.horizon.z,
+                                 skyPalette.nightFactor};
+        scene.skyGroundColor = {skyPalette.ground.x, skyPalette.ground.y, skyPalette.ground.z, 0.24f};
         scene.renderParams0 = {1.25f, 1.15f, 0.65f, 0.58f};
         const float beat = pulseEnabled_ ? (0.5f + 0.5f * std::sin(elapsedSeconds * 4.2f)) : 0.0f;
         scene.renderParams1 = {1.15f, 0.95f, 1.0f, beat};
@@ -3045,9 +3166,13 @@ private:
         scene.viewportSize = {static_cast<float>(swapchainExtent_.width), static_cast<float>(swapchainExtent_.height),
             1.0f / static_cast<float>(swapchainExtent_.width), 1.0f / static_cast<float>(swapchainExtent_.height)};
         scene.debugParams = {static_cast<std::uint32_t>(debugMode_), 0u, shadowsEnabled_ ? 1u : 0u, matcapEnabled_ ? 1u : 0u};
-        scene.envParams = {elapsedSeconds, 0.54f, 0.96f, 0.22f};
+        scene.envParams = {elapsedSeconds, skySettings_.cloudCover, skySettings_.sunDiscScale,
+                           skySettings_.starIntensity * skyPalette.nightFactor + 0.02f};
         scene.selectionOutline = {1.0f, 0.43f, 0.08f, 1.0f};
-        scene.lightCounts = {1u, 1u, static_cast<std::uint32_t>(rtxTier_), 1u};
+        // .w carries the moon phase in [0,255]; sky.frag decodes it to give the moon a terminator.
+        const std::uint32_t moonPhaseByte = static_cast<std::uint32_t>(
+            std::clamp(skySettings_.moonPhase, 0.0f, 1.0f) * 255.0f);
+        scene.lightCounts = {1u, 1u, static_cast<std::uint32_t>(rtxTier_), moonPhaseByte};
 
         scene.pointLights[0].posRadius = {0.92f, 2.45f, 1.75f, 4.25f};
         scene.pointLights[0].colorInt = {1.0f, 0.30f, 0.47f, 1.70f};
@@ -3263,6 +3388,60 @@ private:
         }
         vkCmdEndRenderPass(frame.commandBuffer);
 
+        // ------------------------------------------------------------------
+        // Second billboard pass: soft particles.
+        //
+        // The scene pass has ended, so hdrGBuffer_ is no longer an attachment and can be sampled --
+        // which is exactly what a billboard drawn *inside* the scene pass cannot do. Its final layout
+        // from the scene render pass is SHADER_READ_ONLY_OPTIMAL, so the fade reads real depth and the
+        // puffs dissolve into the floor instead of cutting a hard edge across it.
+        // ------------------------------------------------------------------
+        if (softBillboardPipeline_ != VK_NULL_HANDLE && softFramebuffer_ != VK_NULL_HANDLE) {
+            cmdImageBarrier(frame.commandBuffer, hdrScene_.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
+            VkRenderPassBeginInfo softBegin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            softBegin.renderPass = softRenderPass_;
+            softBegin.framebuffer = softFramebuffer_;
+            softBegin.renderArea = {{0, 0}, swapchainExtent_};
+            softBegin.clearValueCount = 0;
+            softBegin.pClearValues = nullptr;
+            vkCmdBeginRenderPass(frame.commandBuffer, &softBegin, VK_SUBPASS_CONTENTS_INLINE);
+            setViewportAndScissor(frame.commandBuffer, swapchainExtent_);
+            vkCmdBindPipeline(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, softBillboardPipeline_);
+            const std::array<VkDescriptorSet, 2> softSets{frame.sceneSet, softBillboardSet_};
+            vkCmdBindDescriptorSets(frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, billboardPipelineLayout_, 0,
+                static_cast<std::uint32_t>(softSets.size()), softSets.data(), 0, nullptr);
+
+            // Steam and stage mist: a drifting ring plus a column, all of it intersecting the floor and
+            // the props, which is the only geometry that can show what the fade does.
+            for (int i = 0; i < 14; ++i) {
+                const float phase = elapsedSeconds * 0.30f + static_cast<float>(i) * 2.3999632f;
+                const float drift = std::fmod(static_cast<float>(i) * 0.37f + elapsedSeconds * 0.12f, 1.6f);
+                BillboardPushConstants puff{};
+                puff.posSize = {std::cos(phase) * 2.15f, 0.22f + drift * 0.55f, std::sin(phase) * 1.85f,
+                                0.34f + 0.10f * static_cast<float>(i % 3)};
+                puff.colorTint = {0.94f, 0.93f, 1.0f, 0.30f};
+                puff.params = {phase * 0.4f, 1.35f, 1.0f, 0.65f};   // w = soft range in metres
+                vkCmdPushConstants(frame.commandBuffer, billboardPipelineLayout_,
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(puff), &puff);
+                vkCmdDraw(frame.commandBuffer, 6, 1, 0, 0);
+            }
+            for (int i = 0; i < 6; ++i) {
+                BillboardPushConstants steam{};
+                const float t = static_cast<float>(i) / 6.0f;
+                steam.posSize = {2.35f - 1.1f * t, 0.16f + t * 0.85f, -1.15f - t * 0.5f, 0.42f + 0.18f * t};
+                steam.colorTint = {1.0f, 0.97f, 0.94f, 0.26f * (1.0f - t)};
+                steam.params = {0.0f, 1.15f, 1.0f, 0.85f};
+                vkCmdPushConstants(frame.commandBuffer, billboardPipelineLayout_,
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(steam), &steam);
+                vkCmdDraw(frame.commandBuffer, 6, 1, 0, 0);
+            }
+            vkCmdEndRenderPass(frame.commandBuffer);
+        }
+
         // Compute post-fx chain (GTAO -> bokeh DOF -> TAA), when it came up on this device.
         VkDescriptorSet compositeSet = frame.postSet;
         if (postFxActive()) {
@@ -3442,6 +3621,16 @@ private:
             if (lookAtCameraEnabled_) animeRig_.humanoid.lookAtTarget = camPos;
             animeRig_.stepSimulation(delta, elapsed, camPos);
             currentDraws_ = animeRig_.buildDrawCalls(elapsed);
+            if (!meshes_.empty() && carIndex_ < meshes_.size()) {
+                anime::ComputedDrawCall carCall{};
+                carCall.meshIndex = carIndex_;
+                carCall.materialIndex = carMaterialIndex_;
+                carCall.worldMatrix = Mat4::identity();   // baked into world space already
+                carCall.isCharacter = false;
+                carCall.castsShadow = true;
+                carCall.drawOutline = true;
+                currentDraws_.push_back(carCall);
+            }
             const MeshData& trailMesh = animeRig_.scene.meshes[animeRig_.trailMeshIndex];
             if (trailMesh.vertices.size() <= 512u && trailMesh.indices.size() <= 2048u) {
                 meshes_[animeRig_.trailMeshIndex].vertexCount = static_cast<std::uint32_t>(trailMesh.vertices.size());
@@ -3475,9 +3664,9 @@ private:
 
     void destroyPipelines() noexcept {
         if (device_ == VK_NULL_HANDLE) return;
-        const std::array<VkPipeline*, 10> pipelines{
+        const std::array<VkPipeline*, 11> pipelines{
             &shadowPipeline_, &skyPipeline_, &floorPipeline_, &waterPipeline_, &vrmPipeline_, &vrmVfxPipeline_,
-            &outlinePipeline_, &billboardPipeline_, &postPipeline_, &rmlUiPipeline_};
+            &outlinePipeline_, &billboardPipeline_, &softBillboardPipeline_, &postPipeline_, &rmlUiPipeline_};
         for (VkPipeline* pipeline : pipelines) {
             if (*pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device_, *pipeline, nullptr);
             *pipeline = VK_NULL_HANDLE;
@@ -3493,16 +3682,20 @@ private:
         postFramebuffers_.clear();
         if (sceneFramebuffer_ != VK_NULL_HANDLE) vkDestroyFramebuffer(device_, sceneFramebuffer_, nullptr);
         if (shadowFramebuffer_ != VK_NULL_HANDLE) vkDestroyFramebuffer(device_, shadowFramebuffer_, nullptr);
+        if (softFramebuffer_ != VK_NULL_HANDLE) vkDestroyFramebuffer(device_, softFramebuffer_, nullptr);
         sceneFramebuffer_ = VK_NULL_HANDLE;
         shadowFramebuffer_ = VK_NULL_HANDLE;
+        softFramebuffer_ = VK_NULL_HANDLE;
     }
 
     void destroyRenderPasses() noexcept {
         if (device_ == VK_NULL_HANDLE) return;
         if (postRenderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, postRenderPass_, nullptr);
         if (sceneRenderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, sceneRenderPass_, nullptr);
+        if (softRenderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, softRenderPass_, nullptr);
         if (shadowRenderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, shadowRenderPass_, nullptr);
         postRenderPass_ = sceneRenderPass_ = shadowRenderPass_ = VK_NULL_HANDLE;
+        softRenderPass_ = VK_NULL_HANDLE;
     }
 
     void destroySwapchainViewsAndSwapchain() noexcept {
@@ -3600,8 +3793,9 @@ private:
 
         if (device_ != VK_NULL_HANDLE && descriptorPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
         descriptorPool_ = VK_NULL_HANDLE;
-        const std::array<VkDescriptorSetLayout*, 6> layouts{
-            &sceneSetLayout_, &skinSetLayout_, &materialSetLayout_, &postSetLayout_, &billboardSetLayout_, &rmlUiSetLayout_};
+        const std::array<VkDescriptorSetLayout*, 7> layouts{
+            &sceneSetLayout_, &skinSetLayout_, &materialSetLayout_, &postSetLayout_, &billboardSetLayout_,
+            &softBillboardSetLayout_, &rmlUiSetLayout_};
         if (device_ != VK_NULL_HANDLE) {
             for (VkDescriptorSetLayout* layout : layouts) {
                 if (*layout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, *layout, nullptr);

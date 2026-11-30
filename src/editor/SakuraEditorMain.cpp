@@ -16,6 +16,8 @@
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/TextureImport.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
+#include "sakura/renderer/AnimeSky.hpp"
+#include "sakura/renderer/ProceduralMeshes.hpp"
 #include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/engine/SimulationBinding.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
@@ -1695,6 +1697,161 @@ int main(int argc, char** argv) {
                       << " px (hard steps " << stepsAliased << " -> " << stepsFxaa << ", ground truth " << stepsTruth
                       << "), contact shadow max occlusion " << (1.0f - aliased.minContact) << ", SSR "
                       << aliased.ssrHits << " hits (max confidence " << aliased.maxConfidence << ")" << std::endl;
+            return 0;
+        }
+
+        if (std::strcmp(argv[i], "--capture-car-sky") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+            using namespace sakura;
+            using sakura::renderer::SoftParticle;
+
+            // One shot, four truths: the sports car on the shrine stage, the same frame with the mist
+            // as hard billboards, the same car at night under the moon, and the golden-hour pass.
+            // Every pixel is SoftwareRenderer::renderFrame -- the car is the procedural mesh, the sky
+            // is renderer::animeSkyRadiance, the mist is the second billboard pass.
+            auto rig = anime::WickedAnimeRig::createShowcase();
+            renderer::SoftwareRenderer sw;
+
+            renderer::SportsCarSpec carSpec = renderer::makeSportsCarSpec();
+            carSpec.origin = {1.85f, 0.0f, -0.35f};
+            carSpec.yawDegrees = -22.0f;
+            const renderer::SportsCarParts car = renderer::makeSportsCar(carSpec);
+            std::vector<MeshData> worldMeshes{car.mesh};
+
+            // Mist: tyre smoke off the rear wheels plus low steam along the stage floor. The positions
+            // straddle the bodywork on purpose -- a particle that intersects the car is the only way to
+            // show what the depth fade does.
+            std::vector<SoftParticle> mist;
+            const Vec3 rearLeft = car.wheelCentres[2];
+            const Vec3 rearRight = car.wheelCentres[3];
+            for (int i = 0; i < 16; ++i) {
+                const float t = static_cast<float>(i) / 15.0f;
+                const float side = (i % 2 == 0) ? -1.0f : 1.0f;
+                const Vec3 base = (side < 0.0f ? rearLeft : rearRight);
+                SoftParticle p{};
+                p.position = base + Vec3{0.16f * side, 0.16f + t * 0.62f, -0.18f - t * 1.05f};
+                p.size = 0.34f + 0.30f * t;
+                p.colour = Vec3{0.95f, 0.93f, 0.96f};
+                p.alpha = 0.38f * (1.0f - 0.40f * t);
+                p.softRange = 0.55f;
+                mist.push_back(p);
+            }
+            for (int i = 0; i < 10; ++i) {
+                const float angle = 6.2831853f * static_cast<float>(i) / 10.0f;
+                SoftParticle p{};
+                p.position = Vec3{1.85f + std::cos(angle) * 1.15f, 0.14f + 0.05f * std::cos(angle * 2.0f),
+                                  -0.35f + std::sin(angle) * 1.35f};
+                p.size = 0.50f;
+                p.colour = Vec3{0.88f, 0.90f, 0.99f};
+                p.alpha = 0.22f;
+                p.softRange = 0.75f;
+                mist.push_back(p);
+            }
+            // Three large puffs sitting *on* the bodywork. This is the frame that shows the fade: with
+            // a soft range they dissolve against the paint, without one they are discs pasted over it.
+            const Vec3 bodyPuffs[2] = {
+                {1.28f, 0.66f, 0.10f},
+                {2.42f, 0.62f, -0.95f},
+            };
+            for (int i = 0; i < 2; ++i) {
+                SoftParticle p{};
+                p.position = bodyPuffs[i];
+                p.size = 0.46f;
+                p.colour = Vec3{1.0f, 0.98f, 1.0f};
+                p.alpha = 0.34f;
+                p.softRange = 0.55f;
+                mist.push_back(p);
+            }
+
+            std::vector<SoftParticle> hardBillboards = mist;
+            for (SoftParticle& p : hardBillboards) p.softRange = 0.0f; // the old behaviour: a hard cut
+
+            // The night shot keeps only the tyre smoke: a ring of bright mist in front of the moon is a
+            // good soft-particle demo and a bad sky demo, and that panel is about the sky.
+            std::vector<SoftParticle> nightMist(mist.begin(), mist.begin() + 16);
+            for (SoftParticle& p : nightMist) p.alpha *= 0.55f;
+
+            const renderer::CameraSetup heroCamera{{5.90f, 0.86f, 4.30f}, {1.50f, 1.52f, -0.80f}, 44.0f};
+            // The night panel is aimed along the moon's own azimuth, so the disc is guaranteed to be in
+            // frame instead of being behind the camera (which is where an anti-solar moon always is).
+            renderer::AnimeSkySettings nightSkyAim{};
+            nightSkyAim.timeOfDayHours = 20.2f;
+            const Vec3 moonAhead = renderer::animeSkyMoonDirection(nightSkyAim);
+            const Vec3 moonFlat = normalize(Vec3{moonAhead.x, 0.0f, moonAhead.z});
+            const renderer::CameraSetup nightCamera{
+                Vec3{1.85f, 1.32f, -0.35f} - moonFlat * 4.8f,
+                Vec3{1.85f, 1.55f, -0.35f},
+                52.0f};
+
+            renderer::AnimeSkySettings nightSettings = nightSkyAim;
+            nightSettings.cloudCover = 0.22f;
+            nightSettings.turbidity = 0.12f;
+            nightSettings.starIntensity = 1.0f;
+            nightSettings.moonPhase = 0.46f;
+            nightSettings.exposure = 0.78f;
+
+            renderer::AnimeSkySettings twilightSky{};
+            twilightSky.timeOfDayHours = 17.70f;
+            twilightSky.cloudCover = 0.42f;
+            twilightSky.turbidity = 0.25f;
+            renderer::AnimeSkySettings goldenSky{};
+            goldenSky.timeOfDayHours = 18.12f;
+            goldenSky.cloudCover = 0.48f;
+            goldenSky.turbidity = 0.55f;
+
+            const auto shoot = [&](int mood, const std::vector<SoftParticle>& particles, float seconds,
+                                   const renderer::CameraSetup& camera, const renderer::AnimeSkySettings* overrideSky) {
+                renderer::RenderFrameSettings shot{};
+                shot.width = 640u;
+                shot.height = 360u;
+                shot.supersample2x = true;
+                shot.elapsedSeconds = seconds;
+                shot.skyMood = mood;
+                shot.skyOverride = overrideSky;
+                shot.camera = camera;
+                shot.extraOpaqueWorldMeshes = &worldMeshes;
+                shot.softParticles = &particles;
+                shot.advancedAnime.sdfFaceShadowEnabled = true;
+                return sw.renderFrame(rig, shot);
+            };
+
+            const renderer::ImageRGBA8 twilight = shoot(0, mist, 2.40f, heroCamera, &twilightSky);
+            const renderer::ImageRGBA8 hard = shoot(0, hardBillboards, 2.40f, heroCamera, &twilightSky);
+            const renderer::ImageRGBA8 night = shoot(2, nightMist, 2.40f, nightCamera, &nightSettings);
+            const renderer::ImageRGBA8 golden = shoot(1, mist, 2.40f, heroCamera, &goldenSky);
+
+            renderer::ImageRGBA8 image = renderer::SoftwareRenderer::composeQuadBreakdown(
+                twilight, hard, night, golden,
+                "MIST DEPTH FADE", "HARD BILLBOARDS", "MOON + STARS", "GOLDEN HOUR");
+
+            // The numbers under the frames are the reference's own, not a claim.
+            const renderer::AnimeSkySettings dusk{};
+            const renderer::AnimeSkySettings nightSky{[] {
+                renderer::AnimeSkySettings s{};
+                s.timeOfDayHours = 22.5f;
+                return s;
+            }()};
+            const Vec3 inkCream{0.97f, 0.93f, 0.88f};
+            const Vec3 inkGold{0.96f, 0.73f, 0.23f};
+            const Vec3 inkTeal{0.18f, 0.84f, 0.76f};
+            const std::string carLine = "CAR " + std::to_string(car.mesh.indices.size() / 3u) + " TRIS / " +
+                                        std::to_string(car.wheelTriangleCount) + " IN WHEELS";
+            const std::string skyLine = "SUN ALT " + std::to_string(static_cast<int>(renderer::animeSkySunDirection(dusk).y * 100.0f)) +
+                                        " PCT, MOON ALT " + std::to_string(static_cast<int>(renderer::animeSkyMoonDirection(nightSky).y * 100.0f)) + " PCT";
+            const std::string mistLine = "MIST " + std::to_string(mist.size()) + " SPRITES, SOFT FADE 0.55 M";
+            paintText(image, 22.0f, 660.0f, carLine, inkCream, 2.0f, 0.92f);
+            paintText(image, 22.0f, 684.0f, skyLine, inkGold, 2.0f, 0.92f);
+            paintText(image, 470.0f, 660.0f, mistLine, inkTeal, 2.0f, 0.92f);
+            paintText(image, 470.0f, 684.0f, "ONE SKY MODEL, CPU + GLSL", inkCream, 2.0f, 0.9f);
+
+            const std::string path = outDir + "/43_car_sky_softparticles.png";
+            renderer::SoftwareRenderer::savePng(path, image);
+            std::cout << "[SakuraEngine v0.10.6] Captured " << path << " -- car " << car.mesh.vertices.size()
+                      << " verts / " << car.mesh.indices.size() / 3u << " tris (watertight), mist " << mist.size()
+                      << " soft sprites, sun altitude " << renderer::animeSkySunDirection(dusk).y
+                      << ", moon altitude " << renderer::animeSkyMoonDirection(nightSky).y
+                      << ", night factor " << renderer::animeSkyPalette(nightSky).nightFactor << std::endl;
             return 0;
         }
 

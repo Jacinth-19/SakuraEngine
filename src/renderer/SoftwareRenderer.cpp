@@ -1,5 +1,8 @@
 #include "sakura/renderer/SoftwareRenderer.hpp"
 
+#include "sakura/renderer/AnimeSky.hpp"
+#include "sakura/renderer/PostProcessStack.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -126,6 +129,7 @@ Vec3 uchimuraToneMap(Vec3 x) noexcept {
 }
 
 struct MoodPalette {
+    AnimeSkySettings sky{};
     Vec3 skyTop;
     Vec3 skyHorizon;
     Vec3 skyGround;
@@ -137,96 +141,56 @@ struct MoodPalette {
     Vec3 ambientColor;
 };
 
+MoodPalette moodPaletteFromSettings(const AnimeSkySettings& settings) noexcept;
+
 MoodPalette getMoodPalette(int mood) noexcept {
+    // The three capture moods are now three clocks, not three hand-tuned palettes: every colour and
+    // every light direction below is derived from the sun's altitude by renderer::animeSky.
+    AnimeSkySettings settings{};
     if (mood == 1) {
-        // Golden Sunset Shrine
-        return {
-            {0.12f, 0.10f, 0.30f},
-            {0.98f, 0.48f, 0.36f},
-            {0.10f, 0.08f, 0.16f},
-            {1.0f, 0.76f, 0.54f},
-            1.35f,
-            {-3.6f, 4.4f, -6.5f},
-            {0.44f, 0.46f, 0.88f},
-            {1.0f, 0.58f, 0.40f},
-            {0.34f, 0.30f, 0.48f},
-        };
+        // Golden Sunset Shrine: the sun is a few minutes above the horizon.
+        settings.timeOfDayHours = 18.05f;
+        settings.cloudCover = 0.62f;
+        settings.turbidity = 0.62f;
+    } else if (mood == 2) {
+        // Moonlit Cyber Sakura: the moon is the key, the stars are out.
+        settings.timeOfDayHours = 22.5f;
+        settings.cloudCover = 0.34f;
+        settings.turbidity = 0.18f;
+        settings.starIntensity = 1.0f;
+        settings.moonPhase = 0.44f;
+    } else {
+        // Sakura Twilight Studio: the default, just past sunset.
+        settings.timeOfDayHours = 17.55f;
+        settings.cloudCover = 0.54f;
+        settings.turbidity = 0.35f;
     }
-    if (mood == 2) {
-        // Moonlit Cyber Sakura
-        return {
-            {0.04f, 0.07f, 0.20f},
-            {0.32f, 0.48f, 0.78f},
-            {0.05f, 0.08f, 0.15f},
-            {0.78f, 0.88f, 1.0f},
-            1.20f,
-            {-4.2f, 6.8f, 5.2f},
-            {0.58f, 0.32f, 0.85f},
-            {0.32f, 0.88f, 1.0f},
-            {0.22f, 0.28f, 0.48f},
-        };
-    }
-    // 0: Sakura Twilight Studio (Default)
-    return {
-        {0.08f, 0.12f, 0.32f},
-        {0.88f, 0.50f, 0.64f},
-        {0.085f, 0.11f, 0.19f},
-        {1.0f, 0.86f, 0.74f},
-        1.28f,
-        {-4.4f, 6.8f, 5.4f},
-        {0.38f, 0.52f, 0.90f},
-        {0.48f, 0.68f, 1.0f},
-        {0.32f, 0.35f, 0.54f},
-    };
+
+    return moodPaletteFromSettings(settings);
+}
+
+MoodPalette moodPaletteFromSettings(const AnimeSkySettings& settings) noexcept {
+    const AnimeSkyPalette palette = animeSkyPalette(settings);
+    const AnimeSkyLighting lighting = animeSkyLighting(settings);
+
+    MoodPalette p{};
+    p.sky = settings;
+    p.skyTop = palette.zenith;
+    p.skyHorizon = palette.horizon;
+    p.skyGround = palette.ground;
+    p.keyLightColor = lighting.keyColour;
+    p.keyIntensity = lighting.keyIntensity;
+    p.lightPosition = lighting.keyDirection * 14.0f + Vec3{0.0f, 1.25f, 0.0f};
+    p.fillColor = lighting.fillColour;
+    p.rimColor = mix(lighting.fillColour, palette.horizon, 0.45f);
+    p.ambientColor = lighting.ambientColour;
+    return p;
 }
 
 Vec3 evaluateAnimeSky(Vec3 rayDir, Vec3 sunDir, const MoodPalette& mood, float timeSec) noexcept {
-    const float y = clamp(rayDir.y, -1.0f, 1.0f);
-    const float upT = std::pow(saturate(y), 0.58f);
-    Vec3 sky = y >= 0.0f
-                   ? mix(mood.skyHorizon, mood.skyTop, upT)
-                   : mix(mood.skyHorizon * 0.72f, mood.skyGround, saturate(-y * 2.5f));
-
-    // Horizon atmospheric peach-pink band
-    const float horizonGlow = std::exp(-std::abs(y) * 5.8f);
-    sky += mood.skyHorizon * (horizonGlow * 0.32f);
-
-    // Stylized anime cumulus clouds in upper hemisphere
-    if (y > 0.03f) {
-        const Vec2 cloudUV{
-            rayDir.x / (y + 0.28f) * 1.15f + timeSec * 0.02f,
-            rayDir.z / (y + 0.28f) * 1.15f + 2.4f};
-        const float n1 = fbm2(cloudUV * 1.4f);
-        const float n2 = fbm2(cloudUV * 2.9f + Vec2{4.1f, -1.7f});
-        const float puff = smoothstep(0.49f, 0.74f, n1 * 0.72f + n2 * 0.34f) * smoothstep(0.03f, 0.22f, y) *
-                           (1.0f - smoothstep(0.62f, 0.95f, y));
-        if (puff > 0.005f) {
-            const float litTop = smoothstep(0.45f, 0.78f, fbm2(cloudUV * 1.4f + Vec2{0.0f, 0.14f}));
-            const Vec3 cloudShadow = mix(mood.skyTop * 1.35f, mood.skyHorizon * 0.85f, 0.5f);
-            const Vec3 cloudLit = mix(Vec3{1.0f, 0.95f, 0.92f}, mood.keyLightColor, 0.35f) * 1.25f;
-            const Vec3 cloudCol = mix(cloudShadow, cloudLit, litTop);
-            sky = mix(sky, cloudCol, puff * 0.78f);
-        }
-
-        // Subtle high-altitude anime twilight stars
-        const Vec2 starCell{std::floor(rayDir.x * 95.0f), std::floor(rayDir.y * 95.0f + rayDir.z * 73.0f)};
-        const float starRand = hash21(starCell);
-        if (starRand > 0.994f && y > 0.28f && puff < 0.15f) {
-            const float twinkle = 0.6f + 0.4f * std::sin(timeSec * 3.0f + starRand * 50.0f);
-            sky += Vec3{0.95f, 0.96f, 1.0f} * twinkle * smoothstep(0.28f, 0.68f, y) * 0.85f;
-        }
-    }
-
-    // Anime sun disc & warm corona
-    const float sunCos = dot(rayDir, sunDir);
-    if (sunCos > 0.75f) {
-        const float sunAngle = std::acos(clamp(sunCos, -1.0f, 1.0f));
-        const float disc = 1.0f - smoothstep(0.032f, 0.045f, sunAngle);
-        const float corona = std::exp(-sunAngle * 11.0f) * 0.65f + std::exp(-sunAngle * 3.5f) * 0.22f;
-        sky += mood.keyLightColor * (disc * 3.4f + corona * 0.95f);
-    }
-
-    return sky;
+    // One model, two renderers: this is the same function sky.frag ports to GLSL.
+    (void)sunDir;
+    return animeSkyRadiance(rayDir, mood.sky, timeSec);
 }
 
 struct PreparedTriangle {
@@ -420,7 +384,8 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
     const float fRW = static_cast<float>(rw);
     const float fRH = static_cast<float>(rh);
 
-    const MoodPalette mood = getMoodPalette(settings.skyMood);
+    const MoodPalette mood = settings.skyOverride != nullptr ? moodPaletteFromSettings(*settings.skyOverride)
+                                                            : getMoodPalette(settings.skyMood);
     const float aspect = static_cast<float>(outW) / static_cast<float>(outH);
     const Mat4 view = lookAt(settings.camera.position, settings.camera.target, {0.0f, 1.0f, 0.0f});
     const Mat4 proj = perspective(radians(settings.camera.verticalFovDeg), aspect, 0.1f, 80.0f);
@@ -1398,6 +1363,47 @@ ImageRGBA8 SoftwareRenderer::renderFrame(const anime::WickedAnimeRig& rig, const
                     const float a = (1.0f - smoothstep(0.55f, 0.85f, dist)) * 0.86f;
                     const Vec3 pCol = (i % 3 == 0) ? Vec3{1.0f, 0.78f, 0.88f} : Vec3{1.0f, 0.62f, 0.78f};
                     hdrColor[pidx] = mix(hdrColor[pidx], pCol * 1.32f, a);
+                }
+            }
+        }
+    }
+
+    // 5b. Second billboard pass: soft particles. Drawn after the opaque scene so the g-buffer's
+    // linear distance is available, sorted back to front, and faded against that distance with
+    // renderer::softParticleFade -- the exact function the GPU's second pass mirrors.
+    if (settings.softParticles != nullptr && !settings.softParticles->empty()) {
+        const float tanHalfFov = std::tan(radians(settings.camera.verticalFovDeg) * 0.5f);
+        std::vector<const SoftParticle*> ordered;
+        ordered.reserve(settings.softParticles->size());
+        for (const SoftParticle& particle : *settings.softParticles) ordered.push_back(&particle);
+        // Back to front: the far mist is laid down first.
+        std::sort(ordered.begin(), ordered.end(), [&](const SoftParticle* a, const SoftParticle* b) {
+            return length(a->position - settings.camera.position) > length(b->position - settings.camera.position);
+        });
+        for (const SoftParticle* particle : ordered) {
+            const float particleDistance = length(particle->position - settings.camera.position);
+            if (particleDistance < 0.05f) continue;
+            Vec2 centre;
+            if (!projectToScreen(viewProj, particle->position, fRW, fRH, centre)) continue;
+            centre.y = fRH - centre.y; // image rows run downwards
+            const float radiusPx = particle->size / (particleDistance * tanHalfFov) * (fRH * 0.5f);
+            if (radiusPx < 0.5f) continue;
+            const int x0 = std::max(0, static_cast<int>(centre.x - radiusPx));
+            const int x1 = std::min(static_cast<int>(rw) - 1, static_cast<int>(centre.x + radiusPx));
+            const int y0 = std::max(0, static_cast<int>(centre.y - radiusPx));
+            const int y1 = std::min(static_cast<int>(rh) - 1, static_cast<int>(centre.y + radiusPx));
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const std::size_t pidx = static_cast<std::size_t>(y) * rw + static_cast<std::size_t>(x);
+                    const float dx = (static_cast<float>(x) + 0.5f - centre.x) / radiusPx;
+                    const float dy = (static_cast<float>(y) + 0.5f - centre.y) / radiusPx;
+                    const float radial = std::sqrt(dx * dx + dy * dy);
+                    if (radial >= 1.0f) continue;
+                    const float coverage = 1.0f - smoothstep(0.25f, 1.0f, radial);
+                    const float fade = softParticleFade(gBuffer[pidx].w, particleDistance, particle->softRange);
+                    const float alpha = particle->alpha * coverage * fade;
+                    if (alpha < 0.002f) continue;
+                    hdrColor[pidx] = mix(hdrColor[pidx], particle->colour, alpha);
                 }
             }
         }

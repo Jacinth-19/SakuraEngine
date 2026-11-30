@@ -1,3 +1,5 @@
+#include <unordered_map>
+
 #include "sakura/anime/AnimeDeepPipeline.hpp"
 #include "sakura/anime/HairCardsAndJiggle.hpp"
 #include "sakura/anime/WickedAnimeRig.hpp"
@@ -41,6 +43,8 @@
 #include "sakura/vulkan/GpuMemoryModel.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/PostProcessStack.hpp"
+#include "sakura/renderer/AnimeSky.hpp"
+#include "sakura/renderer/ProceduralMeshes.hpp"
 #include "sakura/renderer/SurfaceLibrary.hpp"
 #include "sakura/engine/SimulationBinding.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
@@ -4761,6 +4765,210 @@ void testV0105ScreenSpaceEffects() {
               << (miss.hit ? "FAILED" : "ok") << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.6 -- the anime sky as a model, and a car whose geometry can be checked.
+// ---------------------------------------------------------------------------
+void testV0106SkyAndCar() {
+    using namespace sakura;
+    using namespace sakura::renderer;
+
+    // ---- sky: the sun's position is a function of the clock ----
+    AnimeSkySettings noon{};
+    noon.timeOfDayHours = 12.0f;
+    AnimeSkySettings midnight = noon;
+    midnight.timeOfDayHours = 0.0f;
+    AnimeSkySettings sunrise = noon;
+    sunrise.timeOfDayHours = 6.0f;
+
+    require(std::abs(animeSkySunElevation(12.0f) - 1.0f) < 1.0e-4f, "the sun must be highest at solar noon");
+    require(std::abs(animeSkySunElevation(6.0f)) < 1.0e-5f, "sunrise must be at 06:00");
+    require(std::abs(animeSkySunElevation(18.0f)) < 1.0e-4f, "sunset must be at 18:00");
+    require(animeSkySunElevation(0.0f) < -0.99f, "midnight must be the lowest point of the cycle");
+
+    const Vec3 noonSun = animeSkySunDirection(noon);
+    const Vec3 midnightMoon = animeSkyMoonDirection(midnight);
+    require(length(noonSun) > 0.999f && length(midnightMoon) > 0.999f, "sun and moon directions must be unit");
+    require(noonSun.y > 0.85f, "the noon sun must be high");
+    require(animeSkySunDirection(midnight).y < -0.85f, "the midnight sun must be below the horizon");
+    require(midnightMoon.y > 0.5f, "the moon opposite a midnight sun must be up");
+
+    const AnimeSkyPalette noonPalette = animeSkyPalette(noon);
+    const AnimeSkyPalette nightPalette = animeSkyPalette(midnight);
+    require(noonPalette.nightFactor < 0.01f, "noon must not be night");
+    require(nightPalette.nightFactor > 0.99f, "midnight must be full night");
+    require(length(nightPalette.zenith) < length(noonPalette.zenith) * 0.35f,
+            "the night zenith must be far darker than the day zenith");
+
+    // The golden hour is warm: red above blue at the horizon, and the reverse at noon.
+    AnimeSkySettings golden = noon;
+    golden.timeOfDayHours = 17.6f;
+    const AnimeSkyPalette goldenPalette = animeSkyPalette(golden);
+    require(goldenPalette.horizon.x > goldenPalette.horizon.z * 1.8f, "golden hour must warm the horizon");
+    require(noonPalette.horizon.z > noonPalette.horizon.x, "noon must stay cool");
+
+    // Lighting hands the renderer a key light it can cast shadows from.
+    const AnimeSkyLighting noonLight = animeSkyLighting(noon);
+    const AnimeSkyLighting nightLight = animeSkyLighting(midnight);
+    require(noonLight.sunUp && !nightLight.sunUp, "sunUp must follow the sun's altitude");
+    require(noonLight.keyDirection.y > 0.85f, "the daytime key must come from the sun");
+    require(nightLight.keyDirection.y > 0.5f, "the night key must come from the moon, not from below the floor");
+    require(nightLight.keyIntensity < noonLight.keyIntensity * 0.6f, "moonlight must be dimmer than sunlight");
+    require(length(noonLight.keyDirection) > 0.999f, "the key direction must be unit");
+
+    // ---- sky: clouds, stars, moon, disc ----
+    AnimeSkySettings clear = golden;
+    clear.cloudCover = 0.0f;
+    AnimeSkySettings overcast = golden;
+    overcast.cloudCover = 1.0f;
+    const Vec3 cloudDir = normalize(Vec3{0.35f, 0.55f, 0.25f});
+    require(animeSkyCloudCoverAt(cloudDir, clear) < 1.0e-4f, "zero cloud cover must produce no clouds");
+    require(animeSkyCloudCoverAt(cloudDir, overcast) >= animeSkyCloudCoverAt(cloudDir, golden),
+            "raising cloud cover must not remove clouds");
+    require(animeSkyCloudCoverAt(Vec3{0.2f, -0.4f, 0.1f}, overcast) < 1.0e-4f, "there are no clouds below the horizon");
+
+    require(animeMoonIlluminatedFraction(0.5f) > 0.999f, "phase 0.5 must be a full moon");
+    require(animeMoonIlluminatedFraction(0.0f) < 1.0e-4f, "phase 0 must be a new moon");
+
+    // Stars belong to the night: the same ray must be much brighter at midnight than at noon, with
+    // the sun and moon out of frame.
+    const Vec3 starDir = normalize(Vec3{-0.35f, 0.72f, -0.55f});
+    AnimeSkySettings nightClear = midnight;
+    nightClear.cloudCover = 0.0f;
+    AnimeSkySettings noonClear = noon;
+    noonClear.cloudCover = 0.0f;
+    const Vec3 nightSky = animeSkyRadiance(starDir, nightClear, 1.0f);
+    const Vec3 daySky = animeSkyRadiance(starDir, noonClear, 1.0f);
+    require(length(nightSky) < length(daySky) * 0.4f, "the night sky must be far darker than the day sky");
+
+    // The sun disc dominates the sky it sits in.
+    const Vec3 onSun = animeSkyRadiance(noonSun, noonClear, 0.0f);
+    const Vec3 offSun = animeSkyRadiance(normalize(noonSun + Vec3{0.5f, 0.0f, 0.0f}), noonClear, 0.0f);
+    require(length(onSun) > length(offSun) * 2.0f, "the sun disc must be the brightest thing in the sky");
+
+    // No seam at the horizon: the two sides of y = 0 cannot differ by more than the horizon glow.
+    const Vec3 aboveHorizon = animeSkyRadiance(Vec3{0.0f, 0.001f, 1.0f}, golden, 0.0f);
+    const Vec3 belowHorizon = animeSkyRadiance(Vec3{0.0f, -0.001f, 1.0f}, golden, 0.0f);
+    require(length(aboveHorizon - belowHorizon) < 0.05f, "the sky gradient must be continuous across the horizon");
+
+    // Exposure is linear and nothing comes back negative.
+    AnimeSkySettings bright = golden;
+    bright.exposure = 2.0f;
+    const Vec3 twice = animeSkyRadiance(starDir, bright, 0.0f);
+    const Vec3 once = animeSkyRadiance(starDir, golden, 0.0f);
+    require(std::abs(twice.x - once.x * 2.0f) < 1.0e-4f && std::abs(twice.z - once.z * 2.0f) < 1.0e-4f,
+            "exposure must scale the sky linearly");
+    require(once.x >= 0.0f && once.y >= 0.0f && once.z >= 0.0f, "sky radiance must not go negative");
+
+    // ---- sports car: a closed, outward-facing, symmetric shell ----
+    const SportsCarParts car = makeSportsCar(makeSportsCarSpec());
+    require(!car.mesh.vertices.empty(), "the car must have vertices");
+    require(!car.mesh.indices.empty() && car.mesh.indices.size() % 3u == 0u, "the car must be triangles");
+    for (std::uint32_t index : car.mesh.indices) {
+        require(index < car.mesh.vertices.size(), "every car index must be in range");
+    }
+
+    // No degenerate triangles, and every edge shared by exactly two triangles: the shell is
+    // watertight, which is the property that catches a mis-wound cap.
+    std::unordered_map<std::uint64_t, int> edges;
+    double signedVolume = 0.0;
+    for (std::size_t t = 0; t + 2u < car.mesh.indices.size(); t += 3u) {
+        const auto& va = car.mesh.vertices[car.mesh.indices[t]];
+        const auto& vb = car.mesh.vertices[car.mesh.indices[t + 1u]];
+        const auto& vc = car.mesh.vertices[car.mesh.indices[t + 2u]];
+        const Vec3 a{va.position[0], va.position[1], va.position[2]};
+        const Vec3 b{vb.position[0], vb.position[1], vb.position[2]};
+        const Vec3 c{vc.position[0], vc.position[1], vc.position[2]};
+        const float area = length(cross(b - a, c - a));
+        require(area > 1.0e-9f, "the car must not contain degenerate triangles");
+        signedVolume += static_cast<double>(dot(a, cross(b, c))) / 6.0;
+        // Keyed on the *position*, not the vertex index: hard-surface parts split vertices so each
+        // face can carry its own normal, and that is still a closed shell geometrically.
+        const auto keyOf = [](const Vec3& p) {
+            const auto q = [](float v) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(v * 1.0e4f)) + (1LL << 20)); };
+            return (q(p.x) & 0x1FFFFFu) | ((q(p.y) & 0x1FFFFFu) << 21u) | ((q(p.z) & 0x1FFFFFu) << 42u);
+        };
+        const std::uint64_t tri[3] = {keyOf(a), keyOf(b), keyOf(c)};
+        for (int e = 0; e < 3; ++e) {
+            const std::uint64_t lo = std::min(tri[e], tri[(e + 1) % 3]);
+            const std::uint64_t hi = std::max(tri[e], tri[(e + 1) % 3]);
+            edges[(lo << 1u) ^ (hi * 0x9E3779B97F4A7C15ull)] += 1;
+        }
+    }
+    int openEdges = 0;
+    for (const auto& [key, count] : edges) {
+        if (count != 2) ++openEdges;
+    }
+    require(openEdges == 0, "the car shell must be watertight (every edge used twice)");
+    require(signedVolume > 1.0, "an outward-wound shell must have positive signed volume");
+    require(signedVolume < 20.0, "the car's volume must be car-sized, not a blob");
+
+    // Bounds in local space: yaw 0, origin 0.
+    Vec3 lo{1.0e9f, 1.0e9f, 1.0e9f};
+    Vec3 hi{-1.0e9f, -1.0e9f, -1.0e9f};
+    for (const auto& v : car.mesh.vertices) {
+        lo = {std::min(lo.x, v.position[0]), std::min(lo.y, v.position[1]), std::min(lo.z, v.position[2])};
+        hi = {std::max(hi.x, v.position[0]), std::max(hi.y, v.position[1]), std::max(hi.z, v.position[2])};
+    }
+    require(std::abs((hi.x - lo.x) - car.width) < 0.06f, "the car must be as wide as it claims");
+    require(std::abs((hi.z - lo.z) - car.length) < 0.06f, "the car must be as long as it claims");
+    require(hi.y > 1.0f && hi.y < 1.25f, "the car must be about 1.2 m tall");
+    require(lo.y > -0.02f, "the car must not sink through the floor");
+
+    // Wheels: four, touching the ground, symmetric about the centreline, at the stated wheelbase.
+    for (int i = 0; i < 4; ++i) {
+        require(std::abs(car.wheelCentres[i].y - car.wheelRadius) < 1.0e-4f, "each wheel must rest on the ground");
+        require(std::abs(std::abs(car.wheelCentres[i].x) - car.track * 0.5f) < 1.0e-4f, "wheels must sit at the track width");
+        require(std::abs(std::abs(car.wheelCentres[i].z) - car.wheelbase * 0.5f) < 1.0e-4f, "wheels must sit at the wheelbase");
+    }
+    require(std::abs(car.wheelCentres[0].x + car.wheelCentres[1].x) < 1.0e-5f, "the front axle must be symmetric");
+    require(car.wheelTriangleCount > 0u && car.bodyTriangleCount > 0u, "wheels and body must both carry geometry");
+
+    // Normals are unit and point out of the shell.
+    int outward = 0;
+    const Vec3 shellCentre{0.0f, 0.55f, 0.0f};
+    for (const auto& v : car.mesh.vertices) {
+        const Vec3 n{v.normal[0], v.normal[1], v.normal[2]};
+        require(std::abs(length(n) - 1.0f) < 1.0e-3f, "every car normal must be unit length");
+        if (dot(n, Vec3{v.position[0], v.position[1], v.position[2]} - shellCentre) > 0.0f) ++outward;
+    }
+    // Not 100%: the underbody slab and the inboard faces of the wheels legitimately face the car's
+    // own centreline. Positive signed volume above is the real orientation guarantee; this is the
+    // sanity check that the body is not inside-out.
+    require(static_cast<float>(outward) > static_cast<float>(car.mesh.vertices.size()) * 0.65f,
+            "most car normals must point away from the vehicle");
+
+    // Determinism and placement.
+    const SportsCarParts carAgain = makeSportsCar(makeSportsCarSpec());
+    require(carAgain.mesh.vertices.size() == car.mesh.vertices.size() && carAgain.mesh.indices == car.mesh.indices,
+            "the car must be deterministic");
+    SportsCarSpec placed = makeSportsCarSpec();
+    placed.origin = {2.0f, 0.0f, -3.0f};
+    placed.yawDegrees = 90.0f;
+    const SportsCarParts rotated = makeSportsCar(placed);
+    Vec3 rlo{1.0e9f, 1.0e9f, 1.0e9f};
+    Vec3 rhi{-1.0e9f, -1.0e9f, -1.0e9f};
+    for (const auto& v : rotated.mesh.vertices) {
+        rlo = {std::min(rlo.x, v.position[0]), std::min(rlo.y, v.position[1]), std::min(rlo.z, v.position[2])};
+        rhi = {std::max(rhi.x, v.position[0]), std::max(rhi.y, v.position[1]), std::max(rhi.z, v.position[2])};
+    }
+    require(std::abs((rhi.x - rlo.x) - car.length) < 0.06f, "a 90 degree yaw must swap the footprint");
+    require(std::abs((rhi.z - rlo.z) - car.width) < 0.06f, "a 90 degree yaw must swap the footprint");
+    require(rlo.x > 2.0f - car.length * 0.5f - 0.1f, "the placed car must sit at its origin");
+
+    // ---- soft particles: the fade the second billboard pass applies ----
+    require(softParticleFade(10.0f, 9.99f, 0.5f) < 0.05f, "a particle touching geometry must be transparent");
+    require(softParticleFade(10.0f, 9.0f, 0.5f) > 0.999f, "a particle clear of geometry must be opaque");
+    require(softParticleFade(10.0f, 9.9f, 0.0f) > 0.99f, "with no soft range a particle in front stays opaque");
+    require(softParticleFade(10.0f, 10.1f, 0.0f) < 0.01f, "with no soft range a particle behind geometry is hidden");
+
+    std::cout << "Sky and car: noon sun alt " << animeSkySunDirection(noon).y << ", night factor "
+              << nightPalette.nightFactor << ", sunset horizon " << goldenPalette.horizon.x << "/"
+              << goldenPalette.horizon.z << ", car " << car.mesh.vertices.size() << " verts / "
+              << car.mesh.indices.size() / 3u << " tris, volume " << signedVolume << " m3, "
+              << openEdges << " open edges, " << outward << "/" << car.mesh.vertices.size()
+              << " normals outward" << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -4793,7 +5001,8 @@ int main() {
         testV0103ContentLayerShaderContract();
         testV0104SimulationBindings();
         testV0105ScreenSpaceEffects();
-        std::cout << "SakuraEngine v0.10.5 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
+        testV0106SkyAndCar();
+        std::cout << "SakuraEngine v0.10.6 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

@@ -30,6 +30,8 @@ using GLFWframebuffersizefun = void (*)(GLFWwindow*, int, int);
 #define GLFW_KEY_F      70
 #define GLFW_KEY_G      71
 #define GLFW_KEY_H      72
+#define GLFW_KEY_J      74
+#define GLFW_KEY_K      75
 #define GLFW_KEY_L      76
 #define GLFW_KEY_M      77
 #define GLFW_KEY_O      79
