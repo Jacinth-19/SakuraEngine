@@ -468,30 +468,48 @@ void SpringPhysicsSystem::step(float dtSeconds, float elapsedSeconds,
     }
 }
 
+TwoBoneIkResult solveTwoBoneIk(Vec3 rootPosition, Vec3 targetPosition, float upperLength,
+                               float lowerLength, Vec3 poleTarget, float softnessMeters) {
+    TwoBoneIkResult result{};
+    const float l1 = std::max(upperLength, 1.0e-4f);
+    const float l2 = std::max(lowerLength, 1.0e-4f);
+    const Vec3 toTarget = targetPosition - rootPosition;
+    const float rawDistance = length(toTarget);
+    // Softness keeps the chain just short of full extension so the limb never locks rigid.
+    const float maxReach = std::max(l1 + l2 - std::max(0.0f, softnessMeters), std::abs(l1 - l2) + 1.0e-3f);
+    const float distance = clamp(rawDistance, std::abs(l1 - l2) + 1.0e-3f, maxReach);
+    result.reachable = rawDistance <= maxReach;
+
+    const Vec3 dir = (rawDistance > 1.0e-5f) ? normalize(toTarget) : Vec3{0.0f, -1.0f, 0.0f};
+    const float cosRoot = clamp((l1 * l1 + distance * distance - l2 * l2) / std::max(2.0f * l1 * distance, 1.0e-5f),
+                                -1.0f, 1.0f);
+    const float sinRoot = std::sqrt(std::max(0.0f, 1.0f - cosRoot * cosRoot));
+
+    // Project the pole onto the plane perpendicular to the chain, falling back to a stable axis
+    // when the pole is degenerate or parallel to the chain.
+    Vec3 bendDir = poleTarget - rootPosition;
+    bendDir = bendDir - dir * dot(bendDir, dir);
+    if (length(bendDir) < 1.0e-5f) {
+        const Vec3 axis = (std::abs(dir.y) < 0.98f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+        bendDir = axis - dir * dot(axis, dir);
+    }
+    bendDir = normalize(bendDir);
+    result.poleDirection = bendDir;
+
+    result.jointPosition = rootPosition + (dir * cosRoot + bendDir * sinRoot) * l1;
+    result.endPosition = rootPosition + dir * distance;
+    result.extension = clamp(distance / (l1 + l2), 0.0f, 1.0f);
+    return result;
+}
+
 void TwoBoneIKChain::solve() noexcept {
     if (!enabled) return;
-    const Vec3 toTarget = targetPos - rootPos;
-    const float maxReach = std::max(upperLength + lowerLength - 1.0e-4f, 0.02f);
-    const float minReach = std::max(std::abs(upperLength - lowerLength) + 1.0e-4f, 0.01f);
-    const float dist = clamp(length(toTarget), minReach, maxReach);
-    const Vec3 dir = length(toTarget) > 1.0e-5f ? normalize(toTarget) : Vec3{0.0f, -1.0f, 0.0f};
-
-    // Law of cosines analytical knee bend + pole constraint (matches constrained humanoid leg IK)
-    const float cosAngle = clamp(
-        (upperLength * upperLength + dist * dist - lowerLength * lowerLength) /
-            std::max(2.0f * upperLength * dist, 1.0e-5f),
-        -1.0f, 1.0f);
-    const float sinAngle = std::sqrt(std::max(0.0f, 1.0f - cosAngle * cosAngle));
-
-    Vec3 bendPlaneNormal = cross(dir, poleVector);
-    if (length(bendPlaneNormal) < 1.0e-5f) {
-        bendPlaneNormal = cross(dir, Vec3{1.0f, 0.0f, 0.0f});
-    }
-    bendPlaneNormal = normalize(bendPlaneNormal);
-    const Vec3 bendDir = normalize(cross(bendPlaneNormal, dir));
-
-    midPos = rootPos + (dir * cosAngle + bendDir * sinAngle) * upperLength;
-    endPos = rootPos + dir * dist;
+    // Delegates to the shared analytic solver: `poleVector` is authored as a direction, so the
+    // solver receives it as a point offset from the root.
+    const TwoBoneIkResult solved =
+        solveTwoBoneIk(rootPos, targetPos, upperLength, lowerLength, rootPos + poleVector);
+    midPos = solved.jointPosition;
+    endPos = solved.endPosition;
 }
 
 void RibbonTrail::clear() noexcept {

@@ -120,6 +120,11 @@ add_library(sakura_core
     src/engine/SmtpMailTransport.cpp
     src/engine/TextureImport.cpp
     src/engine/Sha1.cpp
+    src/engine/LiveUpdateMounts.cpp
+    src/engine/TextureUpload.cpp
+    src/engine/UiSpriteBakery.cpp
+    src/engine/NetworkSession.cpp
+    src/engine/DeepeningSystems.cpp
     src/engine/AdaptiveQuality.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp

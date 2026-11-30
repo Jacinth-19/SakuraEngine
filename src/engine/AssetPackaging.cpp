@@ -513,6 +513,80 @@ bool PackageBuilder::buildPackage(
     return out.good();
 }
 
+
+// ============================================================================
+// PackageReader -- read side of the .sakupak container
+// ============================================================================
+struct PackageReader::Impl {
+    std::string pakPath;
+    ProjectSettings settings{};
+    std::vector<PackageManifestEntry> entries;
+    // Payloads are kept in memory: a .sakupak is a stream of RLE-compressed blobs and
+    // random access would otherwise re-decompress the whole archive per lookup.
+    std::unordered_map<std::string, std::vector<std::uint8_t>> payloads;
+    bool open = false;
+};
+
+PackageReader::PackageReader() : impl_(std::make_unique<Impl>()) {}
+PackageReader::~PackageReader() = default;
+
+bool PackageReader::open(const std::string& pakPath) {
+    impl_->pakPath = pakPath;
+    impl_->entries.clear();
+    impl_->payloads.clear();
+    impl_->open = false;
+
+    Archive ar(pakPath, true);
+    if (!ar.isOpen()) return false;
+
+    std::string sig;
+    ar >> sig;
+    if (sig != "SAKUPAK_V1") return false;
+
+    ar >> impl_->settings.projectName >> impl_->settings.companyName >> impl_->settings.version;
+    ar >> impl_->settings.startupScript >> impl_->settings.startupScene;
+    ar >> impl_->settings.defaultWidth >> impl_->settings.defaultHeight;
+    std::uint32_t toneMapper = 0u;
+    ar >> toneMapper;
+    impl_->settings.defaultToneMapper = static_cast<int>(toneMapper);
+
+    std::uint32_t count = 0u;
+    ar >> count;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        PackageManifestEntry entry{};
+        std::uint32_t kind = 0u;
+        std::vector<std::uint8_t> payload;
+        ar >> entry.virtualPath >> kind >> entry.uncompressedSize >> entry.hashFnv1a >> payload;
+        if (!ar.isOpen()) return false;
+        if (PackageBuilder::fnv1a64(payload.data(), payload.size()) != entry.hashFnv1a) return false;
+        entry.kind = static_cast<AssetKind>(kind);
+        impl_->payloads.emplace(entry.virtualPath, std::move(payload));
+        impl_->entries.push_back(std::move(entry));
+    }
+    impl_->open = true;
+    return true;
+}
+
+bool PackageReader::isOpen() const noexcept { return impl_->open; }
+const std::string& PackageReader::path() const noexcept { return impl_->pakPath; }
+const ProjectSettings& PackageReader::settings() const noexcept { return impl_->settings; }
+const std::vector<PackageManifestEntry>& PackageReader::entries() const noexcept { return impl_->entries; }
+
+bool PackageReader::contains(const std::string& virtualPath) const {
+    return impl_->payloads.find(virtualPath) != impl_->payloads.end();
+}
+
+bool PackageReader::readAsset(const std::string& virtualPath, std::vector<std::uint8_t>& outBytes,
+                              std::string* outError) const {
+    const auto it = impl_->payloads.find(virtualPath);
+    if (it == impl_->payloads.end()) {
+        if (outError != nullptr) *outError = "resource not present in " + impl_->pakPath + ": " + virtualPath;
+        return false;
+    }
+    outBytes = it->second;
+    return true;
+}
+
 bool PackageBuilder::inspectPackage(
     const std::string& pakPath,
     ProjectSettings& outSettings,

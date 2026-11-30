@@ -244,6 +244,20 @@ public:
 };
 
 // Mirrors Wicked Engine's InverseKinematicsComponent + Character foot placement.
+// Analytic (law-of-cosines) two-bone solution. Single source of truth for both the rig chain
+// below and any standalone solver: exact, iteration-free, and with an explicit reach report so
+// gameplay can tell "the target is out of range" from "the knee is just bent".
+struct TwoBoneIkResult {
+    Vec3 jointPosition{};   // elbow / knee
+    Vec3 endPosition{};     // wrist / ankle actually reached
+    Vec3 poleDirection{};   // unit bend direction inside the chain plane
+    bool reachable = false; // false when the chain had to clamp to full extension
+    float extension = 0.0f; // 0 = fully folded, 1 = straight
+};
+
+TwoBoneIkResult solveTwoBoneIk(Vec3 rootPosition, Vec3 targetPosition, float upperLength,
+                               float lowerLength, Vec3 poleTarget, float softnessMeters = 0.0f);
+
 struct TwoBoneIKChain {
     std::string name;
     Vec3 rootPos{};

@@ -3,6 +3,8 @@
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Scene.hpp"
 #include "sakura/engine/RmlUiSystem.hpp"
+#include "sakura/engine/TextureImport.hpp"
+#include "sakura/engine/TextureUpload.hpp"
 #include "sakura/vulkan/GpuMemoryAllocator.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
@@ -140,6 +142,10 @@ private:
     VkDevice device_{VK_NULL_HANDLE};
     // Sub-allocates every buffer/image from large device-memory blocks (VMA 3.2.1).
     std::unique_ptr<sakura::vulkan::GpuMemoryAllocator> gpuMemory_;
+    // VkPhysicalDeviceFeatures::textureCompressionBC (queried in createDevice).
+    bool bcTextureSupport_{false};
+    // Compressed textures uploaded from .sakutex and kept resident for material binding.
+    std::vector<TextureResource> compressedTextures_;
     VkQueue graphicsQueue_{VK_NULL_HANDLE};
     VkQueue presentQueue_{VK_NULL_HANDLE};
     VkQueue asyncComputeQueue_{VK_NULL_HANDLE};
@@ -499,6 +505,11 @@ private:
         timelineSemaphoreActive_ = (enable12.timelineSemaphore == VK_TRUE);
 
         VkPhysicalDeviceFeatures features{};
+        // Block-compressed (BC1/BC3/BC5/BC7) sampler access is an optional core feature: ask for
+        // it only when the adapter reports it, and remember the answer so .sakutex uploads can
+        // fail with a clear message instead of creating an invalid image.
+        features.textureCompressionBC = availFeat2.features.textureCompressionBC;
+        bcTextureSupport_ = (features.textureCompressionBC == VK_TRUE);
         const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         createInfo.pNext = &enable12;
@@ -514,6 +525,26 @@ private:
         if (!gpuMemory_->initialize(instance_, physicalDevice_, device_, VK_API_VERSION_1_3)) {
             throw std::runtime_error("VulkanMemoryAllocator initialization failed.");
         }
+        // Load any pre-baked .sakutex files (assets/textures/compressed/*.sakutex). Missing
+        // directory is not an error: the engine ships without baked textures.
+        if (bcTextureSupport_) {
+            std::error_code dirEc;
+            const std::filesystem::path dir = "assets/textures/compressed";
+            if (std::filesystem::exists(dir, dirEc)) {
+                for (const auto& entry : std::filesystem::directory_iterator(dir, dirEc)) {
+                    if (!entry.is_regular_file() || entry.path().extension() != ".sakutex") continue;
+                    TextureResource texture{};
+                    std::string uploadError;
+                    if (uploadCompressedTexture(entry.path().string(), texture, uploadError)) {
+                        compressedTextures_.push_back(texture);
+                    } else {
+                        std::cerr << "[SakuraEngine Vulkan] .sakutex rejected (" << entry.path().string()
+                                  << "): " << uploadError << '\n';
+                    }
+                }
+            }
+        }
+
         std::cout << "[SakuraEngine Vulkan 1.3] GPU memory backend: " << gpuMemory_->statusLine() << '\n';
 
         vkGetDeviceQueue(device_, queueFamilies_.graphics.value(), 0, &graphicsQueue_);
@@ -755,6 +786,145 @@ private:
         viewInfo.subresourceRange.layerCount = 1;
         checkVk(vkCreateImageView(device_, &viewInfo, nullptr, &result.view), "vkCreateImageView(image)");
         return result;
+    }
+
+    // Same as createImage() but for a full mip chain (used by block-compressed textures).
+    ImageResource createImageWithMips(std::uint32_t width, std::uint32_t height, std::uint32_t mipLevels,
+                                      VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                                      const char* label = "mipped image") {
+        ImageResource result;
+        result.format = format;
+        VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        imageInfo.imageType = VK_IMAGE_TYPE_2D;
+        imageInfo.extent = {width, height, 1};
+        imageInfo.mipLevels = std::max(1u, mipLevels);
+        imageInfo.arrayLayers = 1;
+        imageInfo.format = format;
+        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        imageInfo.usage = usage;
+        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        result.allocation = gpuMemory_->createImage(imageInfo, true, label);
+        result.image = result.allocation.image;
+
+        VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        viewInfo.image = result.image;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = format;
+        viewInfo.subresourceRange.aspectMask = aspect;
+        viewInfo.subresourceRange.baseMipLevel = 0;
+        viewInfo.subresourceRange.levelCount = imageInfo.mipLevels;
+        viewInfo.subresourceRange.baseArrayLayer = 0;
+        viewInfo.subresourceRange.layerCount = 1;
+        checkVk(vkCreateImageView(device_, &viewInfo, nullptr, &result.view), "vkCreateImageView(mipped image)");
+        return result;
+    }
+
+    static VkFormat vkFormatForGpuTexture(sakura::GpuTextureFormat format, bool srgb) {
+        switch (format) {
+        case sakura::GpuTextureFormat::Bc1Unorm:   return srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case sakura::GpuTextureFormat::Bc3Unorm:   return srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+        case sakura::GpuTextureFormat::Bc5Unorm:   return VK_FORMAT_BC5_UNORM_BLOCK;
+        case sakura::GpuTextureFormat::Bc7Unorm:   return srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+        case sakura::GpuTextureFormat::Rgba8Unorm:
+        default:                                   return srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        }
+    }
+
+    // Uploads a `.sakutex` (BC7/BC1/BC3/BC5/RGBA8 + full mip chain) straight into a mipmapped
+    // image: one staging buffer holds every level, each level is one VkBufferImageCopy. The
+    // destination format comes from TextureUpload's plan, so an adapter without
+    // textureCompressionBC fails here with a readable message instead of at draw time.
+    bool uploadCompressedTexture(const std::string& sakutexPath, TextureResource& outTexture,
+                                 std::string& error) {
+        sakura::ImportedTexture imported{};
+        if (!sakura::TextureImporter::loadFromFile(sakutexPath, imported, error)) return false;
+        const sakura::TextureUploadPlan plan = sakura::planTextureUpload(imported);
+        if (!plan.valid) {
+            error = "texture upload plan rejected the asset: " + plan.error;
+            return false;
+        }
+        if (plan.requiresTextureCompressionBC && !bcTextureSupport_) {
+            error = "adapter does not expose textureCompressionBC, cannot sample " +
+                    std::string(sakura::gpuTextureFormatVulkanName(plan.format));
+            return false;
+        }
+
+        // sRGB is the right choice for albedo/UI colour, UNORM for normal/data maps.
+        const bool srgb = (imported.format != sakura::TextureFormat::Bc5);
+        const VkFormat vkFormat = vkFormatForGpuTexture(plan.format, srgb);
+
+        BufferResource staging{};
+        staging.allocation = gpuMemory_->createBuffer(static_cast<std::uint64_t>(plan.totalBytes),
+                                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true,
+                                                      "texture staging");
+        staging.buffer = staging.allocation.buffer;
+        staging.size = static_cast<VkDeviceSize>(plan.totalBytes);
+        staging.hostVisible = true;
+        gpuMemory_->writeBuffer(staging.allocation, imported.payload.data(), plan.totalBytes);
+
+        outTexture = {};
+        outTexture.image = createImageWithMips(plan.width, plan.height, plan.mipLevels, vkFormat,
+                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                               VK_IMAGE_ASPECT_COLOR_BIT, "sakutex");
+        immediateSubmit([&](VkCommandBuffer commandBuffer) {
+            VkImageMemoryBarrier toDst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toDst.image = outTexture.image.image;
+            toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            toDst.subresourceRange.baseMipLevel = 0;
+            toDst.subresourceRange.levelCount = plan.mipLevels;
+            toDst.subresourceRange.layerCount = 1;
+            toDst.srcAccessMask = 0;
+            toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toDst);
+
+            std::vector<VkBufferImageCopy> regions;
+            regions.reserve(plan.levels.size());
+            for (const sakura::TextureMipRange& level : plan.levels) {
+                VkBufferImageCopy region{};
+                region.bufferOffset = level.bufferOffset;
+                // Block-compressed rows are tightly packed, so row/image strides stay 0.
+                region.bufferRowLength = 0;
+                region.bufferImageHeight = 0;
+                region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                region.imageSubresource.mipLevel = level.level;
+                region.imageSubresource.baseArrayLayer = 0;
+                region.imageSubresource.layerCount = 1;
+                region.imageOffset = {0, 0, 0};
+                region.imageExtent = {level.width, level.height, 1};
+                regions.push_back(region);
+            }
+            vkCmdCopyBufferToImage(commandBuffer, staging.buffer, outTexture.image.image,
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<std::uint32_t>(regions.size()), regions.data());
+
+            VkImageMemoryBarrier toSampled{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            toSampled.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            toSampled.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            toSampled.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toSampled.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toSampled.image = outTexture.image.image;
+            toSampled.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            toSampled.subresourceRange.baseMipLevel = 0;
+            toSampled.subresourceRange.levelCount = plan.mipLevels;
+            toSampled.subresourceRange.layerCount = 1;
+            toSampled.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            toSampled.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                                 &toSampled);
+        });
+        destroyBuffer(staging);
+        outTexture.sampler = createColorSampler(VK_SAMPLER_ADDRESS_MODE_REPEAT);
+
+        std::cout << "[SakuraEngine Vulkan] GPU texture: " << plan.describe() << " <- " << sakutexPath << '\n';
+        return true;
     }
 
     void destroyImage(ImageResource& image) noexcept {
@@ -2415,6 +2585,11 @@ private:
             destroySceneSizeTargets();
             destroyPresentReadySemaphores();
             destroySwapchainViewsAndSwapchain();
+            for (TextureResource& texture : compressedTextures_) {
+                if (texture.sampler != VK_NULL_HANDLE) vkDestroySampler(device_, texture.sampler, nullptr);
+                destroyImage(texture.image);
+            }
+            compressedTextures_.clear();
             if (commandPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, commandPool_, nullptr);
             commandPool_ = VK_NULL_HANDLE;
             // The allocator must go before the device it belongs to.

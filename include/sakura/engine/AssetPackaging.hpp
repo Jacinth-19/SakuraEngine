@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -136,6 +137,32 @@ struct PackageManifestEntry {
     AssetKind kind = AssetKind::Mesh;
     std::uint64_t uncompressedSize = 0u;
     std::uint64_t hashFnv1a = 0u;
+};
+
+// Read-side counterpart of PackageBuilder: opens a `.sakupak`, lists its table of contents
+// and hands out verified payloads. Used by the runtime LiveUpdate mount table.
+class PackageReader {
+public:
+    PackageReader();
+    ~PackageReader();
+    PackageReader(const PackageReader&) = delete;
+    PackageReader& operator=(const PackageReader&) = delete;
+
+    bool open(const std::string& pakPath);
+
+    bool isOpen() const noexcept;
+    const std::string& path() const noexcept;
+    const ProjectSettings& settings() const noexcept;
+    const std::vector<PackageManifestEntry>& entries() const noexcept;
+
+    bool contains(const std::string& virtualPath) const;
+    // Verifies the FNV-1a payload hash before handing bytes back.
+    bool readAsset(const std::string& virtualPath, std::vector<std::uint8_t>& outBytes,
+                   std::string* outError = nullptr) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 class PackageBuilder {

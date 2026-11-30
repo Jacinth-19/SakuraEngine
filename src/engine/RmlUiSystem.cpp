@@ -16,6 +16,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+
+#include "stb_image.h" // header-only use: the single implementation lives in VrmCharacterAsset.cpp
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -114,6 +116,12 @@ public:
     bool fontReady{false};
     std::vector<std::uint8_t> customFontData;
 
+    // Display face (Anton, SIL OFL 1.1). Used whenever RmlUi asks for a bold face, which is
+    // how the art-direction sheet selects headers/CTAs. Real Bold cut, not synthetic.
+    stbtt_fontinfo displayInfo{};
+    bool displayReady{false};
+    std::vector<std::uint8_t> displayFontData;
+
     stbtt_fontinfo phosphorInfo{};
     bool phosphorReady{false};
     std::vector<std::uint8_t> phosphorFontData;
@@ -135,6 +143,7 @@ public:
 
     StbTrueTypeFontEngine() {
         initFromEmbeddedRoboto();
+        initDisplayFont();
         initPhosphorIconFont();
         initUnicodeFonts();
     }
@@ -142,6 +151,31 @@ public:
     void initFromEmbeddedRoboto() {
         const int offset = stbtt_GetFontOffsetForIndex(g_RobotoRegular, 0);
         fontReady = (stbtt_InitFont(&fontInfo, g_RobotoRegular, offset) != 0);
+    }
+
+    void initDisplayFont() {
+        const char* kCandidates[] = {
+            "assets/fonts/Anton-Regular.ttf",
+            "../assets/fonts/Anton-Regular.ttf",
+            "/home/user/SakuraEngine/assets/fonts/Anton-Regular.ttf",
+        };
+        for (const char* path : kCandidates) {
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (!in) continue;
+            const auto sz = static_cast<std::size_t>(in.tellg());
+            if (sz == 0u) continue;
+            in.seekg(0, std::ios::beg);
+            displayFontData.resize(sz);
+            if (!in.read(reinterpret_cast<char*>(displayFontData.data()), static_cast<std::streamsize>(sz))) {
+                displayFontData.clear();
+                continue;
+            }
+            if (stbtt_InitFont(&displayInfo, displayFontData.data(), 0) != 0) {
+                displayReady = true;
+                break;
+            }
+            displayFontData.clear();
+        }
     }
 
     void initPhosphorIconFont() {
@@ -395,12 +429,20 @@ public:
 
         auto face = std::make_unique<BakedSizeFace>();
         face->pixelSize = clampedPx;
-        face->syntheticBold = bold;
+        // Bold requests bake the real display cut when it is present; only a missing
+        // Anton file falls back to stamped Roboto quads.
+        const bool useDisplayFace = bold && displayReady;
+        face->syntheticBold = bold && !useDisplayFace;
         const unsigned char* fontBytes = customFontData.empty() ? g_RobotoRegular : customFontData.data();
+        const stbtt_fontinfo* bakeFace = &fontInfo;
+        if (useDisplayFace) {
+            fontBytes = displayFontData.data();
+            bakeFace = &displayInfo;
+        }
 
-        const float scale = stbtt_ScaleForPixelHeight(&fontInfo, static_cast<float>(clampedPx));
+        const float scale = stbtt_ScaleForPixelHeight(bakeFace, static_cast<float>(clampedPx));
         int ascent = 0, descent = 0, lineGap = 0;
-        stbtt_GetFontVMetrics(&fontInfo, &ascent, &descent, &lineGap);
+        stbtt_GetFontVMetrics(bakeFace, &ascent, &descent, &lineGap);
 
         face->metrics.size = clampedPx;
         face->metrics.ascent = static_cast<float>(ascent) * scale;
@@ -666,10 +708,31 @@ public:
         geometries.erase(geometry);
     }
 
-    Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& /*source*/) override {
+    // File textures (UI sprites / ornaments) are decoded with stb_image, alpha-premultiplied
+    // -- RmlUi decorators expect premultiplied RGBA -- and handed to GenerateTexture, so the
+    // software rasteriser and the Vulkan 2D stream consume exactly the same texels.
+    Rml::TextureHandle LoadTexture(Rml::Vector2i& texture_dimensions, const Rml::String& source) override {
         texture_dimensions = {1, 1};
-        const Rml::byte white[4] = {255, 255, 255, 255};
-        return GenerateTexture(Rml::Span<const Rml::byte>(white, 4), texture_dimensions);
+        const std::string path = std::string(source.c_str());
+        int w = 0, h = 0, channels = 0;
+        unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &channels, 4);
+        if (pixels == nullptr || w <= 0 || h <= 0) {
+            std::fprintf(stderr, "[rmlui] texture load failed: '%s' (%s)\n", path.c_str(), stbi_failure_reason());
+            if (pixels != nullptr) stbi_image_free(pixels);
+            const Rml::byte white[4] = {255, 255, 255, 255};
+            return GenerateTexture(Rml::Span<const Rml::byte>(white, 4), texture_dimensions);
+        }
+        std::vector<Rml::byte> premul(static_cast<std::size_t>(w) * h * 4u);
+        for (std::size_t i = 0; i + 3 < premul.size(); i += 4u) {
+            const std::uint32_t a = pixels[i + 3];
+            premul[i + 0] = static_cast<Rml::byte>((pixels[i + 0] * a + 127u) / 255u);
+            premul[i + 1] = static_cast<Rml::byte>((pixels[i + 1] * a + 127u) / 255u);
+            premul[i + 2] = static_cast<Rml::byte>((pixels[i + 2] * a + 127u) / 255u);
+            premul[i + 3] = static_cast<Rml::byte>(a);
+        }
+        stbi_image_free(pixels);
+        texture_dimensions = {w, h};
+        return GenerateTexture(Rml::Span<const Rml::byte>(premul.data(), premul.size()), texture_dimensions);
     }
 
     Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i source_dimensions) override {
