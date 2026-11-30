@@ -505,6 +505,68 @@ VtSamplingResult VirtualTextureTable::sample(float u, float v, std::uint32_t tex
     return result;
 }
 
+std::uint32_t vtFlatPageAxis(std::uint32_t mip) noexcept {
+    return std::uint32_t{1} << std::min(mip, 10u);
+}
+
+std::uint32_t vtFlatMipOffset(std::uint32_t mip) noexcept {
+    std::uint32_t offset = 0u;
+    for (std::uint32_t m = 0; m < mip; ++m) {
+        const std::uint32_t axis = vtFlatPageAxis(m);
+        offset += axis * axis;
+    }
+    return offset;
+}
+
+std::uint32_t vtFlatTableSize(std::uint32_t mipCount) noexcept {
+    return mipCount == 0u ? 0u : vtFlatMipOffset(mipCount);
+}
+
+std::vector<std::uint32_t> VirtualTextureTable::buildFlatPageTable(std::uint32_t texture,
+                                                                  std::uint32_t mipCount) const {
+    std::vector<std::uint32_t> table(vtFlatTableSize(mipCount), kVtMissingSlot);
+    for (const auto& entry : pages_) {
+        const VtPageKey& key = entry.first;
+        if (key.texture != texture || key.mip >= mipCount) continue;
+        const std::uint32_t axis = vtFlatPageAxis(key.mip);
+        if (key.x >= axis || key.y >= axis) continue;
+        table[vtFlatMipOffset(key.mip) + key.y * axis + key.x] = entry.second;
+    }
+    return table;
+}
+
+VtResolveResult vtResolveSample(const std::vector<std::uint32_t>& table, std::uint32_t wantedMip, float u,
+                                float v) {
+    VtResolveResult result{};
+    const float clampedU = std::clamp(u, 0.0f, 0.999999f);
+    const float clampedV = std::clamp(v, 0.0f, 0.999999f);
+    for (std::uint32_t mip = std::min(wantedMip, 10u) + 1u; mip-- > 0u;) {
+        const std::uint32_t axis = vtFlatPageAxis(mip);
+        const std::uint32_t px = static_cast<std::uint32_t>(clampedU * static_cast<float>(axis));
+        const std::uint32_t py = static_cast<std::uint32_t>(clampedV * static_cast<float>(axis));
+        const std::uint32_t index = vtFlatMipOffset(mip) + py * axis + px;
+        if (index >= table.size()) continue;
+        const std::uint32_t slot = table[index];
+        if (slot == kVtMissingSlot) continue;
+        result.resident = true;
+        result.mip = mip;
+        result.atlasSlot = slot;
+        result.tileX = px;
+        result.tileY = py;
+        result.localU = clampedU * static_cast<float>(axis) - static_cast<float>(px);
+        result.localV = clampedV * static_cast<float>(axis) - static_cast<float>(py);
+        return result;
+    }
+    return result;
+}
+
+void vtAtlasPageOrigin(std::uint32_t slot, std::uint32_t pageSize, std::uint32_t tilesPerRow,
+                       std::uint32_t& x, std::uint32_t& y) noexcept {
+    const std::uint32_t row = tilesPerRow == 0u ? 1u : tilesPerRow;
+    x = (slot % row) * pageSize;
+    y = (slot / row) * pageSize;
+}
+
 std::vector<VtPageKey> VirtualTextureTable::drainFeedback() {
     std::vector<VtPageKey> out;
     out.swap(feedback_);

@@ -4007,6 +4007,100 @@ void testV0102EnvironmentPassesContract() {
               << 8 << " taps)" << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.2 -- GPU virtual texturing: the flat page table the shader indexes must describe the same
+// residency the CPU resolves, otherwise the atlas sample lands on a page that was never uploaded.
+// ---------------------------------------------------------------------------
+void testV0102VirtualTextureGpuSampling() {
+    using namespace shadercheck;
+
+    require(sakura::renderer::kVtMissingSlot == 0xFFFFFFFFu, "the missing-page sentinel must stay 0xFFFFFFFF");
+    require(sakura::renderer::vtFlatTableSize(5u) == 341u, "the five-mip flat table must be 1+4+16+64+256 entries");
+    require(sakura::renderer::vtFlatMipOffset(2u) == 5u, "mip 2 starts after the 1 + 4 entries of mips 0 and 1");
+    require(sakura::renderer::vtFlatPageAxis(3u) == 8u && sakura::renderer::vtFlatPageAxis(12u) == 1024u,
+            "the page axis must double per mip and clamp at 1024");
+
+    sakura::renderer::VirtualTextureTable table(128u, 64u);
+    table.setBiasThreshold(1.5f, 0u); // disable the occupancy mip bias so the two resolvers compare directly
+    // Mip 0 is a single page across (like VirtualTextureTable::sample's pageAxis), so the extra
+    // pages live at mip 1 and mip 2 where the grid is wider.
+    table.makeResident(0u, 0u, 0u, 0u); // slot 0, mip 0 tile (0,0)
+    table.makeResident(0u, 1u, 1u, 0u); // slot 1, mip 1 tile (1,0)
+    table.makeResident(0u, 2u, 0u, 0u); // slot 2, mip 2 tile (0,0)
+
+    const std::vector<std::uint32_t> flat = table.buildFlatPageTable(0u, 5u);
+    require(flat.size() == 341u, "the flat table must cover every mip block");
+    require(flat[0] == 0u, "mip 0 tile (0,0) must hold slot 0");
+    require(flat[sakura::renderer::vtFlatMipOffset(1u) + 1u] == 1u,
+            "mip 1 tile (1,0) must hold slot 1 (the flat table is row-major per mip block)");
+    require(flat[sakura::renderer::vtFlatMipOffset(2u)] == 2u, "mip 2 tile (0,0) must hold slot 2");
+    require(flat[sakura::renderer::vtFlatMipOffset(2u) + 1u] == sakura::renderer::kVtMissingSlot,
+            "an unresident tile must be the sentinel");
+    require(table.buildFlatPageTable(7u, 5u).empty() == false, "another texture id must still produce a table");
+    require(table.buildFlatPageTable(7u, 5u)[0] == sakura::renderer::kVtMissingSlot,
+            "pages of another texture must not leak into this texture's table");
+
+    // The CPU resolver and the residency map must agree everywhere, including the ancestor walk.
+    for (std::uint32_t mip = 0u; mip < 4u; ++mip) {
+        for (int step = 0; step <= 16; ++step) {
+            const float u = std::min(0.9999f, static_cast<float>(step) / 16.0f);
+            const float v = std::min(0.9999f, static_cast<float>((step * 7) % 17) / 16.0f);
+            const sakura::renderer::VtSamplingResult cpu = table.sample(u, v, 0u, mip);
+            const sakura::renderer::VtResolveResult gpu = sakura::renderer::vtResolveSample(flat, mip, u, v);
+            require(cpu.resident == gpu.resident, "the flat table must resolve the same residency as the CPU table");
+            if (!cpu.resident) continue;
+            require(cpu.atlasSlot == gpu.atlasSlot, "the flat table must resolve the same atlas slot");
+            require(cpu.fallbackMip == gpu.mip, "the flat table must fall back to the same mip");
+            require(gpu.localU >= 0.0f && gpu.localU < 1.0f && gpu.localV >= 0.0f && gpu.localV < 1.0f,
+                    "a resolved sample must land inside its page");
+        }
+    }
+
+    // Ancestor fallback: mip 3 has no pages, so the (0,0) corner must resolve through mip 2.
+    const sakura::renderer::VtResolveResult corner = sakura::renderer::vtResolveSample(flat, 3u, 0.01f, 0.01f);
+    require(corner.resident && corner.mip == 2u && corner.atlasSlot == 2u,
+            "a miss must walk up to the finest resident ancestor page");
+    // Mip 0 is a single page, so a far corner still resolves -- all the way down to it.
+    const sakura::renderer::VtResolveResult coarse = sakura::renderer::vtResolveSample(flat, 4u, 0.9f, 0.9f);
+    require(coarse.resident && coarse.mip == 0u && coarse.atlasSlot == 0u,
+            "an unseeded corner must fall back to the single mip-0 page");
+
+    // Nothing resident at all: that is the miss the shader must queue as feedback.
+    sakura::renderer::VirtualTextureTable empty(128u, 8u);
+    const std::vector<std::uint32_t> emptyTable = empty.buildFlatPageTable(0u, 3u);
+    const sakura::renderer::VtResolveResult missing = sakura::renderer::vtResolveSample(emptyTable, 2u, 0.4f, 0.6f);
+    require(!missing.resident, "a uv with no resident page must report a miss so the shader queues it");
+    require(emptyTable.size() == 21u, "an empty three-mip table still has the 1 + 4 + 16 entries");
+
+    std::uint32_t pageX = 0u;
+    std::uint32_t pageY = 0u;
+    sakura::renderer::vtAtlasPageOrigin(9u, 128u, 8u, pageX, pageY);
+    require(pageX == 128u && pageY == 128u, "slot 9 must sit at column 1, row 1 of the physical atlas");
+
+    // ---- shader side of the same contract ----
+    const std::string vtSource = readShader("vt_sample.comp");
+    require(pushBlockSize(parsePushBlock(vtSource, "vt_sample.comp")) == 32u,
+            "vt_sample.comp push constants must be 32 bytes (VtPushConstants)");
+    require(vtSource.find("const uint kMissingSlot = 0xFFFFFFFFu;") != std::string::npos,
+            "vt_sample.comp must use the same missing-page sentinel");
+    require(vtSource.find("uint mipOffset(uint mip)") != std::string::npos &&
+                vtSource.find("uint pageAxis(uint mip)") != std::string::npos,
+            "vt_sample.comp must index the flat table through the same axis/offset helpers");
+    require(vtSource.find("atomicAdd(feedback.count, 1u)") != std::string::npos,
+            "vt_sample.comp must append page misses to the feedback list");
+    require(vtSource.find("(wanted << 20u) | (py << 10u) | px") != std::string::npos,
+            "the feedback key packing must match the host unpacking");
+
+    const std::string waterFragment = readShader("water.frag");
+    require(waterFragment.find("layout(set = 0, binding = 4) uniform sampler2D vtResolvedTex;") != std::string::npos,
+            "water.frag must sample the virtual-texture resolve");
+    require(waterFragment.find("texture(vtResolvedTex") != std::string::npos,
+            "the water material must actually read the resolved virtual texture");
+
+    std::cout << "Virtual texturing: flat table 341 entries, " << table.residentCount()
+              << " resident pages, CPU/GPU resolvers agree, feedback keys packed (mip|y|x)" << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -4033,6 +4127,7 @@ int main() {
         testV010SimulationAndEditorParity();
         testV0102VulkanPostFxChainContract();
         testV0102EnvironmentPassesContract();
+        testV0102VirtualTextureGpuSampling();
         std::cout << "SakuraEngine v0.10.2 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {

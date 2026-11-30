@@ -248,6 +248,11 @@ public:
         extraMips_ = extraMips;
     }
 
+    // Flattens the residency map into the array a GPU shader can index directly: one block per mip,
+    // `vtFlatPageAxis(mip)^2` entries of atlas slot (or `kVtMissingSlot`). The layout is shared with
+    // shaders/vt_sample.comp, and `vtResolveSample` is the CPU resolver it mirrors.
+    std::vector<std::uint32_t> buildFlatPageTable(std::uint32_t texture, std::uint32_t mipCount) const;
+
 private:
     struct Hash {
         std::size_t operator()(const VtPageKey& k) const noexcept {
@@ -266,6 +271,35 @@ private:
     std::unordered_map<VtPageKey, std::uint32_t, Hash> pages_;
     std::vector<VtPageKey> feedback_;
 };
+
+// Sentinel written by buildFlatPageTable() for a page that is not resident.
+constexpr std::uint32_t kVtMissingSlot = 0xFFFFFFFFu;
+
+// Pages per axis at `mip`, clamped so the flat table cannot grow without bound.
+std::uint32_t vtFlatPageAxis(std::uint32_t mip) noexcept;
+// Index of `mip`'s first entry inside the flat table.
+std::uint32_t vtFlatMipOffset(std::uint32_t mip) noexcept;
+// Entries needed for `mipCount` mip levels.
+std::uint32_t vtFlatTableSize(std::uint32_t mipCount) noexcept;
+
+struct VtResolveResult {
+    bool resident = false;
+    std::uint32_t mip = 0;   // mip actually used (never coarser than the wanted one)
+    std::uint32_t atlasSlot = 0;
+    std::uint32_t tileX = 0;
+    std::uint32_t tileY = 0;
+    float localU = 0.0f;     // position inside the page, [0,1)
+    float localV = 0.0f;
+};
+
+// GPU-side sampling without the residency bias and without queueing feedback: the shader resolves
+// the same slot for the same uv/mip. A miss walks up to the finest resident ancestor.
+VtResolveResult vtResolveSample(const std::vector<std::uint32_t>& table, std::uint32_t wantedMip, float u,
+                                float v);
+
+// Atlas address of a page origin in a `tilesPerRow` x `tilesPerRow` grid of `pageSize` pages.
+void vtAtlasPageOrigin(std::uint32_t slot, std::uint32_t pageSize, std::uint32_t tilesPerRow,
+                       std::uint32_t& x, std::uint32_t& y) noexcept;
 
 // ---------------------------------------------------------------------------
 // 8. Lightmap baking + soft particles

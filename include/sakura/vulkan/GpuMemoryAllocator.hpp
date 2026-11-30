@@ -73,6 +73,10 @@ public:
     // coherent, and unmaps. Throws std::runtime_error on VMA failure.
     void writeBuffer(const BufferAllocation& allocation, const void* source, VkDeviceSize bytes);
 
+    // Copies `bytes` from a host-visible allocation back to the CPU (invalidates first, so a coherent
+    // or non-coherent allocation both work). Used by the virtual-texture feedback readback.
+    void readBuffer(const BufferAllocation& allocation, void* destination, VkDeviceSize bytes);
+
     void destroyBuffer(BufferAllocation& allocation);
     void destroyImage(ImageAllocation& image);
 

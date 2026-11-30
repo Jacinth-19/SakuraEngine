@@ -20,7 +20,7 @@ this repository, not against older docs. Statuses mean:
 | Volumetric fog + light shafts | analytic exponential height integral, Henyey-Greenstein in-scatter | `renderer::fogOpticalDepth`, `applyFog` |
 | Interactive water | Gerstner sum, analytic normals, Jacobian crest foam, Fresnel shading | `renderer::waterHeight/Normal/Foam/shadeWater` |
 | Tiled decals | projector UV + screen-tile binning (the lists a tiled forward pass uploads) | `renderer::projectIntoDecal`, `binDecals` |
-| Virtual textures | page table, ancestor-mip fallback, one-shot feedback queue, occupancy mip bias | `renderer::VirtualTextureTable` |
+| Virtual textures | page table, ancestor-mip fallback, one-shot feedback queue, occupancy mip bias, flat GPU table + `vt_sample.comp` resolve + feedback readback | `renderer::VirtualTextureTable`, `vt_sample.comp` |
 | Lightmap baking | deterministic cosine-hemisphere gather with AABB occlusion | `renderer::bakeLightmapIrradiance` |
 | Soft particles | depth fade + depth-buffer collision response | `renderer::softParticleFade`, `collideParticleWithDepth` |
 | Soft body | PBD lattice (structural + shear constraints, ground friction) | `SoftBodyLattice` |
@@ -82,7 +82,7 @@ Vulkan ICD, and `CMakeLists.txt` silently skips `shaders/*.comp` when it cannot 
 compiles every shader to SPIR-V:
 
 ```
-node tools/validate_shaders.cjs        # 26 compiled, 4 skipped, 0 failed (30 shader files)
+node tools/validate_shaders.cjs        # 27 compiled, 4 skipped, 0 failed (31 shader files)
 ```
 
 Skipped: `meshlet.mesh`/`meshlet.task` (WASM glslang has no mesh/task stages) and
@@ -134,3 +134,32 @@ FFT ocean — no caustics, no refraction of the objects beneath it, no planar re
 buffer holds a fixed demo set; there is no decal authoring UI and no atlas upload path yet, and the decal
 loop is per-pixel (16 decals maximum) rather than tile-binned. The shaft march stops at the shadow map's
 resolution — it has no blue-noise or temporal filter, so a moving light will shimmer.
+
+### Virtual texturing: CPU residency, GPU sampling
+
+The gap was never the page table — it was that nothing could *sample* it. The pipeline now is:
+
+1. `renderer::VirtualTextureTable` keeps residency on the CPU (unchanged).
+2. `VirtualTextureTable::buildFlatPageTable(texture, mipCount)` flattens it into one block per mip
+   (`vtFlatPageAxis(mip)^2` entries, `kVtMissingSlot` = 0xFFFFFFFF for absent pages) — the layout the
+   shader indexes, with `vtFlatMipOffset`/`vtFlatTableSize` shared by both sides.
+3. `shaders/vt_sample.comp` resolves a uv/mip against that table, walks up to the finest resident
+   ancestor exactly like `renderer::vtResolveSample`, computes the physical atlas address
+   (`vtAtlasPageOrigin`), samples the atlas and writes the result.
+4. Misses are appended to a feedback buffer with `atomicAdd`; `VulkanRenderer::drainVtFeedback()`
+   reads the list back through `GpuMemoryAllocator::readBuffer` (new), marks those pages resident and
+   re-uploads the table. That is the GPU→CPU half that did not exist before: one frame of latency,
+   stated rather than hidden.
+5. The resolved image is bound into the scene descriptor set (binding 4) and the water material
+   samples it for its fine surface detail, so the path ends in pixels rather than in a debug buffer.
+
+`testV0102VirtualTextureGpuSampling` checks the flat table's layout and sentinel, compares
+`vtResolveSample` against `VirtualTextureTable::sample` across mips and uvs (including the ancestor
+walk and the true-miss case), verifies the atlas page address, and parses `vt_sample.comp` for the
+same axis/offset helpers, the sentinel and the feedback key packing
+(`mip << 20 | y << 10 | x`).
+
+**Not done:** the residency pattern is seeded in code (mip 0 full, part of mip 1) instead of streaming
+from disk; the atlas is a procedurally baked page grid, not imported textures; there is no
+`TextureUpload`-driven page uploader, and no per-material VT binding — one virtual texture feeds one
+material. Lightmap baking still stops at the CPU bake.

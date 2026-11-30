@@ -141,6 +141,18 @@ void GpuMemoryAllocator::writeBuffer(const BufferAllocation& allocation, const v
     vmaUnmapMemory(allocator_, allocation.allocation);
 }
 
+void GpuMemoryAllocator::readBuffer(const BufferAllocation& allocation, void* destination, VkDeviceSize bytes) {
+    if (!allocation.valid()) throw std::runtime_error("readBuffer on an invalid allocation");
+    if (bytes > allocation.size) throw std::runtime_error("CPU read exceeds the Vulkan buffer allocation");
+    void* mapped = nullptr;
+    if (vmaMapMemory(allocator_, allocation.allocation, &mapped) != VK_SUCCESS || mapped == nullptr) {
+        throw std::runtime_error("vmaMapMemory failed for '" + allocation.name + "'");
+    }
+    vmaInvalidateAllocation(allocator_, allocation.allocation, 0, bytes);
+    std::memcpy(destination, mapped, static_cast<std::size_t>(bytes));
+    vmaUnmapMemory(allocator_, allocation.allocation);
+}
+
 void GpuMemoryAllocator::destroyBuffer(BufferAllocation& allocation) {
     if (allocator_ != VK_NULL_HANDLE && allocation.buffer != VK_NULL_HANDLE) {
         vmaDestroyBuffer(allocator_, allocation.buffer, allocation.allocation);

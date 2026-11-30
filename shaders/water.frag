@@ -9,6 +9,8 @@
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec2 inPoint;
 
+layout(set = 0, binding = 4) uniform sampler2D vtResolvedTex;  // GPU virtual-texture resolve
+
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outGBuffer;
 
@@ -109,6 +111,12 @@ void main() {
 
     const float foam = smoothstep(kFoamThreshold, kFoamThreshold + 0.16, waterFoam(inPoint, time));
     color = mix(color, kFoamColor, foam);
+
+    // Fine surface detail comes from the virtual texture: the page table is resolved on the GPU
+    // (shaders/vt_sample.comp) from the residency map the CPU built, so this sample is what proves
+    // the VT path can actually shade. Scrolled with time so the tiles are readable in motion.
+    const vec3 detail = texture(vtResolvedTex, inPoint * 0.045 + vec2(time * 0.004, time * 0.006)).rgb;
+    color *= 0.80 + 0.40 * detail;
 
     const float viewDistance = length(scene.cameraPos.xyz - inWorldPos);
     outColor = vec4(color, 1.0);

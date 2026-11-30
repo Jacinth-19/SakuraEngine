@@ -5,6 +5,7 @@
 #include "sakura/engine/RmlUiSystem.hpp"
 #include "sakura/engine/TextureImport.hpp"
 #include "sakura/engine/TextureUpload.hpp"
+#include "sakura/renderer/PostProcessStack.hpp"
 #include "sakura/vulkan/GpuMemoryAllocator.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
@@ -216,6 +217,38 @@ private:
     static_assert(sizeof(PostDecalHeader) == 16, "post.frag decal header drifted");
     static constexpr std::uint32_t kMaxPostDecals = 16;
     std::array<BufferResource, kFramesInFlight> postDecalBuffer_{};
+
+    // --- virtual texturing: CPU residency -> flat page table -> GPU sampling --------------------
+    struct VtPushConstants {
+        Vec2 imageSize{};
+        std::uint32_t wantedMip{0};
+        std::uint32_t pageSize{0};
+        std::uint32_t tilesPerRow{0};
+        std::uint32_t atlasSize{0};
+        std::uint32_t maxFeedback{0};
+        std::uint32_t pad0{0};
+    };
+    static_assert(sizeof(VtPushConstants) == 32, "vt_sample.comp push-constant layout drifted");
+    static_assert(sizeof(renderer::VtPageKey) == 16, "VtPageKey must stay four uints wide");
+
+    bool vtEnabled_{true};               // SAKURA_VULKAN_VT=0 keeps the plain watermark
+    bool vtReady_{false};
+    std::uint32_t vtPageSize_{128};
+    std::uint32_t vtTilesPerRow_{8};
+    std::uint32_t vtAtlasSize_{1024};
+    std::uint32_t vtResolvedSize_{512};
+    static constexpr std::uint32_t kMaxVtFeedback = 4096;
+    std::vector<std::uint32_t> vtFeedbackReadback_{};
+    renderer::VirtualTextureTable vtTable_{128, 64};
+    TextureResource vtAtlas_{};
+    ImageResource vtResolved_{};
+    BufferResource vtPageTable_{};
+    BufferResource vtFeedback_{};
+    VkDescriptorSetLayout vtSetLayout_{VK_NULL_HANDLE};
+    VkPipelineLayout vtPipelineLayout_{VK_NULL_HANDLE};
+    VkPipeline vtPipeline_{VK_NULL_HANDLE};
+    VkDescriptorSet vtSet_{VK_NULL_HANDLE};
+    std::vector<std::uint32_t> vtFlatTable_{};
     VkPipeline vrmPipeline_{VK_NULL_HANDLE};
     VkPipeline vrmVfxPipeline_{VK_NULL_HANDLE};
     VkPipeline outlinePipeline_{VK_NULL_HANDLE};
@@ -1247,12 +1280,13 @@ private:
     }
 
     void createDescriptorSetLayouts() {
-        std::array<VkDescriptorSetLayoutBinding, 4> sceneBindings{};
+        std::array<VkDescriptorSetLayoutBinding, 5> sceneBindings{};
         sceneBindings[0].binding = 0;
         sceneBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         sceneBindings[0].descriptorCount = 1;
         sceneBindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        for (std::uint32_t binding = 1; binding <= 3; ++binding) {
+        // 1 = sun shadow, 2 = studio matcap, 3 = studio noise, 4 = virtual-texture resolve.
+        for (std::uint32_t binding = 1; binding <= 4; ++binding) {
             sceneBindings[binding].binding = binding;
             sceneBindings[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             sceneBindings[binding].descriptorCount = 1;
@@ -1730,15 +1764,24 @@ private:
 
         for (FrameResource& frame : frames_) {
             VkDescriptorBufferInfo sceneBufferInfo{frame.sceneUniform.buffer, 0, sizeof(SceneUniform)};
-            std::array<VkWriteDescriptorSet, 4> sceneWrites{};
+            std::array<VkWriteDescriptorSet, 5> sceneWrites{};
             sceneWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             sceneWrites[0].dstSet = frame.sceneSet;
             sceneWrites[0].dstBinding = 0;
             sceneWrites[0].descriptorCount = 1;
             sceneWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             sceneWrites[0].pBufferInfo = &sceneBufferInfo;
-            const std::array<const VkDescriptorImageInfo*, 3> sceneImages{&shadowInfo, &studioInfo, &noiseInfo};
-            for (std::uint32_t binding = 1; binding <= 3; ++binding) {
+            VkDescriptorImageInfo vtResolvedInfo{};
+            if (vtReady_ && vtResolved_.image != VK_NULL_HANDLE) {
+                vtResolvedInfo.sampler = offscreenSampler_;
+                vtResolvedInfo.imageView = vtResolved_.view;
+                vtResolvedInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            } else {
+                vtResolvedInfo = textureDescriptor(whiteTexture_);
+            }
+            const std::array<const VkDescriptorImageInfo*, 4> sceneImages{&shadowInfo, &studioInfo, &noiseInfo,
+                                                                          &vtResolvedInfo};
+            for (std::uint32_t binding = 1; binding <= 4; ++binding) {
                 sceneWrites[binding] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 sceneWrites[binding].dstSet = frame.sceneSet;
                 sceneWrites[binding].dstBinding = binding;
@@ -2041,6 +2084,191 @@ private:
         }
 
         ensurePostFxChain();
+        ensureVirtualTexture();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Virtual texturing: the CPU residency map becomes a flat page table the GPU can index, the
+    // atlas is baked here, and vt_sample.comp resolves the sampled colour into vtResolved_, which the
+    // water material reads. Misses are appended to a feedback buffer that is drained one frame
+    // later and turned into new resident pages -- the loop that was CPU-only before.
+    // ---------------------------------------------------------------------------------------
+    static std::vector<std::uint8_t> makeVirtualTextureAtlas(std::uint32_t pageSize, std::uint32_t tilesPerRow) {
+        const std::uint32_t atlasSize = pageSize * tilesPerRow;
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(atlasSize) * atlasSize * 4u, 255u);
+        for (std::uint32_t tileY = 0; tileY < tilesPerRow; ++tileY) {
+            for (std::uint32_t tileX = 0; tileX < tilesPerRow; ++tileX) {
+                const std::uint32_t slot = tileY * tilesPerRow + tileX;
+                const float hue = static_cast<float>(slot % 8u) / 8.0f;
+                const float baseR = 0.35f + 0.55f * std::abs(std::sin(hue * 3.14159f));
+                const float baseG = 0.30f + 0.55f * std::abs(std::sin(hue * 3.14159f + 2.0f));
+                const float baseB = 0.45f + 0.45f * std::abs(std::sin(hue * 3.14159f + 4.0f));
+                for (std::uint32_t y = 0; y < pageSize; ++y) {
+                    for (std::uint32_t x = 0; x < pageSize; ++x) {
+                        const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(pageSize) - 0.5f;
+                        const float fy = (static_cast<float>(y) + 0.5f) / static_cast<float>(pageSize) - 0.5f;
+                        const float rings = 0.5f + 0.5f * std::sin(std::sqrt(fx * fx + fy * fy) * 42.0f);
+                        const std::size_t index = (static_cast<std::size_t>(tileY * pageSize + y) * atlasSize +
+                                                   static_cast<std::size_t>(tileX * pageSize + x)) * 4u;
+                        pixels[index + 0] = static_cast<std::uint8_t>(255.0f * std::clamp(baseR * (0.55f + 0.45f * rings), 0.0f, 1.0f));
+                        pixels[index + 1] = static_cast<std::uint8_t>(255.0f * std::clamp(baseG * (0.55f + 0.45f * rings), 0.0f, 1.0f));
+                        pixels[index + 2] = static_cast<std::uint8_t>(255.0f * std::clamp(baseB * (0.55f + 0.45f * rings), 0.0f, 1.0f));
+                        pixels[index + 3] = 255u;
+                    }
+                }
+            }
+        }
+        return pixels;
+    }
+
+    // Seeds a residency pattern that exercises both paths: mip 0 fully resident, mip 1 partially,
+    // everything finer than that missing so the ancestor walk and the feedback queue both fire.
+    void seedVirtualTextureResidency() {
+        constexpr std::uint32_t kMip0Axis = 4;
+        for (std::uint32_t y = 0; y < kMip0Axis; ++y) {
+            for (std::uint32_t x = 0; x < kMip0Axis; ++x) vtTable_.makeResident(0u, 0u, x, y);
+        }
+        vtTable_.makeResident(0u, 1u, 0u, 0u);
+        vtTable_.makeResident(0u, 1u, 1u, 1u);
+    }
+
+    void uploadVtPageTable() {
+        vtFlatTable_ = vtTable_.buildFlatPageTable(0u, 5u);
+        if (vtPageTable_.buffer == VK_NULL_HANDLE) return;
+        const VkDeviceSize bytes = std::min<VkDeviceSize>(vtPageTable_.size,
+                                                         static_cast<VkDeviceSize>(vtFlatTable_.size() * sizeof(std::uint32_t)));
+        writeBuffer(vtPageTable_, vtFlatTable_.data(), bytes);
+    }
+
+    // Reads last frame's requests, turns them into residency, and re-uploads the table.
+    void drainVtFeedback() {
+        if (!vtReady_ || vtFeedback_.buffer == VK_NULL_HANDLE) return;
+        vtFeedbackReadback_.assign(1u + kMaxVtFeedback, 0u);
+        gpuMemory_->readBuffer(vtFeedback_.allocation, vtFeedbackReadback_.data(),
+            sizeof(std::uint32_t) * vtFeedbackReadback_.size());
+        const auto* header = vtFeedbackReadback_.data();
+        const std::uint32_t count = std::min(header[0], kMaxVtFeedback);
+        if (count == 0u) return;
+        bool changed = false;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t key = header[1 + i];
+            const std::uint32_t mip = (key >> 20u) & 0x3FFu;
+            const std::uint32_t y = (key >> 10u) & 0x3FFu;
+            const std::uint32_t x = key & 0x3FFu;
+            if (mip > 10u) continue;
+            vtTable_.makeResident(0u, mip, x, y);
+            changed = true;
+        }
+        if (changed) uploadVtPageTable();
+    }
+
+    void ensureVirtualTexture() {
+        vtReady_ = false;
+        vtEnabled_ = true;
+        if (const char* flag = std::getenv("SAKURA_VULKAN_VT")) {
+            vtEnabled_ = std::string(flag) != "0" && std::string(flag) != "false";
+        }
+        if (!vtEnabled_) {
+            std::cout << "[vulkan] GPU virtual-texture sampling disabled (SAKURA_VULKAN_VT=0)\n";
+            return;
+        }
+        if (device_ == VK_NULL_HANDLE || descriptorPool_ == VK_NULL_HANDLE) return;
+
+        try {
+            if (vtAtlas_.image.image == VK_NULL_HANDLE) {
+                vtAtlasSize_ = vtPageSize_ * vtTilesPerRow_;
+                vtAtlas_ = createTexture(vtAtlasSize_, vtAtlasSize_,
+                    makeVirtualTextureAtlas(vtPageSize_, vtTilesPerRow_), VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+            }
+            if (vtResolved_.image == VK_NULL_HANDLE) {
+                vtResolved_ = createImage(vtResolvedSize_, vtResolvedSize_, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                    "vt.resolved");
+                initializeImageLayout(vtResolved_, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+            }
+            if (vtFeedback_.buffer == VK_NULL_HANDLE) {
+                vtFeedback_ = createBuffer(sizeof(std::uint32_t) * (1u + kMaxVtFeedback),
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, "vt.feedback");
+                std::vector<std::uint32_t> zeroed(1u + kMaxVtFeedback, 0u);
+                writeBuffer(vtFeedback_, zeroed.data(), sizeof(std::uint32_t) * zeroed.size());
+            }
+            if (vtPageTable_.buffer == VK_NULL_HANDLE) {
+                const std::uint32_t entries = renderer::vtFlatTableSize(5u);
+                vtPageTable_ = createBuffer(sizeof(std::uint32_t) * entries, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, "vt.pagetable");
+                seedVirtualTextureResidency();
+                uploadVtPageTable();
+            }
+            if (vtSetLayout_ == VK_NULL_HANDLE) {
+                const std::array<VkDescriptorType, 4> types{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+                vtSetLayout_ = createPostFxSetLayout({types.begin(), types.end()});
+                vtPipelineLayout_ = createPostFxPipelineLayout(vtSetLayout_, sizeof(VtPushConstants));
+            }
+            if (vtPipeline_ == VK_NULL_HANDLE) vtPipeline_ = createComputePipeline("vt_sample", vtPipelineLayout_);
+            if (vtSet_ == VK_NULL_HANDLE) vtSet_ = allocateDescriptorSet(vtSetLayout_);
+
+            // Descriptor contents are rewritten every time so a swapchain resize cannot leave the set
+            // pointing at destroyed views.
+            VkDescriptorImageInfo atlasInfo{};
+            atlasInfo.sampler = vtAtlas_.sampler;
+            atlasInfo.imageView = vtAtlas_.image.view;
+            atlasInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            VkDescriptorImageInfo resolvedInfo{};
+            resolvedInfo.imageView = vtResolved_.view;
+            resolvedInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            VkDescriptorBufferInfo tableInfo{vtPageTable_.buffer, 0, vtPageTable_.size};
+            const VkDescriptorBufferInfo feedbackInfo{vtFeedback_.buffer, 0, vtFeedback_.size};
+            const std::array<VkWriteDescriptorSet, 4> writes{
+                postFxWrite(vtSet_, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &atlasInfo, nullptr),
+                postFxWrite(vtSet_, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &tableInfo),
+                postFxWrite(vtSet_, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &resolvedInfo, nullptr),
+                postFxWrite(vtSet_, 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &feedbackInfo)};
+            vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+
+            vtReady_ = true;
+            std::cout << "[vulkan] GPU virtual texturing ready: " << vtFlatTable_.size()
+                      << " page-table entries, " << vtTable_.residentCount() << " resident pages\n";
+        } catch (const std::exception& error) {
+            std::cerr << "[vulkan] GPU virtual texturing unavailable (" << error.what()
+                      << "); the water material keeps its procedural detail\n";
+            vtReady_ = false;
+        }
+    }
+
+    // Dispatches the resolve into vtResolved_ and clears the feedback counter for this frame.
+    void recordVirtualTextureSampling(VkCommandBuffer commandBuffer) {
+        if (!vtReady_ || vtPipeline_ == VK_NULL_HANDLE) return;
+        // Reset the atomic counter: the shader appends this frame's misses on top.
+        const std::uint32_t zero = 0u;
+        writeBuffer(vtFeedback_, &zero, sizeof(zero));
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, vtPipeline_);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, vtPipelineLayout_, 0, 1, &vtSet_, 0, nullptr);
+        VtPushConstants push{};
+        push.imageSize = {static_cast<float>(vtResolvedSize_), static_cast<float>(vtResolvedSize_)};
+        push.wantedMip = 2u;
+        push.pageSize = vtPageSize_;
+        push.tilesPerRow = vtTilesPerRow_;
+        push.atlasSize = vtAtlasSize_;
+        push.maxFeedback = kMaxVtFeedback;
+        vkCmdPushConstants(commandBuffer, vtPipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        vkCmdDispatch(commandBuffer, (vtResolvedSize_ + 7u) / 8u, (vtResolvedSize_ + 7u) / 8u, 1);
+
+        VkMemoryBarrier toFragment{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        toFragment.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        toFragment.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &toFragment, 0, nullptr, 0, nullptr);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -2676,6 +2904,13 @@ private:
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = 0;
         checkVk(vkBeginCommandBuffer(frame.commandBuffer, &begin), "vkBeginCommandBuffer(frame)");
+
+        // Virtual texturing: fold the previous frame's page misses into the residency map, then
+        // resolve the atlas through it for the materials that sample it.
+        if (vtReady_) {
+            drainVtFeedback();
+            recordVirtualTextureSampling(frame.commandBuffer);
+        }
 
         cmdImageBarrier(frame.commandBuffer, shadowMap_.image, VK_IMAGE_ASPECT_DEPTH_BIT,
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
