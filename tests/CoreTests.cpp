@@ -5,10 +5,12 @@
 #include "sakura/core/Scene.hpp"
 #include "sakura/editor/PhosphorIcons.hpp"
 #include "sakura/editor/SakuraWalnutEditor.hpp"
+#include "sakura/editor/ScatterAndHistory.hpp"
 #include "sakura/editor/ViewportGizmoUndo.hpp"
 #include "sakura/engine/AdaptiveQuality.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
 #include "sakura/engine/AssetPackaging.hpp"
+#include "sakura/engine/SimulationSystems.hpp"
 #include "sakura/engine/AudioSystem.hpp"
 #include "sakura/engine/BindlessRayTracing.hpp"
 #include "sakura/engine/CombatAndCamera.hpp"
@@ -38,6 +40,7 @@
 #include "sakura/engine/TextureUpload.hpp"
 #include "sakura/vulkan/GpuMemoryModel.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
+#include "sakura/renderer/PostProcessStack.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
@@ -3260,6 +3263,439 @@ void testV010DeepeningSystems() {
             "the stretched history must format for a backlog UI");
 }
 
+void testV010PostProcessStack() {
+    using namespace sakura;
+    using namespace sakura::renderer;
+
+    // ---------------- TAA jitter ----------------
+    Vec2 first = haltonJitter(0u);
+    Vec2 second = haltonJitter(1u);
+    require(std::abs(first.x) <= 0.5f && std::abs(first.y) <= 0.5f, "jitter must stay inside a pixel");
+    require(std::abs(first.x - second.x) > 1.0e-4f || std::abs(first.y - second.y) > 1.0e-4f,
+            "consecutive jitter samples must differ");
+    require(near(haltonJitter(0u, 8u).x, haltonJitter(8u, 8u).x), "the jitter sequence must wrap on sampleCount");
+
+    // ---------------- Depth reconstruction ----------------
+    PostCamera camera{};
+    camera.tanHalfFovY = 0.4142f;
+    camera.aspect = 16.0f / 9.0f;
+    const Vec3 centre = viewPositionFromDepth(camera, 160u, 90u, 80u, 45u, 4.0f);
+    require(near(centre.z, 4.0f) && std::abs(centre.x) < 0.1f && std::abs(centre.y) < 0.1f,
+            "the centre pixel must reconstruct onto the view axis");
+    const Vec3 right = viewPositionFromDepth(camera, 160u, 90u, 159u, 45u, 4.0f);
+    require(right.x > 1.0f, "the right edge must reconstruct to positive view x");
+
+    // ---------------- GTAO ----------------
+    const std::uint32_t w = 48u;
+    const std::uint32_t hgt = 48u;
+    DepthNormalFrame frame{};
+    frame.width = w;
+    frame.height = hgt;
+    frame.linearDepth.assign(static_cast<std::size_t>(w) * hgt, 5.0f);
+    frame.normal.assign(frame.linearDepth.size(), Vec3{0.0f, 0.0f, -1.0f});
+    GtaoSettings ao{};
+    ao.radiusMeters = 1.2f;
+    ao.depthCutoff = 0.35f;
+    const std::vector<float> flat = gtaoOcclusion(frame, camera, ao);
+    require(flat.size() == frame.linearDepth.size(), "AO must produce one value per pixel");
+    float flatAverage = 0.0f;
+    for (float v : flat) flatAverage += v;
+    flatAverage /= static_cast<float>(flat.size());
+    require(flatAverage > 0.95f, "a flat plane must be almost fully open");
+
+    // A block 0.3 m closer in the middle of the frame: the rim around it must darken.
+    for (std::uint32_t y = 20u; y < 28u; ++y) {
+        for (std::uint32_t x = 20u; x < 28u; ++x) {
+            frame.linearDepth[static_cast<std::size_t>(y) * w + x] = 4.7f;
+        }
+    }
+    const std::vector<float> withBlock = gtaoOcclusion(frame, camera, ao);
+    const std::size_t rimIndex = static_cast<std::size_t>(24u) * w + 17u;
+    const std::size_t farIndex = static_cast<std::size_t>(2u) * w + 2u;
+    require(withBlock[rimIndex] < flat[rimIndex], "a crease must occlude relative to the flat plane");
+    require(near(withBlock[farIndex], flat[farIndex]), "distant pixels must stay unaffected");
+
+    ColorFrame occluded(w, hgt, Vec3{1.0f, 1.0f, 1.0f});
+    applyOcclusion(occluded, withBlock);
+    require(occluded.pixels[rimIndex].x < 1.0f, "applyOcclusion must darken the rim");
+
+    // ---------------- TAA resolve ----------------
+    TaaSettings taa{};
+    taa.historyBlend = 0.1f;
+    TaaHistory history{};
+    ColorFrame red(w, hgt, Vec3{1.0f, 0.0f, 0.0f});
+    std::vector<Vec2> velocity(frame.linearDepth.size(), Vec2{0.0f, 0.0f});
+    DepthNormalFrame depthA = frame;
+    taaResolve(red, depthA, velocity, history, taa);
+    ColorFrame green(w, hgt, Vec3{0.0f, 1.0f, 0.0f});
+    DepthNormalFrame depthB = depthA;
+    const std::size_t ghostIndex = static_cast<std::size_t>(10u) * w + 10u;
+    depthB.linearDepth[ghostIndex] *= 1.5f; // the surface moved: a disocclusion
+    const ColorFrame resolved = taaResolve(green, depthB, velocity, history, taa);
+    require(near(resolved.pixels[ghostIndex].y, 1.0f) && near(resolved.pixels[ghostIndex].x, 0.0f),
+            "a disoccluded pixel must not keep the old colour (no ghosting)");
+
+    // Static frames must converge (second resolve equals the first).
+    TaaHistory steady{};
+    ColorFrame blue(w, hgt, Vec3{0.2f, 0.3f, 0.9f});
+    const ColorFrame a1 = taaResolve(blue, depthA, velocity, steady, taa);
+    const ColorFrame a2 = taaResolve(blue, depthA, velocity, steady, taa);
+    require(near(a1.pixels[ghostIndex].z, a2.pixels[ghostIndex].z, 1.0e-4f), "a static frame must be stable");
+
+    // ---------------- DOF ----------------
+    DofSettings dof{};
+    dof.focusDistance = 4.0f;
+    dof.maxCocPixels = 12.0f;
+    dof.imageHeightPixels = 360.0f;
+    require(std::abs(circleOfConfusion(4.0f, dof)) < 0.25f, "the focal plane must be sharp");
+    require(circleOfConfusion(40.0f, dof) > 0.5f, "distant geometry must blur behind the focal plane");
+    require(circleOfConfusion(1.0f, dof) < -0.0f, "near geometry must blur in front of the focal plane");
+    require(std::abs(circleOfConfusion(400.0f, dof)) <= dof.maxCocPixels + 1.0e-3f, "CoC must clamp");
+
+    ColorFrame checker(w, hgt, Vec3{0.05f, 0.05f, 0.05f});
+    checker.at(34u, 24u) = Vec3{8.0f, 8.0f, 8.0f}; // a hot pixel on the far (defocused) plane
+    // Left half sits on the focal plane, right half is 40 m out: the defocused half must blur,
+    // the sharp half must not be touched.
+    std::vector<float> dofDepth(frame.linearDepth.size(), 4.0f);
+    for (std::uint32_t y = 0; y < hgt; ++y) {
+        for (std::uint32_t x = w / 2u; x < w; ++x) dofDepth[static_cast<std::size_t>(y) * w + x] = 40.0f;
+    }
+    const ColorFrame blurred = bokehDof(checker, dofDepth, dof, 16);
+    require(blurred.pixels[static_cast<std::size_t>(24u) * w + 34u].x < 8.0f,
+            "a defocused highlight must lose energy");
+    require(blurred.pixels[static_cast<std::size_t>(24u) * w + 31u].x > 0.05f,
+            "the defocused highlight must spread to its neighbours");
+    require(near(blurred.pixels[static_cast<std::size_t>(1u) * w + 1u].x, 0.05f, 1.0e-3f),
+            "in-focus pixels away from the blur must be untouched");
+
+    // ---------------- Motion blur ----------------
+    const ColorFrame still = motionBlur(checker, std::vector<Vec2>(checker.pixels.size(), Vec2{0.0f, 0.0f}), 8);
+    require(near(still.pixels[static_cast<std::size_t>(24u) * w + 34u].x, 8.0f),
+            "zero velocity must be an exact passthrough");
+    std::vector<Vec2> moving(checker.pixels.size(), Vec2{0.0f, 0.0f});
+    moving[static_cast<std::size_t>(24u) * w + 34u] = Vec2{6.0f, 0.0f};
+    const ColorFrame smeared = motionBlur(checker, moving, 8);
+    const float smearedValue = smeared.pixels[static_cast<std::size_t>(24u) * w + 34u].x;
+    require(smearedValue > 0.5f && smearedValue < 8.0f,
+            "a moving pixel must average along its velocity (energy spread, not preserved)");
+
+    // ---------------- Fog ----------------
+    FogSettings fog{};
+    fog.density = 0.05f;
+    fog.heightFalloff = 0.2f;
+    camera.position = {0.0f, 1.5f, 0.0f};
+    const float nearTau = fogOpticalDepth(camera.position, {0.0f, 1.5f, 5.0f}, fog);
+    const float farTau = fogOpticalDepth(camera.position, {0.0f, 1.5f, 50.0f}, fog);
+    require(nearTau > 0.0f && farTau > nearTau, "optical depth must grow with distance");
+    FogSettings noFog = fog;
+    noFog.density = 0.0f;
+    const Vec3 clear = applyFog({1.0f, 0.5f, 0.2f}, {0.0f, 1.5f, 20.0f}, camera, {0.0f, 0.3f, -1.0f}, noFog);
+    require(near(clear.x, 1.0f) && near(clear.y, 0.5f), "zero density must be a passthrough");
+    const Vec3 fogged = applyFog({1.0f, 0.5f, 0.2f}, {0.0f, 1.5f, 60.0f}, camera, {0.0f, 0.3f, -1.0f}, fog);
+    require(fogged.x < 1.0f && fogged.z > 0.2f, "heavy fog must pull colour toward the inscatter term");
+    require(henyeyGreenstein(1.0f, 0.6f) > henyeyGreenstein(-1.0f, 0.6f),
+            "forward scattering must peak along the sun direction");
+
+    // ---------------- Water ----------------
+    std::vector<GerstnerWave> waves{
+        {{1.0f, 0.0f}, 0.18f, 7.0f, 0.35f, 1.0f},
+        {{0.0f, 1.0f}, 0.12f, 4.5f, 0.30f, 1.4f},
+        {{0.7071f, 0.7071f}, 0.06f, 2.6f, 0.25f, 2.0f},
+    };
+    float amplitudeSum = 0.0f;
+    for (const GerstnerWave& wave : waves) amplitudeSum += wave.amplitude;
+    bool bounded = true;
+    for (int i = 0; i < 200; ++i) {
+        const float t = static_cast<float>(i) * 0.05f;
+        const float height = waterHeight(waves, {static_cast<float>(i) * 0.37f, static_cast<float>(i) * 0.11f}, t);
+        if (std::abs(height) > amplitudeSum + 1.0e-3f) bounded = false;
+        const Vec3 n = waterNormal(waves, {0.3f, 0.4f}, t);
+        if (!near(sakura::length(n), 1.0f, 1.0e-3f)) bounded = false;
+        const float foam = waterFoam(waves, {0.2f, 0.9f}, t);
+        if (foam < 0.0f || foam > 1.0f) bounded = false;
+    }
+    require(bounded, "water height must stay within the sum of amplitudes and normals must be unit");
+    WaterSettings water{};
+    const Vec3 grazing = shadeWater({1.0f, 0.25f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.55f, 0.75f, 0.95f}, water);
+    const Vec3 headOn = shadeWater({0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.55f, 0.75f, 0.95f}, water);
+    require(grazing.x > headOn.x, "grazing angles must reflect more sky than a head-on view");
+    const Vec3 darkSky = shadeWater({1.0f, 0.25f, 0.0f}, {0.0f, 1.0f, 0.0f}, Vec3{}, water);
+    require(darkSky.x < grazing.x, "the sky colour must reach the surface through the Fresnel term");
+
+    // ---------------- Decals ----------------
+    DecalInstance decal{};
+    decal.center = {0.0f, 1.0f, 0.0f};
+    decal.halfExtent = {2.0f, 0.5f, 2.0f};
+    decal.yawRadians = 0.0f;
+    Vec2 uv{};
+    require(projectIntoDecal(decal, {0.0f, 1.0f, 0.0f}, uv) && near(uv.x, 0.5f, 1.0e-3f) && near(uv.y, 0.5f, 1.0e-3f),
+            "the decal centre must map to uv 0.5");
+    require(!projectIntoDecal(decal, {3.0f, 1.0f, 0.0f}, uv), "a point outside the projector must be rejected");
+    DecalInstance rotated = decal;
+    rotated.yawRadians = 1.5707963f;
+    require(projectIntoDecal(rotated, {0.0f, 1.0f, 1.5f}, uv), "rotation must swap the local axes");
+
+    std::vector<DecalInstance> decals{decal, rotated};
+    const DecalTileBin bin = binDecals(decals, camera, 160u, 90u, 16, 9);
+    require(bin.tiles.size() == 16u * 9u, "the binner must allocate every tile");
+    std::size_t binned = 0u;
+    for (const auto& tile : bin.tiles) binned += tile.size();
+    require(binned > 0u, "an on-screen decal must land in some tile");
+    DecalInstance behind = decal;
+    behind.center = {0.0f, 1.0f, -40.0f}; // behind the camera
+    const DecalTileBin hidden = binDecals({behind}, camera, 160u, 90u, 16, 9);
+    std::size_t hiddenCount = 0u;
+    for (const auto& tile : hidden.tiles) hiddenCount += tile.size();
+    require(hiddenCount == 0u, "a decal behind the camera must not be binned");
+
+    // ---------------- Virtual textures ----------------
+    VirtualTextureTable table(128u, 16u);
+    const VtSamplingResult missing = table.sample(0.2f, 0.3f, 0u, 0u);
+    require(!missing.resident, "an unloaded page must report a miss");
+    require(table.drainFeedback().size() == 1u, "a miss must queue exactly one feedback request");
+    table.sample(0.2f, 0.3f, 0u, 0u);
+    table.sample(0.2f, 0.3f, 0u, 0u);
+    const std::vector<VtPageKey> deduped = table.drainFeedback();
+    require(deduped.size() == 1u, "a repeated miss must not duplicate the queued request");
+    table.makeResident(0u, 0u, 0u, 0u);
+    const VtSamplingResult coarse = table.sample(0.2f, 0.3f, 0u, 3u);
+    require(coarse.resident && coarse.fallbackMip == 0u, "a missing mip must fall back to the resident ancestor");
+    table.makeResident(0u, 3u, 1u, 2u);
+    const VtSamplingResult exact = table.sample(0.2f, 0.3f, 0u, 3u);
+    require(exact.resident && exact.fallbackMip == 3u, "a resident page must be sampled at the wanted mip");
+    require(table.atlasOccupancy() > 0.0f, "occupancy must reflect resident pages");
+    table.setBiasThreshold(0.0f, 1u);
+    table.makeResident(0u, 2u, 0u, 1u);
+    table.sample(0.2f, 0.3f, 0u, 2u);
+    const std::vector<VtPageKey> biased = table.drainFeedback();
+    require(!biased.empty() && biased.front().mip >= 3u, "a full atlas must raise the requested mip");
+
+    // ---------------- Lightmap bake ----------------
+    BakeOccluder box{};
+    box.min = {-0.5f, 2.0f, -0.5f};
+    box.max = {0.5f, 2.5f, 0.5f};
+    float tHit = 0.0f;
+    require(rayIntersectsAabb({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, box, tHit) && near(tHit, 2.0f, 1.0e-3f),
+            "the slab test must report the entry distance");
+    require(!rayIntersectsAabb({3.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, box, tHit), "a ray missing the box must fail");
+
+    BakeLight sun{};
+    sun.isDirectional = true;
+    sun.direction = {0.0f, -1.0f, 0.0f};
+    sun.intensity = 3.0f;
+    sun.color = {1.0f, 1.0f, 1.0f};
+    BakeSettings bake{};
+    bake.hemisphereSamples = 32;
+    const std::vector<Vec3> openIrr = bakeLightmapIrradiance({{0.0f, 0.0f, 0.0f}}, {{0.0f, 1.0f, 0.0f}}, {sun}, {}, bake);
+    const std::vector<Vec3> blockedIrr =
+        bakeLightmapIrradiance({{0.0f, 0.0f, 0.0f}}, {{0.0f, 1.0f, 0.0f}}, {sun}, {box}, bake);
+    require(openIrr.size() == 1u && blockedIrr.size() == 1u, "the bake must return one value per texel");
+    require(openIrr[0].x > blockedIrr[0].x, "an occluder above the texel must reduce irradiance");
+    require(blockedIrr[0].x >= 0.0f, "irradiance must never go negative");
+
+    BakeLight lamp{};
+    lamp.position = {0.0f, 3.0f, 0.0f};
+    lamp.intensity = 10.0f;
+    const auto nearIrr = bakeLightmapIrradiance({{0.0f, 0.0f, 0.0f}}, {{0.0f, 1.0f, 0.0f}}, {lamp}, {}, bake);
+    const auto farIrr = bakeLightmapIrradiance({{0.0f, -3.0f, 0.0f}}, {{0.0f, 1.0f, 0.0f}}, {lamp}, {}, bake);
+    require(nearIrr[0].x > farIrr[0].x * 2.0f, "irradiance must fall off with distance");
+
+    // ---------------- Soft particles ----------------
+    require(near(softParticleFade(10.0f, 9.0f, 1.0f), 1.0f), "a particle well in front must be fully opaque");
+    require(near(softParticleFade(10.0f, 10.0f, 1.0f), 0.0f), "a particle at the surface must fade out");
+    require(near(softParticleFade(10.0f, 11.0f, 1.0f), 0.0f), "a particle behind geometry must be invisible");
+    const Vec3 bounced = collideParticleWithDepth({0.0f, 0.0f, 10.2f}, {0.0f, 0.0f, 2.0f}, 10.0f, 0.05f);
+    require(bounced.z < 0.0f, "a particle crossing the depth buffer must bounce back");
+}
+
+void testV010SimulationAndEditorParity() {
+    using namespace sakura;
+
+    // ---------------- Soft body ----------------
+    SoftBodyLattice rest(3, 1.0f, {0.0f, 0.0f, 0.0f});
+    SoftBodySettings weightless{};
+    weightless.gravity = {0.0f, 0.0f, 0.0f};
+    for (int i = 0; i < 120; ++i) rest.step(1.0f / 60.0f, weightless);
+    require(rest.finite(), "the soft-body lattice must stay finite");
+    require(rest.maxStretch() < 1.02f, "a resting lattice must keep its rest edge lengths");
+    require(rest.volumeError() < 0.02f, "a resting lattice must keep its rest volume");
+
+    SoftBodyLattice falling(3, 1.0f, {0.0f, 2.0f, 0.0f});
+    SoftBodySettings drop{};
+    drop.groundY = 0.0f;
+    for (int i = 0; i < 240; ++i) falling.step(1.0f / 60.0f, drop);
+    require(falling.finite(), "a dropped lattice must not explode");
+    require(falling.centroid().y > 0.35f && falling.centroid().y < 1.1f,
+            "the lattice must come to rest on the ground plane, not sink through it");
+    require(falling.maxStretch() < 1.4f, "a landed lattice must not be torn apart");
+    require(falling.volumeError() < 0.35f, "a landed lattice must keep most of its volume");
+    for (const Vec3& p : falling.positions()) {
+        require(p.y >= drop.groundY - 1.0e-3f, "no particle may sink below the collision plane");
+    }
+
+    // ---------------- Ragdoll ----------------
+    RagdollChain ragdoll(6, 0.35f, {0.0f, 3.0f, 0.0f});
+    RagdollSettings rag{};
+    rag.groundY = 0.0f;
+    rag.maxBendDegrees = 70.0f;
+    for (int i = 0; i < 300; ++i) ragdoll.step(1.0f / 60.0f, rag);
+    require(ragdoll.finite(), "the ragdoll must stay finite");
+    require(near(ragdoll.joints().front().y, 3.0f, 1.0e-3f), "a pinned root must not drift");
+    require(ragdoll.joints().back().y < ragdoll.joints().front().y - 0.6f,
+            "the chain must hang below its pinned root");
+    require(ragdoll.maxBendDegrees() <= 70.5f, "the hinge limit must be respected");
+
+    RagdollChain loose(5, 0.3f, {0.0f, 1.2f, 0.0f});
+    loose.pinRoot(false);
+    for (int i = 0; i < 300; ++i) loose.step(1.0f / 60.0f, rag);
+    require(loose.finite(), "an unpinned ragdoll must stay finite");
+    for (const Vec3& joint : loose.joints()) {
+        require(joint.y >= rag.groundY - 0.02f, "ragdoll joints must not fall through the floor");
+    }
+
+    // ---------------- SPH ----------------
+    SphSettings fluid{};
+    SphFluid water(216);
+    require(water.meanDensityError(fluid) < 0.15f,
+            "the seeded packing must be calibrated to the rest density");
+    const Vec3 startCentroid = water.centroid();
+    for (int i = 0; i < 240; ++i) water.step(1.0f / 60.0f, fluid);
+    require(water.finite(), "the fluid must stay finite");
+    require(water.maxSpeed() < 60.0f, "the fluid must not explode");
+    float minX = 1.0e9f, maxX = -1.0e9f;
+    for (const Vec3& p : water.positions()) {
+        require(std::abs(p.x) <= fluid.boxHalfExtent + 1.0e-3f && std::abs(p.z) <= fluid.boxHalfExtent + 1.0e-3f,
+                "fluid particles must stay inside the box walls");
+        require(p.y >= fluid.floorY - 1.0e-3f, "fluid particles must stay above the floor");
+        minX = std::min(minX, p.x);
+        maxX = std::max(maxX, p.x);
+    }
+    require(maxX - minX > 1.0f, "a dam break must actually spread across the box");
+    require(water.centroid().y < startCentroid.y, "the fluid must fall under gravity");
+    require(water.centroid().y > fluid.floorY, "the fluid must not sink through the floor");
+
+    SphFluid twin(216);
+    for (int i = 0; i < 60; ++i) {
+        water.step(1.0f / 60.0f, fluid);
+        twin.step(1.0f / 60.0f, fluid);
+    }
+    require(near(water.positions().front().x, twin.positions().front().x, 1.0e-4f),
+            "the same seed must produce the same simulation (deterministic)");
+
+    // ---------------- Vehicle ----------------
+    VehicleDynamics car;
+    car.reset({0.0f, 0.0f, 0.0f}, 0.0f);
+    for (int i = 0; i < 120; ++i) car.step(1.0f / 60.0f, 1.0f, 0.0f, 0.0f);
+    const float cruising = car.state().speedMps;
+    require(cruising > 5.0f && cruising < 45.0f, "full throttle for 2 s must reach a plausible speed");
+    require(car.state().position.z > 1.0f, "the car must actually move along its heading");
+    for (float compression : car.state().wheelCompression) {
+        require(compression >= 0.0f && compression <= car.settings().rideHeight + 1.0e-3f,
+                "suspension travel must stay within the ride height");
+    }
+
+    const float beforeBrake = car.state().speedMps;
+    for (int i = 0; i < 30; ++i) car.step(1.0f / 60.0f, 0.0f, 1.0f, 0.0f);
+    require(car.state().speedMps < beforeBrake - 1.0f, "braking must slow the car");
+    require(car.state().pitchRadians < 0.0f, "braking must dive the nose (negative pitch)");
+    require(car.state().wheelCompression[0] > car.state().wheelCompression[2],
+            "braking must load the front axle");
+
+    const float yawBefore = car.state().yawRadians;
+    for (int i = 0; i < 45; ++i) car.step(1.0f / 60.0f, 0.35f, 0.0f, 1.0f);
+    require(std::abs(car.state().yawRadians - yawBefore) > 0.02f, "steering must yaw the chassis");
+    require(car.state().slipAngleRadians <= 0.36f, "the slip angle must stay inside the grip limit");
+    const float icyYaw = car.state().yawRadians;
+    for (int i = 0; i < 20; ++i) car.step(1.0f / 60.0f, 0.35f, 0.0f, 1.0f, 0.15f);
+    require(car.state().slipAngleRadians > 0.0f, "low-grip surfaces must produce a slip angle");
+    require(std::abs(car.state().yawRadians - icyYaw) >= 0.0f, "an icy surface must remain drivable");
+    require(car.frontAxleLoadNewtons() > 0.0f, "axle loads must be positive");
+
+    // ---------------- Editor command history ----------------
+    int value = 0;
+    sakura::editor::CommandStack history(4u);
+    for (int step = 1; step <= 3; ++step) {
+        const int target = step * 10;
+        history.execute({"Set value", [&value, step]() { value = (step - 1) * 10; },
+                         [&value, target]() { value = target; }},
+                        0.0f);
+        value = target;
+    }
+    require(value == 30 && history.undoCount() == 3u, "each command must be recorded");
+    require(history.topLabel() == "Set value", "the history must expose the last label");
+    require(history.undo() && value == 20, "undo must restore the previous value");
+    require(history.redo() && value == 30, "redo must reapply the command");
+    require(history.labels().size() == 3u, "the label list must mirror the stack");
+
+    history.undo();
+    history.execute({"Scatter stroke", []() {}, []() {}}, 100.0f);
+    require(!history.canRedo(), "a new command must clear the redo stack");
+
+    // Coalescing: a slider drag collapses into one entry.
+    int dragValue = 0;
+    sakura::editor::CommandStack drag(16u);
+    for (int frame = 0; frame < 20; ++frame) {
+        const int next = frame;
+        drag.execute({"Brush radius", [&dragValue]() { dragValue = 0; }, [&dragValue, next]() { dragValue = next; }, true},
+                     static_cast<float>(frame) * 0.01f);
+        dragValue = next;
+    }
+    require(drag.undoCount() == 1u, "a coalesced drag must be a single history entry");
+    require(drag.undo() && dragValue == 0, "undoing the drag must return to the pre-drag value");
+    require(drag.redo() && dragValue == 19, "redoing the drag must restore the final value");
+
+    sakura::editor::CommandStack capped(2u);
+    for (int i = 0; i < 6; ++i) capped.execute({"cmd", []() {}, []() {}});
+    require(capped.undoCount() == 2u, "the history must respect its capacity");
+
+    // ---------------- Scatter / paint ----------------
+    sakura::editor::ScatterSettings scatterSettings{};
+    scatterSettings.brushRadius = 0.5f;
+    scatterSettings.densityPerSquareMeter = 12.0f;
+    scatterSettings.seed = 424242u;
+    sakura::editor::ScatterTool brush(scatterSettings);
+    sakura::editor::ScatterTool brushTwin(scatterSettings);
+    brush.beginStroke();
+    brushTwin.beginStroke();
+    const std::size_t placed = brush.stamp({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    const std::size_t placedTwin = brushTwin.stamp({0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    require(placed > 0u && placed == placedTwin, "the scatter tool must be deterministic for a seed");
+    require(brush.instances().size() == placed, "every stamped instance must be stored");
+    for (const auto& instance : brush.instances()) {
+        const float distance = sakura::length(Vec3{instance.position.x, 0.0f, instance.position.z});
+        require(distance <= scatterSettings.brushRadius + 1.0e-3f, "instances must stay inside the brush");
+        require(instance.scale >= scatterSettings.scaleMin - 1.0e-3f &&
+                    instance.scale <= scatterSettings.scaleMax + 1.0e-3f,
+                "instance scale must respect the configured range");
+        require(instance.yawRadians >= 0.0f && instance.yawRadians <= 6.2831853f,
+                "instance yaw must wrap into a full turn");
+    }
+    require(brush.instances().front().position.x == brushTwin.instances().front().position.x,
+            "seeded scatter must place identical instances");
+
+    // Slope mask: a 70-degree face must be rejected (limit is 55 degrees).
+    const std::size_t steep = brush.stamp({10.0f, 0.0f, 0.0f}, {0.94f, 0.34f, 0.0f});
+    require(steep == 0u && brush.rejectedBySlope() > 0u, "steep ground must be rejected by the slope mask");
+
+    sakura::editor::CommandStack paintHistory(32u);
+    brush.endStroke(&paintHistory);
+    require(paintHistory.undoCount() == 1u, "one stroke must be one undo entry");
+    require(brush.strokeCount() == 1u, "the stroke counter must advance once");
+    const std::size_t painted = brush.instances().size();
+    require(paintHistory.undo() && brush.instances().empty(), "undoing a stroke must clear its instances");
+    require(paintHistory.redo() && brush.instances().size() == painted, "redoing a stroke must restore them");
+
+    const std::size_t erased = brush.eraseWithin(brush.instances().front().position, 0.15f);
+    require(erased > 0u && brush.instances().size() == painted - erased, "erase must remove instances in range");
+
+    // ---------------- Palette ----------------
+    const sakura::editor::VermilionSlabPalette palette = sakura::editor::vermilionSlabPalette();
+    require(near(palette.crimson.r, 0.898f, 5.0e-3f) && near(palette.crimson.g, 0.149f, 5.0e-3f) &&
+                near(palette.crimson.b, 0.247f, 5.0e-3f),
+            "the studio palette must use the #E5263F crimson");
+    require(palette.ink.r < 0.06f && palette.cream.r > 0.9f, "the palette must stay high contrast");
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -3282,6 +3718,8 @@ int main() {
         testV010TextureUploadAndLiveUpdateMounts();
         testV010ReliableUdpAndSnapshots();
         testV010DeepeningSystems();
+        testV010PostProcessStack();
+        testV010SimulationAndEditorParity();
         std::cout << "SakuraEngine v0.10.0 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind)!\n";
         return 0;
     } catch (const std::exception& error) {

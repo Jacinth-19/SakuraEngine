@@ -1,0 +1,309 @@
+// SakuraEngine -- v0.10.1 "parity" rendering core: the effects Wicked Engine ships that the
+// Vulkan path still lacked (GTAO/SSAO, bokeh DOF, motion blur, TAA, volumetric height fog,
+// interactive water, tiled decals, virtual-texture sampling, lightmap baking, soft particles).
+//
+// These are deterministic CPU reference implementations over linear-depth / normal / colour
+// buffers. They are the contract the GPU passes must match: the same maths is unit-tested here,
+// and `--capture-postfx` renders a frame through this exact code, so a shader that disagrees
+// with the reference is a test failure rather than a matter of taste.
+//
+// Deliberately NOT here: hardware ray tracing (already exists), DX12/Metal backends (see
+// docs/WICKED_PARITY.md -- they need a device this repo cannot build against).
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "sakura/core/Math.hpp"
+
+namespace sakura::renderer {
+
+// ---------------------------------------------------------------------------
+// Frames
+// ---------------------------------------------------------------------------
+struct ColorFrame {
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
+    std::vector<Vec3> pixels; // linear HDR RGB, row-major, top-to-bottom
+
+    ColorFrame() = default;
+    ColorFrame(std::uint32_t w, std::uint32_t h, Vec3 fill = {})
+        : width(w), height(h), pixels(static_cast<std::size_t>(w) * h, fill) {}
+
+    Vec3& at(std::uint32_t x, std::uint32_t y) { return pixels[static_cast<std::size_t>(y) * width + x]; }
+    const Vec3& at(std::uint32_t x, std::uint32_t y) const {
+        return pixels[static_cast<std::size_t>(y) * width + x];
+    }
+    bool valid() const noexcept { return width > 0u && height > 0u && pixels.size() == static_cast<std::size_t>(width) * height; }
+};
+
+struct DepthNormalFrame {
+    std::uint32_t width = 0u;
+    std::uint32_t height = 0u;
+    std::vector<float> linearDepth; // view-space positive metres (0 = background)
+    std::vector<Vec3> normal;       // view-space unit normal
+
+    bool valid() const noexcept {
+        return width > 0u && height > 0u &&
+               linearDepth.size() == static_cast<std::size_t>(width) * height &&
+               normal.size() == linearDepth.size();
+    }
+};
+
+// Pinhole intrinsics shared by every screen-space pass here.
+struct PostCamera {
+    float tanHalfFovY = 0.4142f; // tan(22.5 deg)
+    float aspect = 16.0f / 9.0f;
+    Vec3 position{};
+    Vec3 forward{0.0f, 0.0f, 1.0f};
+    Vec3 right{1.0f, 0.0f, 0.0f};
+    Vec3 up{0.0f, 1.0f, 0.0f};
+    float nearPlane = 0.1f;
+    float farPlane = 200.0f;
+};
+
+// Reconstructs the view-space position of a pixel from its linear depth.
+Vec3 viewPositionFromDepth(const PostCamera& camera, std::uint32_t width, std::uint32_t height,
+                           std::uint32_t x, std::uint32_t y, float linearDepth);
+
+// ---------------------------------------------------------------------------
+// 1. TAA -- jitter + history resolve
+// ---------------------------------------------------------------------------
+Vec2 haltonJitter(std::uint32_t frameIndex, std::uint32_t sampleCount = 16u);
+
+struct TaaSettings {
+    float historyBlend = 0.10f;  // weight of the new frame (higher = less ghosting, more noise)
+    float depthReject = 0.02f;   // relative depth delta that counts as a disocclusion
+    float velocityRejectPixels = 24.0f;
+    bool neighbourhoodClamp = true;
+};
+
+struct TaaHistory {
+    ColorFrame color;
+    std::vector<float> depth;
+    std::uint32_t frameIndex = 0u;
+    bool valid = false;
+    void reset() { color = {}; depth.clear(); frameIndex = 0u; valid = false; }
+};
+
+// Resolves one jittered frame against the history. A disoccluded (depth-mismatched) or
+// off-screen-reprojected pixel falls back to the current frame, which is what stops the
+// "ghost arm" artefact when a character walks behind geometry.
+ColorFrame taaResolve(const ColorFrame& current, const DepthNormalFrame& depth, const std::vector<Vec2>& velocityPixels,
+                      TaaHistory& history, const TaaSettings& settings = {});
+
+// ---------------------------------------------------------------------------
+// 2. GTAO / SSAO
+// ---------------------------------------------------------------------------
+struct GtaoSettings {
+    float radiusMeters = 1.2f;
+    float bias = 0.02f;
+    float intensity = 1.6f;
+    float power = 1.8f;
+    int slices = 6;   // horizon directions
+    int steps = 4;    // samples along each horizon
+    float depthCutoff = 0.25f; // relative depth discontinuity accepted inside the radius
+};
+
+// Returns per-pixel visibility in [0,1] (1 = fully open, 0 = fully occluded).
+std::vector<float> gtaoOcclusion(const DepthNormalFrame& frame, const PostCamera& camera, const GtaoSettings& settings = {});
+
+// Applies occlusion to a colour frame (multiply; background untouched).
+void applyOcclusion(ColorFrame& color, const std::vector<float>& visibility);
+
+// ---------------------------------------------------------------------------
+// 3. Bokeh DOF + motion blur
+// ---------------------------------------------------------------------------
+struct DofSettings {
+    float focusDistance = 4.0f;   // metres
+    float focusRange = 2.0f;      // metres of acceptable sharpness
+    float maxCocPixels = 12.0f;
+    float focalLengthMm = 50.0f;
+    float fStop = 2.0f;
+    float imageHeightPixels = 1080.0f; // sensor 24 mm maps to this many rows
+};
+
+// Signed circle of confusion in pixels: >0 behind the focal plane, <0 in front.
+float circleOfConfusion(float linearDepth, const DofSettings& settings);
+
+ColorFrame bokehDof(const ColorFrame& color, const std::vector<float>& depth, const DofSettings& settings,
+                    int tapCount = 16);
+
+ColorFrame motionBlur(const ColorFrame& color, const std::vector<Vec2>& velocityPixels, int sampleCount = 8);
+
+// ---------------------------------------------------------------------------
+// 4. Volumetric height fog + light shafts
+// ---------------------------------------------------------------------------
+struct FogSettings {
+    Vec3 inscatter{0.16f, 0.18f, 0.24f};
+    float density = 0.020f;      // 1/m at groundY
+    float heightFalloff = 0.16f; // 1/m
+    float groundY = 0.0f;
+    float anisotropy = 0.55f;    // Henyey-Greenstein g
+    float sunScatterStrength = 1.0f;
+};
+
+// Optical depth of the segment camera->worldPos through exponential height fog.
+float fogOpticalDepth(Vec3 cameraPosition, Vec3 worldPosition, const FogSettings& settings);
+
+// Per-pixel fogged radiance including the directional sun in-scatter (light shafts).
+Vec3 applyFog(Vec3 radiance, Vec3 worldPosition, const PostCamera& camera, Vec3 sunDirection,
+              const FogSettings& settings);
+
+// Henyey-Greenstein phase function, exposed for the light-shaft tests.
+float henyeyGreenstein(float cosTheta, float g);
+
+// ---------------------------------------------------------------------------
+// 5. Interactive water (Gerstner sum, analytic normals, Jacobian foam)
+// ---------------------------------------------------------------------------
+struct GerstnerWave {
+    Vec2 direction{1.0f, 0.0f}; // unit, points along wave travel
+    float amplitude = 0.15f;    // m
+    float wavelength = 6.0f;    // m
+    float steepness = 0.4f;     // Q; keep sum(Q*A) <= 1 to avoid self-intersection
+    float speed = 1.0f;
+};
+
+struct WaterSettings {
+    Vec3 deepColor{0.02f, 0.09f, 0.12f};
+    Vec3 shallowColor{0.10f, 0.42f, 0.44f};
+    Vec3 foamColor{0.92f, 0.94f, 0.90f};
+    float foamThreshold = 0.62f;
+    float refractionMeters = 0.06f;
+};
+
+float waterHeight(const std::vector<GerstnerWave>& waves, Vec2 point, float time);
+Vec3 waterNormal(const std::vector<GerstnerWave>& waves, Vec2 point, float time);
+float waterFoam(const std::vector<GerstnerWave>& waves, Vec2 point, float time);
+Vec3 shadeWater(Vec3 viewDirection, Vec3 normal, Vec3 skyColor, const WaterSettings& settings);
+
+// ---------------------------------------------------------------------------
+// 6. Tiled decals
+// ---------------------------------------------------------------------------
+struct DecalInstance {
+    Vec3 center{};
+    Vec3 halfExtent{1.0f, 1.0f, 1.0f};
+    float yawRadians = 0.0f;
+    Vec3 tint{1.0f, 1.0f, 1.0f};
+    float opacity = 1.0f;
+};
+
+// World point -> decal-local UV in [0,1]^2. False when the point is outside the projector box.
+bool projectIntoDecal(const DecalInstance& decal, Vec3 worldPosition, Vec2& outUv);
+
+// Splits the screen into tiles and bins the decals that reach each tile (world-space bounds ->
+// screen tiles, the same lists a tiled/clustered forward pass would upload).
+struct DecalTileBin {
+    int tilesX = 32;
+    int tilesY = 18;
+    std::vector<std::vector<std::uint32_t>> tiles; // decal indices per tile, insertion ordered
+};
+
+DecalTileBin binDecals(const std::vector<DecalInstance>& decals, const PostCamera& camera, std::uint32_t width,
+                       std::uint32_t height, int tilesX = 32, int tilesY = 18);
+
+// ---------------------------------------------------------------------------
+// 7. Virtual texture sampling + feedback
+// ---------------------------------------------------------------------------
+struct VtPageKey {
+    std::uint32_t texture = 0u;
+    std::uint32_t mip = 0u;
+    std::uint32_t x = 0u;
+    std::uint32_t y = 0u;
+    bool operator==(const VtPageKey& o) const noexcept {
+        return texture == o.texture && mip == o.mip && x == o.x && y == o.y;
+    }
+};
+
+struct VtSamplingResult {
+    bool resident = false;
+    std::uint32_t fallbackMip = 0u; // finest resident mip (sampled instead of `wanted`)
+    std::uint32_t atlasSlot = 0u;   // physical page slot when resident
+};
+
+// Page table + residency + one-shot feedback queue. `mipBias` raises the requested mip when the
+// atlas is full, which is exactly the "degrade instead of hitch" behaviour Wicked's virtual
+// textures use.
+class VirtualTextureTable {
+public:
+    VirtualTextureTable(std::uint32_t pageSize = 128u, std::uint32_t atlasPages = 64u);
+
+    std::uint32_t makeResident(std::uint32_t texture, std::uint32_t mip, std::uint32_t x, std::uint32_t y);
+    bool evict(std::uint32_t texture, std::uint32_t mip, std::uint32_t x, std::uint32_t y);
+    VtSamplingResult sample(float u, float v, std::uint32_t texture, std::uint32_t wantedMip);
+    // Queued requests, without duplicates, oldest first.
+    std::vector<VtPageKey> drainFeedback();
+    std::uint32_t residentCount() const noexcept { return static_cast<std::uint32_t>(pages_.size()); }
+    std::uint32_t pageSize() const noexcept { return pageSize_; }
+    float atlasOccupancy() const noexcept {
+        return atlasPages_ == 0u ? 0.0f : static_cast<float>(pages_.size()) / static_cast<float>(atlasPages_);
+    }
+    // Automatic mip bias applied once occupancy passes `threshold`.
+    void setBiasThreshold(float threshold, std::uint32_t extraMips) {
+        biasThreshold_ = threshold;
+        extraMips_ = extraMips;
+    }
+
+private:
+    struct Hash {
+        std::size_t operator()(const VtPageKey& k) const noexcept {
+            std::size_t h = k.texture;
+            h = h * 1315423911u ^ k.mip;
+            h = h * 1315423911u ^ k.x;
+            h = h * 1315423911u ^ k.y;
+            return h;
+        }
+    };
+    std::uint32_t pageSize_;
+    std::uint32_t atlasPages_;
+    std::uint32_t nextSlot_ = 0u;
+    float biasThreshold_ = 0.85f;
+    std::uint32_t extraMips_ = 2u;
+    std::unordered_map<VtPageKey, std::uint32_t, Hash> pages_;
+    std::vector<VtPageKey> feedback_;
+};
+
+// ---------------------------------------------------------------------------
+// 8. Lightmap baking + soft particles
+// ---------------------------------------------------------------------------
+struct BakeLight {
+    Vec3 position{};
+    Vec3 color{1.0f, 1.0f, 1.0f};
+    float intensity = 1.0f;
+    float radius = 0.0f; // 0 = point falloff, >0 = sphere area light
+    bool isDirectional = false;
+    Vec3 direction{0.0f, -1.0f, 0.0f};
+};
+
+struct BakeOccluder {
+    Vec3 min{};
+    Vec3 max{};
+};
+
+struct BakeSettings {
+    int hemisphereSamples = 32;
+    int bounces = 0;          // 0 = direct only
+    float ambient = 0.02f;
+    float texelBias = 0.001f;
+};
+
+// Direct (+ optional one bounce of ambient) irradiance per texel. Deterministic hemisphere
+// sampling, so the same input always produces the same atlas.
+std::vector<Vec3> bakeLightmapIrradiance(const std::vector<Vec3>& positions, const std::vector<Vec3>& normals,
+                                         const std::vector<BakeLight>& lights, const std::vector<BakeOccluder>& occluders,
+                                         const BakeSettings& settings = {});
+
+// Ray/AABB slab test used by the bake and the placement checks. `tMin` < 0 on a miss.
+bool rayIntersectsAabb(Vec3 origin, Vec3 direction, const BakeOccluder& box, float& tMin);
+
+// Soft-particle depth fade: 0 at/behind geometry, 1 once `softRange` in front of it.
+float softParticleFade(float sceneDepth, float particleDepth, float softRange);
+// Push a particle out of geometry it has already entered (depth-buffer collision response).
+Vec3 collideParticleWithDepth(Vec3 position, Vec3 velocity, float sceneDepth, float pixelWorldSize,
+                              float restitution = 0.25f);
+
+} // namespace sakura::renderer

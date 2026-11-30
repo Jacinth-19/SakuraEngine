@@ -1,3 +1,4 @@
+#include "sakura/editor/ScatterAndHistory.hpp"
 #include "sakura/editor/SakuraWalnutEditor.hpp"
 
 #include <cctype>
@@ -314,6 +315,52 @@ void SakuraEditorLayer::ApplyMinimalStudioTheme(int themeIndex) {
         c[ImGuiCol_FrameBg]        = ImVec4(0.89f, 0.91f, 0.95f, 1.0f);
         c[ImGuiCol_Header]         = ImVec4(0.84f, 0.88f, 0.96f, 1.0f);
         c[ImGuiCol_Button]         = ImVec4(0.86f, 0.89f, 0.95f, 1.0f);
+        return;
+    }
+
+    if (themeIndex == 3) {
+        // "Vermilion Slab" studio chrome: the same palette as the game UI, so the editor no
+        // longer speaks a different colour language than the product it edits.
+        const VermilionSlabPalette p = vermilionSlabPalette();
+        st.WindowRounding = 0.0f;
+        st.ChildRounding = 0.0f;
+        st.FrameRounding = 0.0f;
+        st.PopupRounding = 0.0f;
+        st.ScrollbarRounding = 0.0f;
+        st.GrabRounding = 0.0f;
+        st.TabRounding = 0.0f;
+        const auto col = [](const UiColor& c) { return ImVec4(c.r, c.g, c.b, c.a); };
+        c[ImGuiCol_Text]                  = col(p.cream);
+        c[ImGuiCol_TextDisabled]          = col(p.muted);
+        c[ImGuiCol_WindowBg]              = col(p.ink);
+        c[ImGuiCol_ChildBg]               = col(p.panel);
+        c[ImGuiCol_PopupBg]               = col(p.panel);
+        c[ImGuiCol_Border]                = col(p.panelHigh);
+        c[ImGuiCol_BorderShadow]          = ImVec4(0.0f, 0.0f, 0.0f, 0.55f);
+        c[ImGuiCol_FrameBg]               = col(p.panelHigh);
+        c[ImGuiCol_FrameBgHovered]        = ImVec4(p.crimson.r * 0.45f, p.crimson.g * 0.45f, p.crimson.b * 0.45f, 1.0f);
+        c[ImGuiCol_FrameBgActive]         = ImVec4(p.crimson.r * 0.65f, p.crimson.g * 0.65f, p.crimson.b * 0.65f, 1.0f);
+        c[ImGuiCol_TitleBg]               = col(p.ink);
+        c[ImGuiCol_TitleBgActive]         = col(p.panel);
+        c[ImGuiCol_MenuBarBg]             = col(p.ink);
+        c[ImGuiCol_CheckMark]             = col(p.crimson);
+        c[ImGuiCol_SliderGrab]            = col(p.crimson);
+        c[ImGuiCol_SliderGrabActive]      = col(p.gold);
+        c[ImGuiCol_Button]                = col(p.panelHigh);
+        c[ImGuiCol_ButtonHovered]         = col(p.crimson);
+        c[ImGuiCol_ButtonActive]          = col(p.gold);
+        c[ImGuiCol_Header]                = col(p.panelHigh);
+        c[ImGuiCol_HeaderHovered]         = ImVec4(p.crimson.r * 0.8f, p.crimson.g * 0.8f, p.crimson.b * 0.8f, 1.0f);
+        c[ImGuiCol_HeaderActive]          = col(p.crimson);
+        c[ImGuiCol_Separator]             = col(p.panelHigh);
+        c[ImGuiCol_Tab]                   = col(p.panel);
+        c[ImGuiCol_TabHovered]            = col(p.crimson);
+        c[ImGuiCol_TabSelected]           = col(p.panelHigh);
+        c[ImGuiCol_ScrollbarBg]           = col(p.ink);
+        c[ImGuiCol_ScrollbarGrab]         = col(p.panelHigh);
+        c[ImGuiCol_ScrollbarGrabHovered]  = col(p.crimson);
+        c[ImGuiCol_TextSelectedBg]        = ImVec4(p.crimson.r, p.crimson.g, p.crimson.b, 0.35f);
+        c[ImGuiCol_NavCursor]             = col(p.gold);
         return;
     }
 

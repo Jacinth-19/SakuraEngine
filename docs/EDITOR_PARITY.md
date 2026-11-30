@@ -207,13 +207,24 @@ Everything above is exercised by `testV091CjkSurveillanceSmtpTlsAndMobilePackagi
 | Real VMA sub-allocator instead of hand-rolled memory | `include/sakura/vulkan/GpuMemoryAllocator.hpp`, `src/vulkan/GpuMemoryAllocator.cpp`, `src/vulkan/VmaImplementation.cpp`; `VulkanRenderer` now has zero `vkAllocateMemory`/`vkFreeMemory`/`findMemoryType` call sites | **Added** (runtime unverified: no Vulkan ICD here) |
 | Stats the editor/tests can format without Vulkan | `include/sakura/vulkan/GpuMemoryModel.hpp`, `src/core/GpuMemoryModel.cpp` (`computeBlockFragmentation`, `describeGpuMemory`) | **Added** + unit-tested |
 | Compressed texture import (BC7/BC4/BC5 family, RDO) | `include/sakura/engine/TextureImport.hpp`, `src/engine/TextureImport.cpp`, `third_party/bc7enc_rdo` | **Added**, tested (PSNR, mip layout, `.sakutex` round trip) |
-| Feed `.sakutex` to the GPU | — | **Open**: renderer still uploads RGBA8; needs `textureCompressionBC` feature + `VK_FORMAT_BC7_UNORM_BLOCK` image creation |
+| Feed `.sakutex` to the GPU | `include/sakura/engine/TextureUpload.hpp`, `src/engine/TextureUpload.cpp`, `VulkanRenderer` BC image creation + `assets/**` scan + teardown | **Added & tested** (plan/layout unit-tested; runtime upload unverified — no Vulkan ICD here) |
 | Stop the UI looking generic | `assets/ui/sakura_suite.rml` (`<style>`), `assets/ui/sakura_suite_style.rcss`, `docs/UI_ART_DIRECTION.md` | **Added** (renders 31–36) |
-| Real display weight for headers | `StbTrueTypeFontEngine` synthetic bold: per-`(size, weight)` faces, extra stamped quads, widened `GetStringWidth` | **Added** (fake Bold cut — see the doc's open list) |
+| Real display weight for headers | `assets/fonts/Anton-Regular.ttf` (SIL OFL 1.1) baked for every `font-weight: bold` request (`RmlUiSystem::initDisplayFont`); decorative `assets/ui/sprites/*` baked by `UiSpriteBakery` | **Added — real Bold cut**, no synthetic stamping (render 31) |
 | Controller-aware command bar | `.footer-bar` in the suite + `z-index`ed toast | **Added** |
 | Localised labels survive the restyle | `flex-shrink: 0` on nav tabs; CJK renders 28–30 regenerated | **Added** |
 | Dependency surface shrinks | `third_party/` contains no Slang, SPIRV-Cross, EnTT, ImGuizmo, Aftermath, GLM, spdlog, assimp or nlohmann/json — nothing in the tree references them | **Verified** (audit only; nothing to delete) |
-| Editor UI matches the new game art direction | ImGui chrome is still its own palette | **Open** |
+| Editor UI matches the new game art direction | `ApplyMinimalStudioTheme(3)` applies the Vermilion Slab palette (`editor::vermilionSlabPalette`) | **Added** (selectable theme; not the default) |
 | Phosphor icons across the editor | every dock panel title now carries its Phosphor glyph (`ImGui::Begin(ICON_PH_… " Scene")`), including the dock-builder ids and `SetWindowFocus` calls | **Added** |
 | Defold-parity deployment descriptors | `game.graph.json` (SHA-1 hexDigest), `liveupdate.game.dmanifest`, `[liveupdate]` mount keys | **Added** + tested (`docs/DEFLOLD_DEPLOYMENT.md`) |
-| Runtime LiveUpdate mounts | no mount table in the asset loader | **Open** |
+| Runtime LiveUpdate mounts | `include/sakura/engine/LiveUpdateMounts.hpp`, `src/engine/LiveUpdateMounts.cpp` + `PackageReader` | **Added & tested** (priority, session-only, engine-version and digest gates) |
+
+## `v0.10.1` — Parity Stack (post/VFX/simulation/editor)
+
+| Request | Where it lives | Status |
+| --- | --- | --- |
+| SSAO/GTAO, bokeh DOF, motion blur, TAA, volumetric height fog, water, tiled decals, VT sampling, lightmap bake, soft particles | `include/sakura/renderer/PostProcessStack.hpp`, `src/renderer/PostProcessStack.cpp` | **Added** — CPU reference + `--capture-postfx` proof (render 38); **not yet wired into the Vulkan frame** |
+| Soft body, ragdoll, SPH fluid, vehicle dynamics | `include/sakura/engine/SimulationSystems.hpp`, `src/engine/SimulationSystems.cpp` | **Added & tested** (standalone solvers, not yet bound to Jolt/scene nodes) |
+| Paint/scatter tool, scene-wide undo/redo, Vermilion studio theme | `include/sakura/editor/ScatterAndHistory.hpp`, `src/editor/ScatterAndHistory.cpp`, theme index 3 | **Added & tested** |
+| Backend breadth (DX12 / Metal / consoles) | — | **Open** — see `docs/WICKED_PARITY.md` |
+
+Full audit against Wicked Engine's `features.txt`: [`WICKED_PARITY.md`](WICKED_PARITY.md).

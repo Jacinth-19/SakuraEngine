@@ -15,6 +15,8 @@
 #include "sakura/engine/RmlGameUiSuite.hpp"
 #include "sakura/engine/ShaderGraph.hpp"
 #include "sakura/engine/TextureImport.hpp"
+#include "sakura/renderer/PostProcessStack.hpp"
+#include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 
 namespace {
@@ -875,6 +877,219 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            return 0;
+        }
+
+        if (std::strcmp(argv[i], "--capture-postfx") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // Real render through the v0.10.1 parity stack: analytic ray-cast scene feeding the
+            // same GTAO / bokeh DOF / volumetric fog / water / TAA code the unit tests cover.
+            using namespace sakura;
+            using namespace sakura::renderer;
+            constexpr std::uint32_t W = 1280u;
+            constexpr std::uint32_t H = 720u;
+
+            PostCamera cam{};
+            cam.position = {0.0f, 1.85f, -2.4f};
+            cam.forward = normalize(Vec3{0.0f, -0.07f, 1.0f});
+            cam.right = normalize(cross(cam.forward, Vec3{0.0f, 1.0f, 0.0f}));
+            cam.up = cross(cam.right, cam.forward);
+            cam.tanHalfFovY = std::tan(0.3840f); // 22 degrees
+            cam.aspect = static_cast<float>(W) / static_cast<float>(H);
+
+            struct HeroSphere {
+                Vec3 centre;
+                float radius;
+                Vec3 albedo;
+            };
+            const HeroSphere spheres[] = {
+                {{-2.35f, 1.05f, 5.2f}, 1.05f, {0.88f, 0.16f, 0.24f}},
+                {{0.65f, 1.50f, 7.9f}, 1.50f, {0.96f, 0.74f, 0.26f}},
+                {{3.40f, 0.85f, 4.3f}, 0.85f, {0.16f, 0.72f, 0.66f}},
+                {{-0.90f, 0.55f, 11.6f}, 0.55f, {0.72f, 0.76f, 0.90f}},
+            };
+            const Vec3 sunDir = normalize(Vec3{-0.35f, 0.62f, -0.70f});
+            DecalInstance decal{};
+            decal.center = {0.95f, 0.012f, 3.3f};
+            decal.halfExtent = {1.5f, 0.05f, 1.5f};
+            decal.yawRadians = 0.35f;
+
+            const std::vector<GerstnerWave> waves{
+                {{1.0f, 0.0f}, 0.10f, 6.0f, 0.35f, 1.1f},
+                {{0.0f, 1.0f}, 0.07f, 3.8f, 0.30f, 1.5f},
+                {{0.7071f, 0.7071f}, 0.04f, 2.2f, 0.25f, 2.0f},
+            };
+            const WaterSettings water{};
+            const Vec3 skyZenith{0.035f, 0.045f, 0.085f};
+            const Vec3 skyHorizon{0.16f, 0.14f, 0.19f};
+
+            GtaoSettings aoSettings{};
+            aoSettings.radiusMeters = 1.1f;
+            aoSettings.slices = 5;
+            aoSettings.steps = 4;
+            DofSettings dof{};
+            dof.focusDistance = 10.5f;
+            dof.focusRange = 3.5f;
+            dof.maxCocPixels = 7.0f;
+            dof.imageHeightPixels = static_cast<float>(H);
+            FogSettings fog{};
+            fog.density = 0.014f;
+            fog.inscatter = {0.15f, 0.16f, 0.21f};
+
+            std::vector<float> occlusion;
+            double aoSum = 0.0;
+            double aoMin = 1.0;
+            std::uint32_t aoPixels = 0u;
+            std::vector<Vec3> worldPositions(static_cast<std::size_t>(W) * H);
+            ColorFrame resolved(W, H);
+            TaaHistory history{};
+            TaaSettings taa{};
+            taa.historyBlend = 0.22f;
+            const std::vector<Vec2> noVelocity(static_cast<std::size_t>(W) * H, Vec2{0.0f, 0.0f});
+
+            for (std::uint32_t frame = 0; frame < 4u; ++frame) {
+                const Vec2 jitter = haltonJitter(frame, 4u);
+                ColorFrame colour(W, H);
+                DepthNormalFrame depth{};
+                depth.width = W;
+                depth.height = H;
+                depth.linearDepth.assign(static_cast<std::size_t>(W) * H, 0.0f);
+                depth.normal.assign(depth.linearDepth.size(), Vec3{0.0f, 0.0f, -1.0f});
+                const float time = 0.9f;
+
+                for (std::uint32_t y = 0; y < H; ++y) {
+                    for (std::uint32_t x = 0; x < W; ++x) {
+                        const std::size_t index = static_cast<std::size_t>(y) * W + x;
+                        const float ndcX = (2.0f * (static_cast<float>(x) + 0.5f + jitter.x) / static_cast<float>(W) - 1.0f) *
+                                           cam.tanHalfFovY * cam.aspect;
+                        const float ndcY = (1.0f - 2.0f * (static_cast<float>(y) + 0.5f + jitter.y) /
+                                                       static_cast<float>(H)) *
+                                           cam.tanHalfFovY;
+                        const Vec3 dir = normalize(cam.right * ndcX + cam.up * ndcY + cam.forward);
+
+                        float bestT = 1.0e30f;
+                        Vec3 normal{0.0f, 1.0f, 0.0f};
+                        Vec3 albedo{};
+                        bool hit = false;
+                        bool isWater = false;
+
+                        // Ground plane, then the water strip behind z = 12.
+                        if (dir.y < -1.0e-4f) {
+                            const float t = (0.0f - cam.position.y) / dir.y;
+                            if (t > 0.0f && t < bestT) {
+                                const Vec3 p = cam.position + dir * t;
+                                if (p.z > 12.0f) {
+                                    isWater = true;
+                                    bestT = t;
+                                    hit = true;
+                                    normal = waterNormal(waves, Vec2{p.x, p.z}, time);
+                                } else {
+                                    bestT = t;
+                                    hit = true;
+                                    const float checker = (std::sin(p.x * 2.1f) * std::sin(p.z * 2.1f) > 0.0f) ? 0.17f : 0.10f;
+                                    albedo = {checker * 0.85f, checker * 0.95f, checker * 1.35f};
+                                    Vec2 uv{};
+                                    if (projectIntoDecal(decal, p, uv)) {
+                                        const float radial = 1.0f - std::min(1.0f, sakura::length(Vec2{uv.x - 0.5f, uv.y - 0.5f}) * 2.0f);
+                                        const float mask = radial * radial;
+                                        albedo = {albedo.x * (1.0f - mask) + 0.82f * mask,
+                                                  albedo.y * (1.0f - mask) + 0.11f * mask,
+                                                  albedo.z * (1.0f - mask) + 0.18f * mask};
+                                    }
+                                }
+                            }
+                        }
+                        // Hero spheres.
+                        for (const HeroSphere& sphere : spheres) {
+                            const Vec3 oc = cam.position - sphere.centre;
+                            const float b = dot(oc, dir);
+                            const float c = dot(oc, oc) - sphere.radius * sphere.radius;
+                            const float discriminant = b * b - c;
+                            if (discriminant <= 0.0f) continue;
+                            const float t = -b - std::sqrt(discriminant);
+                            if (t <= 0.0f || t >= bestT) continue;
+                            bestT = t;
+                            hit = true;
+                            isWater = false;
+                            const Vec3 p = cam.position + dir * t;
+                            normal = normalize(p - sphere.centre);
+                            albedo = sphere.albedo;
+                        }
+
+                        Vec3 radiance{};
+                        if (!hit) {
+                            const float up = std::clamp(dir.y * 3.0f + 0.25f, 0.0f, 1.0f);
+                            radiance = mix(skyHorizon, skyZenith, up);
+                            worldPositions[index] = cam.position + dir * 180.0f;
+                        } else {
+                            const Vec3 p = cam.position + dir * bestT;
+                            worldPositions[index] = p;
+                            const float viewDepth = dot(p - cam.position, cam.forward);
+                            depth.linearDepth[index] = viewDepth;
+                            // View-space normal with the camera-facing (+toward viewer) convention.
+                            depth.normal[index] = {dot(normal, cam.right), dot(normal, cam.up), dot(normal, cam.forward)};
+                            if (isWater) {
+                                radiance = shadeWater(-dir, normal, mix(skyHorizon, skyZenith, 0.35f) * 1.6f, water);
+                                const float foam = waterFoam(waves, Vec2{p.x, p.z}, time);
+                                radiance = radiance + water.foamColor * (foam * 0.35f);
+                            } else {
+                                const float ndotl = std::max(0.0f, dot(normal, sunDir));
+                                const float rim = std::pow(1.0f - std::max(0.0f, dot(normal, -dir)), 3.0f);
+                                radiance = albedo * (0.20f + 0.85f * ndotl) + Vec3{0.9f, 0.45f, 0.35f} * (rim * 0.18f);
+                                const float specular = std::pow(std::max(0.0f, dot(normal, normalize(sunDir - dir))), 48.0f);
+                                radiance = radiance + Vec3{1.0f, 0.86f, 0.62f} * (specular * 0.5f);
+                            }
+                        }
+                        colour.pixels[index] = radiance;
+                    }
+                }
+
+                if (frame == 0u) {
+                    occlusion = gtaoOcclusion(depth, cam, aoSettings);
+                    for (std::size_t p = 0; p < occlusion.size(); ++p) {
+                        if (depth.linearDepth[p] <= 0.0f) continue;
+                        aoSum += occlusion[p];
+                        aoMin = std::min(aoMin, static_cast<double>(occlusion[p]));
+                        ++aoPixels;
+                    }
+                }
+                applyOcclusion(colour, occlusion);
+                colour = bokehDof(colour, depth.linearDepth, dof, 16);
+                for (std::size_t p = 0; p < colour.pixels.size(); ++p) {
+                    colour.pixels[p] = applyFog(colour.pixels[p], worldPositions[p], cam, sunDir, fog);
+                }
+                resolved = taaResolve(colour, depth, noVelocity, history, taa);
+            }
+
+            ImageRGBA8 image{};
+            image.width = W;
+            image.height = H;
+            image.pixels.assign(static_cast<std::size_t>(W) * H * 4u, 255u);
+            for (std::size_t p = 0; p < resolved.pixels.size(); ++p) {
+                const Vec3& hdr = resolved.pixels[p];
+                // Filmic ACES fit, then sRGB.
+                const auto tonemap = [](float v) {
+                    const float x = std::max(0.0f, v) * 0.9f;
+                    const float mapped = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+                    return static_cast<std::uint8_t>(std::clamp(std::pow(mapped, 1.0f / 2.2f), 0.0f, 1.0f) * 255.0f + 0.5f);
+                };
+                image.pixels[p * 4u + 0u] = tonemap(hdr.x);
+                image.pixels[p * 4u + 1u] = tonemap(hdr.y);
+                image.pixels[p * 4u + 2u] = tonemap(hdr.z);
+                image.pixels[p * 4u + 3u] = 255u;
+            }
+            const std::string path = outDir + "/38_postfx_parity_stack.png";
+            sakura::renderer::SoftwareRenderer::savePng(path, image);
+
+            const float meanAo = aoPixels == 0u ? 1.0f : static_cast<float>(aoSum / static_cast<double>(aoPixels));
+            std::cout << "[SakuraEngine v0.10.1] Captured " << path
+                      << " -- GTAO mean " << meanAo << " / min " << aoMin
+                      << " | DOF CoC@" << 20.0f << "m " << circleOfConfusion(20.0f, dof) << " px"
+                      << " | fog tau@30m " << fogOpticalDepth(cam.position, cam.position + cam.forward * 30.0f, fog)
+                      << " | water h " << waterHeight(waves, {2.0f, 14.0f}, 0.9f) << " m"
+                      << " | TAA " << history.frameIndex << " frames\n";
             return 0;
         }
 

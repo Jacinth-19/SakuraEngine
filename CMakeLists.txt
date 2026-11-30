@@ -125,6 +125,9 @@ add_library(sakura_core
     src/engine/UiSpriteBakery.cpp
     src/engine/NetworkSession.cpp
     src/engine/DeepeningSystems.cpp
+    src/engine/SimulationSystems.cpp
+    src/editor/ScatterAndHistory.cpp
+    src/renderer/PostProcessStack.cpp
     src/engine/AdaptiveQuality.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp
