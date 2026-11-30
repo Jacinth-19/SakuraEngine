@@ -1,5 +1,5 @@
 game_title: SAKURA SHRINE CHRONICLES
-version_badge: SakuraEngine v0.8.0 // Vulkan 1.3 + URP ShaderGraph + RmlUi 6.2
+version_badge: SakuraEngine v0.10.0 // Vulkan 1.3 + VMA + BC7
 settings:
   vulkan13_bindless: true
   four_cascade_csm: true

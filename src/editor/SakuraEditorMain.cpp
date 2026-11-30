@@ -14,6 +14,7 @@
 #include "sakura/engine/ProfilerYaml.hpp"
 #include "sakura/engine/RmlGameUiSuite.hpp"
 #include "sakura/engine/ShaderGraph.hpp"
+#include "sakura/engine/TextureImport.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 
 namespace {
@@ -739,6 +740,140 @@ int main(int argc, char** argv) {
                 }
                 std::cout << "[SakuraEngine v0.9.1] Wanted level: " << world.wantedLevel()
                           << " | witness reports: " << world.witnessCount() << "\n";
+            }
+            return 0;
+        }
+
+
+        if (std::strcmp(argv[i], "--capture-v010") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // ---- v0.10 "Vermilion Slab" UI art-direction renders -------------------
+            // The suite is a pure RmlUi overlay, so it is rendered headless straight
+            // through the software rasteriser -- no GLFW window, no Vulkan device.
+            sakura::RmlGameUiSuite suite;
+            if (!suite.initialize(1280, 720)) {
+                std::cout << "[SakuraEngine v0.10] UI suite failed to initialise\n";
+                return 1;
+            }
+            suite.setCombatStats(742, 1000, 63, 12, "ASTRAL CASCADE");
+            struct UiShot {
+                sakura::GameUiScreen screen;
+                const char* file;
+                const char* note;
+            };
+            const UiShot shots[] = {
+                {sakura::GameUiScreen::TitleStart, "31_ui_title_vermilion_slab.png",
+                 "title screen: skewed nav ribbon, crimson CTA slab, diagonal field"},
+                {sakura::GameUiScreen::CombatHud, "32_ui_combat_hud.png",
+                 "combat HUD: turquoise HP / crimson SP, trailing damage bar, combo slab"},
+                {sakura::GameUiScreen::ChaptersBriefs, "33_ui_chapters_briefs.png",
+                 "chapter select: gold guiding accent, hard offset slab shadows"},
+                {sakura::GameUiScreen::CharacterInventory, "34_ui_character_loadout.png",
+                 "character loadout: teal guiding accent, relic rows, expression picker"},
+                {sakura::GameUiScreen::DialogueVN, "35_ui_dialogue_visual_novel.png",
+                 "visual novel: cream rule, crimson speaker tag, controller command bar"},
+                {sakura::GameUiScreen::ExitConfirm, "36_ui_exit_modal.png",
+                 "exit confirmation slab modal"},
+            };
+            for (const UiShot& shot : shots) {
+                suite.setScreen(shot.screen);
+                suite.tickAndSync(1.0f / 60.0f, 0.5f);
+                sakura::renderer::ImageRGBA8 canvas{};
+                canvas.width = 1280u;
+                canvas.height = 720u;
+                canvas.pixels.assign(1280u * 720u * 4u, 0u);
+                suite.renderOnto(canvas);
+                const std::string path = outDir + "/" + shot.file;
+                sakura::renderer::SoftwareRenderer::savePng(path, canvas);
+                const auto uiStats = suite.stats();
+                std::cout << "[SakuraEngine v0.10] Captured " << path << " (" << uiStats.trianglesSubmitted
+                          << " tris, " << uiStats.drawCalls << " draws) -- " << shot.note << "\n";
+            }
+
+            // ---- BC7 texture import proof sheet ------------------------------------
+            // Left: RGBA8 source. Middle: BC7 -> unpack_bc7 round trip. Right: the
+            // per-channel error amplified 32x so the block artefacts are visible.
+            {
+                const std::uint32_t w = 512u;
+                const std::uint32_t h = 256u;
+                sakura::renderer::ImageRGBA8 source{};
+                source.width = w;
+                source.height = h;
+                source.pixels.assign(static_cast<std::size_t>(w) * h * 4u, 0u);
+                for (std::uint32_t y = 0; y < h; ++y) {
+                    for (std::uint32_t x = 0; x < w; ++x) {
+                        const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 4u;
+                        const float fx = static_cast<float>(x) / static_cast<float>(w);
+                        const float fy = static_cast<float>(y) / static_cast<float>(h);
+                        // Vermilion gradient + ink chevrons + a soft highlight falloff,
+                        // i.e. the kind of hard-edged palette the UI sheet uses.
+                        float r = 0.90f * fx + 0.10f;
+                        float g = 0.16f + 0.62f * fy * (0.5f + 0.5f * fx);
+                        float b = 0.24f + 0.30f * (1.0f - fy);
+                        if (((x / 32u) + (y / 32u)) % 2u == 0u) { r *= 0.72f; g *= 0.72f; b *= 0.78f; }
+                        const float radial = 1.0f - std::min(1.0f, std::sqrt((fx - 0.5f) * (fx - 0.5f) +
+                                                                            (fy - 0.5f) * (fy - 0.5f)) *
+                                                                2.0f);
+                        r = std::min(1.0f, r + 0.18f * radial);
+                        g = std::min(1.0f, g + 0.18f * radial);
+                        b = std::min(1.0f, b + 0.18f * radial);
+                        source.pixels[i + 0] = static_cast<std::uint8_t>(r * 255.0f);
+                        source.pixels[i + 1] = static_cast<std::uint8_t>(g * 255.0f);
+                        source.pixels[i + 2] = static_cast<std::uint8_t>(b * 255.0f);
+                        source.pixels[i + 3] = 255u;
+                    }
+                }
+
+                sakura::TextureImportSettings settings{};
+                settings.format = sakura::TextureFormat::Bc7;
+                settings.generateMips = true;
+                settings.uberLevel = 3;
+                sakura::ImportedTexture texture{};
+                std::string error;
+                if (!sakura::TextureImporter::importFromRgba8(source, settings, texture, error)) {
+                    std::cout << "[SakuraEngine v0.10] BC7 import failed: " << error << '\n';
+                } else {
+                    sakura::renderer::ImageRGBA8 decoded{};
+                    sakura::TextureImporter::decodeMip(texture, 0u, decoded, error);
+                    const double psnr = sakura::TextureImporter::computePsnr(source, decoded);
+
+                    sakura::renderer::ImageRGBA8 sheet{};
+                    sheet.width = w * 3u;
+                    sheet.height = h;
+                    sheet.pixels.assign(static_cast<std::size_t>(sheet.width) * sheet.height * 4u, 0u);
+                    for (std::uint32_t y = 0; y < h; ++y) {
+                        for (std::uint32_t x = 0; x < w; ++x) {
+                            const std::size_t src = (static_cast<std::size_t>(y) * w + x) * 4u;
+                            for (std::uint32_t panel = 0; panel < 3u; ++panel) {
+                                const std::size_t dst =
+                                    (static_cast<std::size_t>(y) * sheet.width + panel * w + x) * 4u;
+                                for (int c = 0; c < 4; ++c) {
+                                    std::uint8_t value = source.pixels[src + static_cast<std::size_t>(c)];
+                                    if (panel == 1) value = decoded.pixels[src + static_cast<std::size_t>(c)];
+                                    if (panel == 2) {
+                                        const int delta = std::abs(static_cast<int>(source.pixels[src + c]) -
+                                                                   static_cast<int>(decoded.pixels[src + c]));
+                                        value = static_cast<std::uint8_t>(std::min(255, delta * 32));
+                                    }
+                                    sheet.pixels[dst + static_cast<std::size_t>(c)] = value;
+                                }
+                            }
+                        }
+                    }
+                    const std::string path = outDir + "/37_bc7_texture_import.png";
+                    sakura::renderer::SoftwareRenderer::savePng(path, sheet);
+                    std::cout << "[SakuraEngine v0.10] Captured " << path << " (source | BC7 round trip | 32x error amplification)"
+                              << " -- " << sakura::TextureImporter::report(texture)
+                              << " -- PSNR " << psnr << " dB\n";
+                    std::string saveError;
+                    const std::string sakutex = "build/artifacts/vermilion_sheet_rgba8_to_bc7.sakutex";
+                    std::filesystem::create_directories("build/artifacts");
+                    if (sakura::TextureImporter::saveToFile(texture, sakutex, saveError)) {
+                        std::cout << "[SakuraEngine v0.10] Wrote " << sakutex << '\n';
+                    }
+                }
             }
             return 0;
         }

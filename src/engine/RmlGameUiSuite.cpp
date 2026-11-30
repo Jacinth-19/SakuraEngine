@@ -65,7 +65,7 @@ struct RmlGameUiSuite::Impl {
     Rml::String lblNavHud{ICON_PH_SWORD " HUD"};
     Rml::String lblNavExit{ICON_PH_POWER " Exit"};
 
-    bool showToast{true};
+    bool showToast{false}; // only true once a real message arrives (see setToastNotification)
     Rml::String toastMessage{ICON_PH_SPARKLE " Lua 5.4 <-> RmlUi 6.2 Two-Way DataModel Active"};
 
     Rml::String heroineName{ICON_PH_SWORD " VICTORIA RUBIN"};
@@ -78,7 +78,7 @@ struct RmlGameUiSuite::Impl {
     int totalSpirit{168};
 
     Rml::String gameTitle{"SAKURA SHRINE CHRONICLES"};
-    Rml::String versionBadge{"SakuraEngine v0.8.0 // Vulkan 1.3 + RmlUi 6.2 + Lua 5.4"};
+    Rml::String versionBadge{"SakuraEngine v0.10.0 // Vulkan 1.3 + VMA + BC7"};
     Rml::String btnStartGame{ICON_PH_PLAY "  START NEW SHRINE CHRONICLE"};
     Rml::String btnOpenChapters{ICON_PH_BOOK_OPEN "  CHAPTERS & MISSION BRIEFS"};
     Rml::String btnOpenInventory{ICON_PH_BACKPACK "  CHARACTER, RELICS & EXPRESSIONS"};
@@ -123,10 +123,13 @@ struct RmlGameUiSuite::Impl {
     Rml::String vnSpeaker{"VICTORIA RUBIN"};
     Rml::String vnRole{"Crimson Shrine Vanguard"};
     Rml::String vnAffectionBadge{ICON_PH_HEART " Bond Lv.12"};
-    Rml::String vnText{};
+    // Shown when no DialogueGraphSystem is attached (standalone suite preview / captures).
+    Rml::String vnText{
+        "\"The torii gate answers only to those who still remember the shrine's name. "
+        "Say it with me, and the vermilion path will open.\""};
     Rml::String dialogueGraphName{"Shrine_Chronicles_Act1_Branching"};
 
-    Rml::String hdrCredits{ICON_PH_CROWN " SAKURA ENGINE v0.8.0 // ARCHITECTURE CREDITS"};
+    Rml::String hdrCredits{ICON_PH_CROWN " SAKURA ENGINE v0.10.0 // ARCHITECTURE CREDITS"};
     Rml::String hdrExit{ICON_PH_WARNING_DIAMOND " CONFIRM SHRINE CHRONICLE EXIT"};
 
     RmlUiRenderStats lastStats{};
@@ -611,7 +614,7 @@ void RmlGameUiSuite::setDensityIndependentPixelRatio(float dpRatio) {
 void RmlGameUiSuite::applyLocalizedStrings(
     const std::function<std::string(const std::string& key, const std::string& fallback)>& tr) {
     if (!tr) return;
-    impl_->navBrand         = Rml::String(ICON_PH_FLOWER_LOTUS " ") + tr("ui.nav_brand", "SAKURA CHRONICLES // v0.9.1");
+    impl_->navBrand         = Rml::String(ICON_PH_FLOWER_LOTUS " ") + tr("ui.nav_brand", "SAKURA CHRONICLES // v0.10.0");
     impl_->lblNavTitle      = Rml::String(ICON_PH_CROWN " ") + tr("ui.nav_title", "Title");
     impl_->lblNavChapters   = Rml::String(ICON_PH_BOOK_OPEN " ") + tr("ui.nav_chapters", "Chapters");
     impl_->lblNavInventory  = Rml::String(ICON_PH_BACKPACK " ") + tr("ui.nav_character", "Character");

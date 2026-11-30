@@ -84,6 +84,11 @@ public:
 
     struct BakedSizeFace {
         int pixelSize{16};
+        // RmlUi's style system asks for a face per (family, style, weight). Only the
+        // embedded Roboto Regular exists, so bold faces are synthesised by stamping the
+        // glyph quads extra times one pixel right/down. It is not a real Bold cut, but it
+        // gives display headers the visual weight the art direction needs.
+        bool syntheticBold{false};
         Rml::FontMetrics metrics{};
         static constexpr int kAtlasW = 1024;
         static constexpr int kAtlasH = 1024;
@@ -381,14 +386,16 @@ public:
         return fontReady;
     }
 
-    BakedSizeFace* getOrBakeSize(int sizePx) {
+    BakedSizeFace* getOrBakeSize(int sizePx, bool bold = false) {
         if (!fontReady) initFromEmbeddedRoboto();
         const int clampedPx = std::clamp(sizePx, 8, 64);
-        auto it = sizedFaces.find(clampedPx);
+        const int key = clampedPx * 2 + (bold ? 1 : 0);
+        auto it = sizedFaces.find(key);
         if (it != sizedFaces.end()) return it->second.get();
 
         auto face = std::make_unique<BakedSizeFace>();
         face->pixelSize = clampedPx;
+        face->syntheticBold = bold;
         const unsigned char* fontBytes = customFontData.empty() ? g_RobotoRegular : customFontData.data();
 
         const float scale = stbtt_ScaleForPixelHeight(&fontInfo, static_cast<float>(clampedPx));
@@ -465,13 +472,14 @@ public:
             });
 
         BakedSizeFace* ptr = face.get();
-        sizedFaces.emplace(clampedPx, std::move(face));
+        sizedFaces.emplace(key, std::move(face));
         return ptr;
     }
 
     Rml::FontFaceHandle GetFontFaceHandle(const Rml::String& /*family*/, Rml::Style::FontStyle /*style*/,
-                                          Rml::Style::FontWeight /*weight*/, int size) override {
-        return reinterpret_cast<Rml::FontFaceHandle>(getOrBakeSize(size));
+                                          Rml::Style::FontWeight weight, int size) override {
+        return reinterpret_cast<Rml::FontFaceHandle>(
+            getOrBakeSize(size, static_cast<std::uint16_t>(weight) >= 600u));
     }
 
     Rml::FontEffectsHandle PrepareFontEffects(Rml::FontFaceHandle /*handle*/, const Rml::FontEffectList& /*effects*/) override {
@@ -510,7 +518,8 @@ public:
             x += shaping.letter_spacing;
         }
         if (packedAny) refreshAtlasTexture(*f);
-        return static_cast<int>(std::ceil(x));
+        // The synthetic bold copy is stamped one pixel to the right, so the run is 1px wider.
+        return static_cast<int>(std::ceil(x + (f->syntheticBold ? 1.0f : 0.0f)));
     }
 
     int GenerateString(Rml::RenderManager& render_manager, Rml::FontFaceHandle face_handle,
@@ -587,6 +596,22 @@ public:
             tm.mesh.indices.push_back(baseV + 0);
             tm.mesh.indices.push_back(baseV + 2);
             tm.mesh.indices.push_back(baseV + 3);
+        }
+
+        if (f->syntheticBold && !tm.mesh.indices.empty()) {
+            // Two extra stamps (+1px x, +0px y) and (+1px x, +1px y) close the diagonal
+            // gaps a single right-shift leaves, which reads as a genuine semibold.
+            const auto baseVertices = tm.mesh.vertices;
+            const auto baseIndices = tm.mesh.indices;
+            for (const Rml::Vector2f shift : {Rml::Vector2f{1.0f, 0.0f}, Rml::Vector2f{1.0f, 1.0f}}) {
+                const int base = static_cast<int>(tm.mesh.vertices.size());
+                for (Rml::Vertex v : baseVertices) {
+                    v.position.x += shift.x;
+                    v.position.y += shift.y;
+                    tm.mesh.vertices.push_back(v);
+                }
+                for (int idx : baseIndices) tm.mesh.indices.push_back(base + idx);
+            }
         }
 
         if (!tm.mesh.indices.empty()) {

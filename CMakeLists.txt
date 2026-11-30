@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.9.1 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.10.0 LANGUAGES C CXX)
 
 option(SAKURA_BUILD_VULKAN_DEMO "Build the interactive Vulkan anime-rendering demo" ON)
 option(SAKURA_BUILD_STUDIO_CLI "Build the multi-threaded C++20 reference renderer & showcase CLI" ON)
@@ -51,6 +51,30 @@ target_include_directories(sakura_yaml PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third
 target_compile_definitions(sakura_yaml PUBLIC YAML_CPP_STATIC_DEFINE)
 set_target_properties(sakura_yaml PROPERTIES UNITY_BUILD ON)
 
+
+# 3d. Vendored bc7enc_rdo (Richard Geldreich) -- BC1/BC7 encoders, RDO BC7 encoder and a
+#     BC7 decoder used by the texture import pipeline and by its round-trip tests.
+add_library(sakura_bc7enc STATIC
+    third_party/bc7enc_rdo/bc7enc.cpp
+    third_party/bc7enc_rdo/bc7decomp.cpp
+    third_party/bc7enc_rdo/bc7decomp_ref.cpp
+    third_party/bc7enc_rdo/rgbcx.cpp
+    third_party/bc7enc_rdo/rdo_bc_encoder.cpp
+    third_party/bc7enc_rdo/utils.cpp
+    third_party/bc7enc_rdo/ert.cpp
+    third_party/bc7enc_rdo/lodepng.cpp)
+target_include_directories(sakura_bc7enc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/bc7enc_rdo")
+target_compile_definitions(sakura_bc7enc PUBLIC BC7ENC_RDO_ENABLED=1)
+# Third-party code uses anonymous structs and other extensions the engine itself forbids.
+target_compile_options(sakura_bc7enc PUBLIC $<$<CXX_COMPILER_ID:GNU,Clang>:-Wno-pedantic>)
+if(NOT MSVC)
+    target_compile_options(sakura_bc7enc PRIVATE -w)
+endif()
+
+# 3e. Vendored VulkanMemoryAllocator 3.2.1 (header-only, compiled by src/vulkan/VmaImplementation.cpp)
+add_library(sakura_vma INTERFACE)
+target_include_directories(sakura_vma INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/VulkanMemoryAllocator/include")
+
 # 3c. Vendored Tracy Profiler v0.11.1 (On-Demand Socket Telemetry + Scoped Frame Zones)
 add_library(sakura_tracy STATIC third_party/tracy/public/TracyClient.cpp)
 target_include_directories(sakura_tracy PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tracy/public")
@@ -62,6 +86,7 @@ endif()
 # 4. Core Production Anime Engine Library
 add_library(sakura_core
     src/core/Math.cpp
+    src/core/GpuMemoryModel.cpp
     src/core/Scene.cpp
     src/anime/VrmCharacterAsset.cpp
     src/anime/HairCardsAndJiggle.cpp
@@ -93,6 +118,7 @@ add_library(sakura_core
     src/engine/GtaNpcCrashAndPlatform.cpp
     src/engine/BinaryContainerWriter.cpp
     src/engine/SmtpMailTransport.cpp
+    src/engine/TextureImport.cpp
     src/engine/AdaptiveQuality.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp
@@ -106,6 +132,7 @@ target_include_directories(sakura_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio"
 )
 target_link_libraries(sakura_core PUBLIC
+    sakura_bc7enc
     Threads::Threads
     sakura_lua
     sakura_yaml
@@ -212,7 +239,10 @@ if(SAKURA_BUILD_VULKAN_DEMO)
         add_executable(SakuraEngine
             src/main.cpp
             src/vulkan/VulkanRenderer.cpp
+            src/vulkan/GpuMemoryAllocator.cpp
+            src/vulkan/VmaImplementation.cpp
         )
+        target_link_libraries(SakuraEngine PRIVATE sakura_vma)
         target_include_directories(SakuraEngine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
         target_link_libraries(SakuraEngine PRIVATE sakura_core)
         if(TARGET glfw)
@@ -232,10 +262,15 @@ if(SAKURA_BUILD_VULKAN_DEMO)
     else()
         # Headless CI / sandbox path: still compile VulkanRenderer.cpp as an OBJECT library against
         # vendored Khronos Vulkan-Headers 1.3 + volk to guarantee strict C++20 RHI type-safety.
-        add_library(sakura_vulkan13_rhi_obj OBJECT src/vulkan/VulkanRenderer.cpp)
+        add_library(sakura_vulkan13_rhi_obj OBJECT
+            src/vulkan/VulkanRenderer.cpp
+            src/vulkan/GpuMemoryAllocator.cpp
+            src/vulkan/VmaImplementation.cpp)
         target_include_directories(sakura_vulkan13_rhi_obj PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
-            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw_stub)
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/glfw_stub
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/VulkanMemoryAllocator/include)
+        target_link_libraries(sakura_vulkan13_rhi_obj PRIVATE sakura_vma)
         target_link_libraries(sakura_vulkan13_rhi_obj PRIVATE sakura_core)
         if(MSVC)
             target_compile_options(sakura_vulkan13_rhi_obj PRIVATE /W4 /permissive-)

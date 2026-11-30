@@ -89,7 +89,7 @@ void LocalizationSystem::registerBuiltInTables() {
 
     // 2. Japanese ("ja") -- real kana + kanji, baked from assets/fonts/NotoSansJP-CJK.ttf
     tables_["ja"] = {
-        {"ui.nav_brand",     "桜クロニクル // v0.9.1 [JA]"},
+        {"ui.nav_brand",     "桜クロニクル // v0.10.0 [JA]"},
         {"ui.nav_title",     "タイトル"},
         {"ui.nav_chapters",  "章"},
         {"ui.nav_character", "装備"},
@@ -245,7 +245,7 @@ void LocalizationSystem::registerBuiltInTables() {
 
     // 8. Korean ("ko") -- real Hangul, baked from assets/fonts/NotoSansKR-CJK.ttf
     tables_["ko"] = {
-        {"ui.nav_brand",     "사쿠라 크로니클 // v0.9.1 [KO]"},
+        {"ui.nav_brand",     "사쿠라 크로니클 // v0.10.0 [KO]"},
         {"ui.nav_title",     "시작"},
         {"ui.nav_chapters",  "장"},
         {"ui.nav_character", "장비"},
@@ -271,7 +271,7 @@ void LocalizationSystem::registerBuiltInTables() {
 
     // 9. Simplified Chinese ("zh") -- real Han, baked from assets/fonts/NotoSansSC-CJK.ttf
     tables_["zh"] = {
-        {"ui.nav_brand",     "樱花编年史 // v0.9.1 [ZH]"},
+        {"ui.nav_brand",     "樱花编年史 // v0.10.0 [ZH]"},
         {"ui.nav_title",     "开始"},
         {"ui.nav_chapters",  "章节"},
         {"ui.nav_character", "装备"},

@@ -199,3 +199,18 @@ confirms the sixth was already the intended behaviour.
 
 Everything above is exercised by `testV091CjkSurveillanceSmtpTlsAndMobilePackaging` in
 `tests/CoreTests.cpp`; nothing in this section is claimed without a call site or a test behind it.
+
+## `v0.10.0` — Vermilion Slab UI, VMA, BC7 Import
+
+| Request | Where it lives | Status |
+| --- | --- | --- |
+| Real VMA sub-allocator instead of hand-rolled memory | `include/sakura/vulkan/GpuMemoryAllocator.hpp`, `src/vulkan/GpuMemoryAllocator.cpp`, `src/vulkan/VmaImplementation.cpp`; `VulkanRenderer` now has zero `vkAllocateMemory`/`vkFreeMemory`/`findMemoryType` call sites | **Added** (runtime unverified: no Vulkan ICD here) |
+| Stats the editor/tests can format without Vulkan | `include/sakura/vulkan/GpuMemoryModel.hpp`, `src/core/GpuMemoryModel.cpp` (`computeBlockFragmentation`, `describeGpuMemory`) | **Added** + unit-tested |
+| Compressed texture import (BC7/BC4/BC5 family, RDO) | `include/sakura/engine/TextureImport.hpp`, `src/engine/TextureImport.cpp`, `third_party/bc7enc_rdo` | **Added**, tested (PSNR, mip layout, `.sakutex` round trip) |
+| Feed `.sakutex` to the GPU | — | **Open**: renderer still uploads RGBA8; needs `textureCompressionBC` feature + `VK_FORMAT_BC7_UNORM_BLOCK` image creation |
+| Stop the UI looking generic | `assets/ui/sakura_suite.rml` (`<style>`), `assets/ui/sakura_suite_style.rcss`, `docs/UI_ART_DIRECTION.md` | **Added** (renders 31–36) |
+| Real display weight for headers | `StbTrueTypeFontEngine` synthetic bold: per-`(size, weight)` faces, extra stamped quads, widened `GetStringWidth` | **Added** (fake Bold cut — see the doc's open list) |
+| Controller-aware command bar | `.footer-bar` in the suite + `z-index`ed toast | **Added** |
+| Localised labels survive the restyle | `flex-shrink: 0` on nav tabs; CJK renders 28–30 regenerated | **Added** |
+| Dependency surface shrinks | `third_party/` contains no Slang, SPIRV-Cross, EnTT, ImGuizmo, Aftermath, GLM, spdlog, assimp or nlohmann/json — nothing in the tree references them | **Verified** (audit only; nothing to delete) |
+| Editor UI matches the new game art direction | ImGui chrome is still its own palette | **Open** |

@@ -30,6 +30,8 @@
 #include "sakura/engine/GtaNpcCrashAndPlatform.hpp"
 #include "sakura/engine/BinaryContainerWriter.hpp"
 #include "sakura/engine/SmtpMailTransport.hpp"
+#include "sakura/engine/TextureImport.hpp"
+#include "sakura/vulkan/GpuMemoryModel.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
@@ -2324,8 +2326,8 @@ void testV091CjkSurveillanceSmtpTlsAndMobilePackaging() {
         DefoldBundleConfig cfg{};
         cfg.projectTitle = "SakuraShrineArena";
         cfg.bundleIdentifier = "com.sakuraengine.shrinearena";
-        cfg.version = "0.9.1";
-        cfg.versionCode = 91;
+        cfg.version = "0.10.0";
+        cfg.versionCode = 100;
         cfg.platform = TargetBuildPlatform::Android_arm64;
         const DefoldBundleReport apkReport = DefoldPlatformBundler::buildPlatformBundle(cfg, outDir.string());
         require(apkReport.succeeded, "Android bundle failed");
@@ -2410,6 +2412,254 @@ void testV091CjkSurveillanceSmtpTlsAndMobilePackaging() {
     }
 }
 
+
+void testV092TextureImportAndGpuMemoryModel() {
+    using namespace sakura;
+
+    // -----------------------------------------------------------------------
+    // 1. BC7 import (fast + RDO), mip chain, decode, .sakutex round trip
+    // -----------------------------------------------------------------------
+    {
+        auto makeSource = [](std::uint32_t w, std::uint32_t h) {
+            renderer::ImageRGBA8 img{};
+            img.width = w;
+            img.height = h;
+            img.pixels.assign(static_cast<std::size_t>(w) * h * 4u, 0u);
+            for (std::uint32_t y = 0; y < h; ++y) {
+                for (std::uint32_t x = 0; x < w; ++x) {
+                    const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 4u;
+                    img.pixels[i + 0] = static_cast<std::uint8_t>(255u * x / std::max(1u, w - 1u));
+                    img.pixels[i + 1] = static_cast<std::uint8_t>(255u * y / std::max(1u, h - 1u));
+                    img.pixels[i + 2] = static_cast<std::uint8_t>(255u * (((x / 16u) + (y / 16u)) % 2u));
+                    img.pixels[i + 3] = static_cast<std::uint8_t>((x > w / 2u) ? 255u : 160u);
+                }
+            }
+            return img;
+        };
+
+        const renderer::ImageRGBA8 source = makeSource(192u, 128u);
+        require(TextureImporter::encoderReady(), "bc7enc tables failed to initialise");
+
+        for (const bool rdo : {false, true}) {
+            TextureImportSettings settings{};
+            settings.format = TextureFormat::Bc7;
+            settings.rateDistortionOptimised = rdo;
+            settings.uberLevel = rdo ? 4 : 2;
+
+            ImportedTexture texture{};
+            std::string error;
+            require(TextureImporter::importFromRgba8(source, settings, texture, error),
+                    (std::string("BC7 import failed: ") + error).c_str());
+            require(texture.format == TextureFormat::Bc7, "import did not record the BC7 format");
+            require(texture.width == source.width && texture.height == source.height,
+                    "import changed the texture dimensions");
+            require(texture.mipCount() == 8u, "192x128 source must produce an 8-level mip chain");
+            // 192x128 -> 48x32 blocks * 16 bytes for mip 0.
+            const std::size_t expectedMip0 = textureFormatSurfaceBytes(TextureFormat::Bc7, 192u, 128u);
+            require(texture.mips.front().size == expectedMip0,
+                    "mip 0 byte count does not match the BC7 block layout");
+            require(texture.payload.size() == texture.mips.front().size +
+                                                 [&] {
+                                                     std::size_t total = 0u;
+                                                     for (std::size_t i = 1; i < texture.mips.size(); ++i) {
+                                                         total += texture.mips[i].size;
+                                                     }
+                                                     return total;
+                                                 }(),
+                    "mip sizes do not add up to the payload size");
+            require(texture.compressionRatio() >= 2.9, "BC7 payload is not meaningfully smaller than RGBA8 (expected ~3:1 for BC7 vs RGBA8)");
+
+            renderer::ImageRGBA8 decoded{};
+            require(TextureImporter::decodeMip(texture, 0u, decoded, error),
+                    (std::string("BC7 decode failed: ") + error).c_str());
+            const double psnr = TextureImporter::computePsnr(source, decoded);
+            require(psnr > 35.0, (std::string("BC7 round trip PSNR too low: ") + std::to_string(psnr)).c_str());
+
+            const std::string path = std::string("build/test_out/texture_import") +
+                                     (rdo ? "_rdo.sakutex" : "_fast.sakutex");
+            std::filesystem::create_directories("build/test_out");
+            require(TextureImporter::saveToFile(texture, path, error),
+                    (std::string("sakutex save failed: ") + error).c_str());
+            ImportedTexture reloaded{};
+            require(TextureImporter::loadFromFile(path, reloaded, error),
+                    (std::string("sakutex load failed: ") + error).c_str());
+            require(reloaded.mipCount() == texture.mipCount() &&
+                        reloaded.payload.size() == texture.payload.size() &&
+                        reloaded.width == texture.width && reloaded.format == texture.format,
+                    "sakutex round trip changed the asset");
+            renderer::ImageRGBA8 decodedReloaded{};
+            require(TextureImporter::decodeMip(reloaded, 0u, decodedReloaded, error),
+                    "decoding a reloaded sakutex failed");
+            require(TextureImporter::computePsnr(decoded, decodedReloaded) > 90.0,
+                    "reloaded sakutex does not decode to the same image");
+        }
+
+        // Non-mipped RGBA8 pass-through keeps the source bytes.
+        TextureImportSettings raw{};
+        raw.format = TextureFormat::Rgba8;
+        raw.generateMips = false;
+        ImportedTexture passthrough{};
+        std::string error;
+        require(TextureImporter::importFromRgba8(source, raw, passthrough, error), "RGBA8 passthrough failed");
+        require(passthrough.payload.size() == source.pixels.size() && passthrough.mipCount() == 1u,
+                "RGBA8 passthrough must copy exactly one surface");
+
+        // BC1 index path (no decoder shipped for it, but the block layout must be sane).
+        TextureImportSettings bc1{};
+        bc1.format = TextureFormat::Bc1;
+        bc1.generateMips = false;
+        ImportedTexture dxt1{};
+        require(TextureImporter::importFromRgba8(source, bc1, dxt1, error), "BC1 import failed");
+        require(dxt1.payload.size() == textureFormatSurfaceBytes(TextureFormat::Bc1, 192u, 128u),
+                "BC1 payload size does not match the 8-byte block layout");
+        require(dxt1.payload.size() < passthrough.payload.size() / 4u, "BC1 did not shrink the source enough");
+
+        // A short pixel buffer must be rejected rather than read out of bounds.
+        renderer::ImageRGBA8 broken{};
+        broken.width = 8u;
+        broken.height = 8u;
+        broken.pixels.resize(8u);
+        ImportedTexture rejected{};
+        require(!TextureImporter::importFromRgba8(broken, raw, rejected, error),
+                "importing a truncated image buffer must fail");
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. GPU memory model (the numbers the editor panel prints)
+    // -----------------------------------------------------------------------
+    {
+        using namespace sakura::vulkan;
+        constexpr std::uint64_t kMiB = 1024ull * 1024ull;
+        require(computeBlockFragmentation(256ull * kMiB, 256ull * kMiB) == 0.0,
+                "a fully packed block must report zero fragmentation");
+        require(std::abs(computeBlockFragmentation(256ull * kMiB, 192ull * kMiB) - 0.25) < 1.0e-9,
+                "fragmentation maths is wrong for a quarter-free block");
+        require(computeBlockFragmentation(0u, 0u) == 0.0, "an empty block must not divide by zero");
+        require(computeBlockFragmentation(64ull * kMiB, 128ull * kMiB) == 0.0,
+                "an over-full block must clamp to zero, not go negative");
+
+        GpuMemoryStats stats{};
+        stats.blockCount = 3u;
+        stats.allocationCount = 57u;
+        stats.totalBlockBytes = 256ull * kMiB;
+        stats.totalAllocatedBytes = 192ull * kMiB;
+        stats.peakAllocatedBytes = 210ull * kMiB;
+        stats.fragmentationRatio = computeBlockFragmentation(stats.totalBlockBytes, stats.totalAllocatedBytes);
+        const std::string line = describeGpuMemory(stats);
+        require(line.find("VulkanMemoryAllocator") != std::string::npos, "status line lost the backend name");
+        require(line.find("frag 25%") != std::string::npos,
+                (std::string("status line does not report fragmentation: ") + line).c_str());
+        require(line.find("budget n/a") != std::string::npos,
+                "a device without VK_EXT_memory_budget must say the budget is unavailable");
+        require(stats.availableBytes() == 0u, "no budget means no inferred free bytes");
+
+        GpuMemoryStats budgeted{};
+        budgeted.driverBudgetBytes = 4ull * 1024ull * kMiB;
+        budgeted.driverUsageBytes = 3ull * 1024ull * kMiB;
+        require(budgeted.availableBytes() == 1ull * 1024ull * kMiB, "budget arithmetic is wrong");
+        require(describeGpuMemory(budgeted).find("3.00 GiB/4.00 GiB") != std::string::npos,
+                "budgeted status line formatting changed");
+    }
+}
+
+// v0.10 -- UI art direction ("Vermilion Slab"): the suite must actually render the
+// skewed, high-contrast sheet rather than degrading to a flat fallback.
+void testV010UiArtDirection() {
+    using namespace sakura;
+
+    // ctest runs the binary from build/, so resolve the sheet the same way the engine does.
+    std::string sheet;
+    for (const char* candidate : {"assets/ui/sakura_suite.rml", "../assets/ui/sakura_suite.rml"}) {
+        std::ifstream probe(candidate);
+        if (probe) {
+            sheet = candidate;
+            break;
+        }
+    }
+    require(!sheet.empty(), "the game UI sheet is missing");
+    std::ifstream rml(sheet);
+    require(static_cast<bool>(rml), "the game UI sheet is missing");
+    std::string text((std::istreambuf_iterator<char>(rml)), std::istreambuf_iterator<char>());
+    // The three structural signatures of the art direction pass.
+    require(text.find("skewX(") != std::string::npos, "the sheet carries no oblique slabs (skewX)");
+    require(text.find("#E5263F") != std::string::npos, "the sheet lost the vermilion accent");
+    require(text.find("footer-bar") != std::string::npos, "the controller command bar is missing");
+    require(text.find("title-slash-b") != std::string::npos, "the diagonal title field is missing");
+    // No gradient decorators: they need a shader render interface the software path lacks.
+    require(text.find("linear-gradient") == std::string::npos &&
+                text.find("radial-gradient") == std::string::npos,
+            "the sheet must stay gradient-free so both rasterisers agree");
+
+    RmlGameUiSuite suite{};
+    require(suite.initialize(1280, 720, sheet, "/tmp/sakura_test_ui_v010.yaml"),
+            "RmlGameUiSuite failed to load the restyled sheet");
+
+    renderer::ImageRGBA8 before{};
+    suite.setScreen(GameUiScreen::TitleStart);
+    suite.setCombatStats(742, 1000, 63, 12, "ASTRAL CASCADE");
+    suite.tickAndSync(1.0f / 60.0f, 0.5f);
+    before.width = 1280u;
+    before.height = 720u;
+    before.pixels.assign(1280u * 720u * 4u, 0u);
+    suite.renderOnto(before);
+    // The title screen measured 74 draw commands / ~2.3k triangles when the sheet landed.
+    // A collapsed stylesheet (missing slabs, no nav, no footer) falls far below this.
+    require(suite.stats().drawCalls >= 55u, "the title screen submits too few draw commands after restyle");
+    require(suite.stats().trianglesSubmitted >= 1500u,
+            "the title screen submits too few triangles after restyle");
+
+    // The frame must actually contain vermilion pixels -- proves the palette reached the raster.
+    std::uint32_t vermilionPixels = 0u;
+    for (std::size_t i = 0; i + 3 < before.pixels.size(); i += 4) {
+        const int r = before.pixels[i + 0];
+        const int g = before.pixels[i + 1];
+        const int b = before.pixels[i + 2];
+        if (r > 180 && g < 90 && b > 30 && b < 110) ++vermilionPixels;
+    }
+    require(vermilionPixels > 5000u, "the vermilion accent never reached the framebuffer");
+
+    // Two different screens must produce different frames (screen routing still works).
+    suite.setScreen(GameUiScreen::CombatHud);
+    suite.tickAndSync(1.0f / 60.0f, 0.5f);
+    renderer::ImageRGBA8 hud{};
+    hud.width = 1280u;
+    hud.height = 720u;
+    hud.pixels.assign(1280u * 720u * 4u, 0u);
+    suite.renderOnto(hud);
+    require(before.pixels != hud.pixels, "screen switching produced an identical framebuffer");
+
+    // Toast defaults to hidden: an empty banner used to draw a stray gold bar.
+    suite.setScreen(GameUiScreen::ChaptersBriefs);
+    suite.tickAndSync(1.0f / 60.0f, 0.5f);
+    renderer::ImageRGBA8 quiet{};
+    quiet.width = 1280u;
+    quiet.height = 720u;
+    quiet.pixels.assign(1280u * 720u * 4u, 0u);
+    suite.renderOnto(quiet);
+    const std::uint32_t goldBefore = [&] {
+        std::uint32_t count = 0u;
+        for (std::size_t i = 0; i + 3 < quiet.pixels.size(); i += 4) {
+            if (quiet.pixels[i + 0] > 220 && quiet.pixels[i + 1] > 160 && quiet.pixels[i + 2] < 90) ++count;
+        }
+        return count;
+    }();
+    suite.setToastNotification("ASTRAL KOMAINU STAGGERED // +48 SPIRIT");
+    suite.tickAndSync(1.0f / 60.0f, 0.5f);
+    renderer::ImageRGBA8 toasted{};
+    toasted.width = 1280u;
+    toasted.height = 720u;
+    toasted.pixels.assign(1280u * 720u * 4u, 0u);
+    suite.renderOnto(toasted);
+    const std::uint32_t goldAfter = [&] {
+        std::uint32_t count = 0u;
+        for (std::size_t i = 0; i + 3 < toasted.pixels.size(); i += 4) {
+            if (toasted.pixels[i + 0] > 220 && toasted.pixels[i + 1] > 160 && toasted.pixels[i + 2] < 90) ++count;
+        }
+        return count;
+    }();
+    require(goldAfter > goldBefore + 2000u, "the toast banner did not appear after a notification");
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -2426,7 +2676,9 @@ int main() {
         testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio();
         testV090HairCardsJiggleAndAdaptiveQuality();
         testV091CjkSurveillanceSmtpTlsAndMobilePackaging();
-        std::cout << "SakuraEngine v0.9.1 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors)!\n";
+        testV092TextureImportAndGpuMemoryModel();
+        testV010UiArtDirection();
+        std::cout << "SakuraEngine v0.10.0 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

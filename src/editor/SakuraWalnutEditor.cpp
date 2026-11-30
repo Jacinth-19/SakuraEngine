@@ -1181,7 +1181,7 @@ void SakuraEditorLayer::RenderMainMenuBar() {
     if (rightOffset > centerStart + 430.0f) {
         ImGui::SameLine(rightOffset);
         ImGui::TextColored(ImVec4(0.96f, 0.68f, 0.84f, 1.0f),
-                           ICON_PH_FLOWER_LOTUS " Sakura Studio v0.9.1");
+                           ICON_PH_FLOWER_LOTUS " Sakura Studio v0.10.0");
     }
 }
 

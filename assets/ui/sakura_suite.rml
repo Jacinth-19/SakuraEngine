@@ -1,7 +1,20 @@
 <rml>
 <head>
-<title>SakuraEngine v0.6.0 UI Suite</title>
+<title>SakuraEngine v0.10 Vermilion Slab UI Suite</title>
 <style>
+/* =============================================================================
+   SAKURA CHRONICLES -- UI ART DIRECTION SHEET (v0.10 "Vermilion Slab")
+   -----------------------------------------------------------------------------
+   References distilled from Persona 5 / anime-action UI teardowns:
+     * oblique slabs and diagonal separators instead of flat rounded panels
+     * ink-black / vermilion / cream core, one saturated accent per submenu
+     * heavy display type for headers, quiet sans for body copy
+     * selection = the slab slides and swaps colour; nothing scales smoothly
+   Everything here is CSS-only geometry (no gradient shaders, no bitmaps) so the
+   same sheet renders identically in the software rasteriser and on the Vulkan
+   RmlUi path. See docs/UI_ART_DIRECTION.md for the measured rationale.
+   ========================================================================== */
+
 body {
     display: block;
     position: relative;
@@ -10,253 +23,382 @@ body {
     margin: 0px;
     padding: 0px;
     font-family: Roboto;
-    font-size: 14px;
-    color: #F7F2FA;
+    font-size: 15px;
+    color: #F7EDE0;
+    background-color: #0B0B12;
 }
 
 div { display: block; }
 
-/* Top persistent navigation ribbon when in menu screens */
+/* -- shared primitives ---------------------------------------------------- */
+/* A slab edge: two heavy sides read as a hard offset shadow with no blur. */
+.slab {
+    background-color: #14141F;
+    border-width: 0px;
+    border-right-width: 6px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+}
+
 .top-nav {
     display: flex;
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
     position: absolute;
-    top: 16px;
-    left: 24px;
-    right: 24px;
-    padding: 10px 18px;
-    background-color: rgba(14, 11, 24, 224);
-    border-width: 1px;
-    border-color: rgba(255, 132, 184, 150);
-    border-top-width: 2px;
-    border-top-color: #FF6FA8;
+    top: 0px;
+    left: 0px;
+    right: 0px;
+    height: 52px;
+    padding: 0px 20px;
+    background-color: #0B0B12;
+    border-width: 0px;
+    border-bottom-width: 4px;
+    border-bottom-color: #E5263F;
+    transform: skewX(-8deg);
+    z-index: 10;
 }
+.top-nav > * { transform: skewX(8deg); }
 .brand-pill {
-    font-size: 15px;
-    color: #FFB5D2;
-    letter-spacing: 1px;
+    flex-shrink: 0;
+    font-size: 13px;
+    font-weight: bold;
+    color: #F7EDE0;
+    letter-spacing: 2px;
+    padding-left: 4px;
+    border-width: 0px;
+    border-left-width: 4px;
+    border-left-color: #F5B93B;
 }
 .nav-tabs {
     display: flex;
     flex-direction: row;
-    gap: 8px;
+    gap: 2px;
+    align-items: center;
 }
 .nav-tab {
-    padding: 6px 12px;
-    background-color: rgba(34, 26, 54, 215);
-    border-width: 1px;
-    border-color: rgba(170, 152, 220, 110);
-    color: #EAE3F8;
+    flex-shrink: 0;
+    padding: 7px 9px;
+    background-color: #14141F;
+    border-width: 0px;
+    border-bottom-width: 3px;
+    border-bottom-color: #2C2C3D;
+    color: #CFC7BE;
     font-size: 12px;
+    letter-spacing: 0.5px;
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.nav-tab:hover {
+    background-color: #E5263F;
+    color: #FFF7EC;
+    border-bottom-color: #F5B93B;
 }
 .nav-tab-warn {
-    padding: 6px 12px;
-    background-color: rgba(92, 24, 48, 225);
-    border-width: 1px;
-    border-color: #FF6B96;
-    color: #FFD6E4;
+    flex-shrink: 0;
+    padding: 7px 10px;
+    margin-left: 8px;
+    background-color: #3A0A12;
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #E5263F;
+    color: #FFB9BE;
     font-size: 12px;
+    letter-spacing: 0.5px;
+    transition: background-color 0.10s ease-in, color 3ms linear;
 }
+.nav-tab-warn:hover { background-color: #E5263F; color: #FFF7EC; }
 
-/* Toast Notification Banner */
 .toast-banner {
     position: absolute;
-    top: 72px;
-    right: 26px;
-    padding: 8px 16px;
-    background-color: rgba(24, 16, 40, 232);
-    border-left-width: 4px;
-    border-left-color: #63F2C8;
-    border-width: 1px;
-    border-color: rgba(99, 242, 200, 145);
-    color: #D9FFF3;
-    font-size: 13px;
+    top: 66px;
+    right: 40px;
+    width: 430px;
+    padding: 12px 18px;
+    background-color: #F5B93B;
+    border-width: 0px;
+    border-right-width: 7px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #14100A;
+    font-size: 14px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+    z-index: 20;
 }
+.toast-banner > * { transform: skewX(8deg); }
 
-/* =========================================================================
-   SCREEN 0: ANIMATED COMBAT HUD (Trailing Damage + Spirit Pulse + 3-Party)
-   ========================================================================= */
+/* -- combat HUD ----------------------------------------------------------- */
 .hud-left {
     position: absolute;
-    top: 20px;
-    left: 24px;
-    width: 390px;
-    padding: 12px 16px;
-    background-color: rgba(13, 10, 22, 214);
-    border-left-width: 4px;
-    border-left-color: #FF6FA8;
-    border-width: 1px;
-    border-color: rgba(255, 138, 186, 120);
+    top: 76px;
+    left: 34px;
+    width: 470px;
+    padding: 16px 18px;
+    background-color: rgba(11, 11, 18, 216);
+    border-width: 0px;
+    border-left-width: 6px;
+    border-left-color: #E5263F;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
+    transform: skewX(-4deg);
 }
+.hud-left > * { transform: skewX(4deg); }
 .hud-hero-row {
     display: flex;
     flex-direction: row;
     justify-content: space-between;
-    align-items: center;
-    margin-bottom: 6px;
+    align-items: flex-end;
+    margin-bottom: 8px;
 }
-.hud-hero-name { font-size: 17px; color: #FFFFFF; letter-spacing: 1px; }
-.hud-hero-expr { font-size: 12px; color: #FF9EC6; }
+.hud-hero-name { font-size: 22px; font-weight: bold; color: #FFF7EC; letter-spacing: 2px; }
+.hud-hero-expr { font-size: 12px; color: #2FD6C3; letter-spacing: 1px; }
 .bar-shell {
     position: relative;
     width: 100%;
     height: 13px;
-    background-color: rgba(34, 25, 48, 230);
-    margin-bottom: 7px;
-    border-width: 1px;
-    border-color: rgba(255, 255, 255, 55);
+    margin-bottom: 9px;
+    background-color: #1C1C2A;
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #000000;
 }
 .hp-trail {
     position: absolute;
-    top: 0px;
-    left: 0px;
-    height: 100%;
-    background-color: #FFE9A6;
+    top: 0px; bottom: 0px; left: 0px;
+    background-color: #F7EDE0;
 }
 .hp-fill {
     position: absolute;
-    top: 0px;
-    left: 0px;
-    height: 100%;
-    background-color: #FF4D88;
+    top: 0px; bottom: 0px; left: 0px;
+    background-color: #2FD6C3;
+    border-width: 0px;
+    border-right-width: 2px;
+    border-right-color: #0B0B12;
 }
 .sp-fill {
     position: absolute;
-    top: 0px;
-    left: 0px;
-    height: 100%;
-    background-color: #54E6FF;
+    top: 0px; bottom: 0px; left: 0px;
+    background-color: #E5263F;
 }
 .hud-stat-row {
     display: flex;
     flex-direction: row;
     justify-content: space-between;
     font-size: 12px;
-    color: #D7CEEB;
+    color: #B9B2AA;
+    letter-spacing: 1px;
+    margin-top: 4px;
 }
 .party-roster {
     position: absolute;
-    top: 145px;
-    left: 24px;
-    width: 260px;
+    top: 250px;
+    left: 34px;
+    width: 300px;
+}
+.party-pill {
+    padding: 7px 12px;
+    margin-bottom: 5px;
+    background-color: rgba(11, 11, 18, 200);
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #8A8A99;
+    color: #E4DDD4;
+    font-size: 12px;
+    letter-spacing: 1px;
+}
+.combo-card {
+    position: absolute;
+    top: 120px;
+    right: 46px;
+    width: 300px;
+    padding: 14px 20px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 8px;
+    border-right-color: #000000;
+    border-bottom-width: 7px;
+    border-bottom-color: #000000;
+    transform: skewX(-10deg);
+}
+.combo-card > * { transform: skewX(10deg); }
+.combo-num { font-size: 40px; font-weight: bold; color: #FFF7EC; letter-spacing: 2px; }
+.combo-sub { font-size: 13px; color: #FFE3B0; letter-spacing: 3px; }
+
+/* -- title screen --------------------------------------------------------- */
+.title-backdrop {
+    position: absolute;
+    top: 0px; left: 0px; right: 0px; bottom: 0px;
+    background-color: #0B0B12;
+    border-width: 0px;
+}
+/* three vermilion wedges: the diagonal "cut paper" field behind the type */
+.title-slash-a {
+    position: absolute;
+    top: -140px; left: 660px;
+    width: 420px; height: 1000px;
+    background-color: #16111C;
+    transform: skewX(-14deg);
+}
+.title-slash-b {
+    position: absolute;
+    top: -140px; left: 700px;
+    width: 18px; height: 1000px;
+    background-color: #E5263F;
+    transform: skewX(-14deg);
+}
+.title-slash-c {
+    position: absolute;
+    top: -140px; left: 662px;
+    width: 7px; height: 1000px;
+    background-color: #F5B93B;
+    transform: skewX(-14deg);
+}
+.title-numeral {
+    position: absolute;
+    top: 200px;
+    right: 60px;
+    font-size: 110px;
+    font-weight: bold;
+    color: #E5263F;
+    letter-spacing: -2px;
+    transform: skewX(-14deg);
+}
+.title-left-column {
+    position: absolute;
+    top: 96px;
+    left: 46px;
+    width: 660px;
+    padding: 0px;
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0px;
+}
+.title-kicker {
+    font-size: 12px;
+    font-weight: bold;
+    color: #F5B93B;
+    letter-spacing: 5px;
+    padding-left: 10px;
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #F5B93B;
+    margin-bottom: 10px;
+}
+.title-main {
+    font-size: 38px;
+    font-weight: bold;
+    color: #FFF7EC;
+    letter-spacing: 1px;
+    margin-bottom: 4px;
+    border-width: 0px;
+    border-left-width: 10px;
+    border-left-color: #E5263F;
+    padding-left: 14px;
+}
+.title-sub { font-size: 13px; color: #8A8A99; letter-spacing: 2px; margin-bottom: 24px; padding-left: 14px; }
+.menu-stack {
     display: flex;
     flex-direction: column;
     gap: 6px;
 }
-.party-pill {
-    display: flex;
-    flex-direction: row;
-    justify-content: space-between;
-    padding: 6px 12px;
-    background-color: rgba(16, 13, 28, 204);
-    border-left-width: 3px;
-    border-left-color: #7CE8FF;
-    font-size: 12px;
-}
-.combo-card {
-    position: absolute;
-    top: 125px;
-    right: 28px;
-    padding: 12px 20px;
-    background-color: rgba(28, 12, 36, 218);
-    border-right-width: 4px;
-    border-right-color: #FFD166;
-    text-align: right;
-}
-.combo-num { font-size: 28px; color: #FFD972; }
-.combo-sub { font-size: 12px; color: #FFA8CE; }
-
-/* =========================================================================
-   SCREEN 1: TITLE / START SCREEN
-   ========================================================================= */
-.title-backdrop {
-    position: absolute;
-    top: 0px; left: 0px; right: 0px; bottom: 0px;
-    background-color: rgba(9, 7, 18, 148);
-}
-.title-left-column {
-    position: absolute;
-    top: 86px;
-    left: 56px;
-    width: 500px;
-    padding: 28px 32px;
-    background-color: rgba(15, 11, 27, 232);
-    border-left-width: 5px;
-    border-left-color: #FF66A3;
-    border-width: 1px;
-    border-color: rgba(255, 144, 194, 135);
-}
-.title-kicker { font-size: 12px; color: #7EE8FA; letter-spacing: 2px; margin-bottom: 6px; }
-.title-main { font-size: 30px; color: #FFFFFF; letter-spacing: 1px; margin-bottom: 6px; }
-.title-sub { font-size: 13px; color: #FFAED0; margin-bottom: 20px; }
-.menu-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-}
 .menu-btn-primary {
-    padding: 11px 18px;
-    background-color: rgba(224, 62, 126, 235);
-    border-left-width: 4px;
-    border-left-color: #FFE082;
-    color: #FFFFFF;
-    font-size: 15px;
+    width: 470px;
+    padding: 11px 20px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 7px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 17px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    transform: skewX(-8deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
 }
+.menu-btn-primary:hover { background-color: #F5B93B; color: #14100A; }
 .menu-btn {
-    padding: 10px 18px;
-    background-color: rgba(29, 22, 48, 224);
-    border-left-width: 3px;
-    border-left-color: #8875C8;
-    border-width: 1px;
-    border-color: rgba(168, 148, 224, 95);
-    color: #F0EAFD;
-    font-size: 14px;
+    width: 440px;
+    padding: 9px 18px;
+    background-color: #14141F;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #3A3A4E;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 4px;
+    border-bottom-color: #000000;
+    color: #E4DDD4;
+    font-size: 15px;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.menu-btn:hover {
+    background-color: #2A2A3C;
+    border-left-color: #E5263F;
+    color: #FFF7EC;
 }
 .title-right-card {
     position: absolute;
-    bottom: 42px;
-    right: 48px;
-    width: 430px;
-    padding: 18px 22px;
-    background-color: rgba(14, 11, 26, 224);
-    border-top-width: 3px;
-    border-top-color: #63F2C8;
-    border-width: 1px;
-    border-color: rgba(112, 240, 205, 120);
+    right: 46px;
+    bottom: 46px;
+    width: 470px;
+    padding: 14px 18px;
+    background-color: rgba(11, 11, 18, 230);
+    border-width: 0px;
+    border-top-width: 4px;
+    border-top-color: #2FD6C3;
+    border-left-width: 4px;
+    border-left-color: #2FD6C3;
 }
 
-/* =========================================================================
-   SHARED MODAL / PANEL SHELLS FOR SCREENS 2..7
-   ========================================================================= */
+/* -- shared shells for screens 2..7 --------------------------------------- */
 .screen-shell {
     position: absolute;
-    top: 76px;
-    left: 34px;
-    right: 34px;
-    bottom: 28px;
-    padding: 22px 26px;
-    background-color: rgba(13, 10, 24, 232);
-    border-width: 1px;
-    border-color: rgba(255, 134, 188, 125);
-    border-top-width: 3px;
-    border-top-color: #FF6FA8;
+    top: 74px;
+    left: 0px;
+    right: 0px;
+    bottom: 0px;
+    padding: 26px 40px;
+    background-color: #0B0B12;
+    border-width: 0px;
+    border-top-width: 1px;
+    border-top-color: #2C2C3D;
 }
 .section-header {
-    font-size: 21px;
-    color: #FFFFFF;
-    margin-bottom: 4px;
+    display: inline-block;
+    padding: 9px 22px 9px 16px;
+    margin-left: -4px;
+    margin-bottom: 8px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 8px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 20px;
+    font-weight: bold;
+    letter-spacing: 3px;
+    transform: skewX(-8deg);
 }
 .section-sub {
-    font-size: 12px;
-    color: #B9AED3;
-    margin-bottom: 16px;
+    font-size: 13px;
+    color: #8A8A99;
+    letter-spacing: 1px;
+    margin-bottom: 18px;
+    padding-left: 14px;
+    border-width: 0px;
+    border-left-width: 2px;
+    border-left-color: #2C2C3D;
 }
 .two-col {
     display: flex;
     flex-direction: row;
-    justify-content: space-between;
     gap: 22px;
 }
 .col-left { width: 42%; }
@@ -264,116 +406,265 @@ div { display: block; }
 
 .card-box {
     padding: 13px 16px;
-    margin-bottom: 10px;
-    background-color: rgba(25, 19, 42, 228);
-    border-left-width: 4px;
-    border-left-color: #FF7EB3;
-    border-width: 1px;
-    border-color: rgba(175, 152, 230, 95);
+    margin-bottom: 9px;
+    background-color: #14141F;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #E5263F;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
+    transition: background-color 0.10s ease-in;
 }
+.card-box:hover { background-color: #22222F; }
+/* accent variants: one guiding colour per submenu (chapters=gold, character=teal) */
 .card-box-cyan {
-    padding: 14px 18px;
-    margin-bottom: 10px;
-    background-color: rgba(20, 24, 44, 232);
-    border-left-width: 4px;
-    border-left-color: #5CE1E6;
-    border-width: 1px;
-    border-color: rgba(92, 225, 230, 115);
+    padding: 13px 16px;
+    margin-bottom: 9px;
+    background-color: #131A22;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #2FD6C3;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
+    transition: background-color 0.10s ease-in;
+}
+.card-box-cyan:hover { background-color: #1B2733; }
+.card-box-gold {
+    padding: 13px 16px;
+    margin-bottom: 9px;
+    background-color: #1C1810;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #F5B93B;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
 }
 .kv-row {
     display: flex;
     flex-direction: row;
     justify-content: space-between;
-    align-items: center;
-    padding: 8px 12px;
-    margin-bottom: 7px;
-    background-color: rgba(26, 20, 44, 220);
-    border-width: 1px;
-    border-color: rgba(145, 128, 196, 85);
+    gap: 16px;
+    padding: 7px 10px;
+    margin-bottom: 3px;
+    background-color: #101018;
+    border-width: 0px;
+    border-left-width: 2px;
+    border-left-color: #2C2C3D;
+    color: #CFC7BE;
+    font-size: 13px;
+    letter-spacing: 0.5px;
 }
 .pill-on {
     padding: 3px 10px;
-    background-color: rgba(34, 124, 98, 235);
-    color: #B8FFEA;
+    background-color: #2FD6C3;
+    border-width: 0px;
+    color: #06231F;
     font-size: 12px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
 }
 .action-cta {
-    padding: 10px 20px;
-    background-color: rgba(230, 68, 132, 240);
-    border-left-width: 4px;
-    border-left-color: #FFE082;
-    color: #FFFFFF;
-    font-size: 14px;
+    display: inline-block;
+    padding: 11px 22px;
     margin-top: 10px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 7px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 15px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    transform: skewX(-8deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
 }
+.action-cta:hover { background-color: #F5B93B; color: #14100A; }
 
-/* =========================================================================
-   SCREEN 5: INTERACTIVE VISUAL-NOVEL BRANCHING DIALOGUE
-   ========================================================================= */
+/* -- visual-novel dialogue ------------------------------------------------ */
 .vn-choices-stack {
     position: absolute;
-    bottom: 205px;
-    right: 44px;
-    width: 620px;
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
+    right: 52px;
+    bottom: 268px;
+    width: 520px;
 }
 .vn-choice-btn {
-    padding: 11px 18px;
-    background-color: rgba(22, 16, 40, 236);
-    border-left-width: 4px;
-    border-left-color: #FFD166;
-    border-width: 1px;
-    border-color: rgba(255, 209, 102, 155);
-    color: #FFF6DC;
-    font-size: 14px;
+    padding: 12px 18px;
+    margin-bottom: 6px;
+    background-color: rgba(20, 20, 31, 238);
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #E5263F;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    color: #E4DDD4;
+    font-size: 15px;
+    letter-spacing: 1px;
+    transform: skewX(-6deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
 }
+.vn-choice-btn:hover { background-color: #E5263F; color: #FFF7EC; }
 .vn-dialogue-box {
     position: absolute;
-    left: 40px;
-    right: 40px;
-    bottom: 26px;
-    height: 158px;
-    padding: 18px 26px;
-    background-color: rgba(12, 9, 23, 238);
-    border-top-width: 3px;
-    border-top-color: #FF6FA8;
-    border-width: 1px;
-    border-color: rgba(255, 138, 190, 145);
+    left: 46px;
+    right: 46px;
+    bottom: 58px;
+    height: 156px;
+    padding: 18px 24px;
+    background-color: rgba(8, 8, 13, 242);
+    border-width: 0px;
+    border-top-width: 5px;
+    border-top-color: #F7EDE0;
+    border-left-width: 8px;
+    border-left-color: #E5263F;
 }
 .vn-header-row {
     display: flex;
     flex-direction: row;
     justify-content: space-between;
-    margin-bottom: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+    padding-bottom: 7px;
+    border-width: 0px;
+    border-bottom-width: 1px;
+    border-bottom-color: #2C2C3D;
 }
-.vn-speaker { font-size: 18px; color: #FFB3D1; }
-.vn-meta { font-size: 13px; color: #7EE8FA; }
-.vn-body { font-size: 16px; color: #F9F5FF; line-height: 1.45; }
+.vn-speaker {
+    padding: 3px 12px;
+    background-color: #E5263F;
+    color: #FFF7EC;
+    font-size: 17px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    transform: skewX(-8deg);
+}
+.vn-meta { font-size: 12px; color: #2FD6C3; letter-spacing: 2px; }
+.vn-body { font-size: 17px; color: #FFF7EC; line-height: 1.5; letter-spacing: 0.5px; }
+.vn-continue {
+    position: absolute;
+    right: 24px;
+    bottom: 12px;
+    font-size: 12px;
+    font-weight: bold;
+    color: #E5263F;
+    letter-spacing: 2px;
+}
 
-/* =========================================================================
-   SCREEN 7: EXIT CONFIRMATION MODAL
-   ========================================================================= */
+/* -- exit modal ----------------------------------------------------------- */
 .modal-center {
     position: absolute;
-    top: 190px;
-    left: 340px;
-    right: 340px;
-    padding: 28px 34px;
-    background-color: rgba(16, 11, 28, 245);
-    border-top-width: 4px;
-    border-top-color: #FF5C8A;
-    border-width: 1px;
-    border-color: rgba(255, 118, 162, 175);
+    top: 250px;
+    left: 300px;
+    width: 680px;
+    padding: 26px 30px;
+    background-color: #12121C;
+    border-width: 0px;
+    border-top-width: 6px;
+    border-top-color: #E5263F;
+    border-right-width: 8px;
+    border-right-color: #000000;
+    border-bottom-width: 8px;
+    border-bottom-color: #000000;
 }
 .modal-btn-row {
     display: flex;
     flex-direction: row;
     justify-content: space-between;
-    gap: 12px;
-    margin-top: 22px;
+    gap: 10px;
+    margin-top: 20px;
 }
+/* Inside a modal the nav pills become full slab choices (P5 battle-menu weight). */
+.modal-btn-row .nav-tab {
+    padding: 11px 16px;
+    background-color: #1C1C2A;
+    border-width: 0px;
+    border-left-width: 4px;
+    border-left-color: #3A3A4E;
+    border-bottom-width: 4px;
+    border-bottom-color: #000000;
+    color: #E4DDD4;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+}
+.modal-btn-row .nav-tab:hover { background-color: #E5263F; color: #FFF7EC; border-left-color: #F5B93B; }
+.modal-btn-row .nav-tab-warn {
+    padding: 11px 16px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-left-width: 4px;
+    border-left-color: #F5B93B;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 4px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+}
+.modal-btn-row .nav-tab-warn:hover { background-color: #F5B93B; color: #14100A; }
+
+/* -- controller command bar ------------------------------------------------ */
+.footer-bar {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    gap: 26px;
+    position: absolute;
+    left: 0px;
+    right: 0px;
+    bottom: 0px;
+    height: 42px;
+    padding: 0px 44px;
+    background-color: #08080D;
+    border-width: 0px;
+    border-top-width: 2px;
+    border-top-color: #2C2C3D;
+}
+.foot-group {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+.foot-key {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    margin-right: 22px;
+}
+.key-cap {
+    display: inline-block;
+    width: 22px;
+    min-width: 22px;
+    margin-right: 7px;
+    padding: 2px 0px;
+    text-align: center;
+    background-color: #2C2C3D;
+    color: #F7EDE0;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+    transform: skewX(-8deg);
+}
+.key-face {
+    background-color: #E5263F;
+    color: #FFF7EC;
+}
+.foot-label { font-size: 11px; color: #8A8A99; letter-spacing: 2px; }
+.foot-spacer { width: 100%; }
+.foot-stamp { font-size: 11px; color: #3A3A4E; letter-spacing: 2px; }
 </style>
 </head>
 <body data-model="sakura_suite">
@@ -430,6 +721,10 @@ div { display: block; }
 
     <!-- SCREEN 1: TITLE / START SCREEN -->
     <div class="title-backdrop" data-if="screen_id == 1">
+        <div class="title-slash-a"></div>
+        <div class="title-slash-b"></div>
+        <div class="title-slash-c"></div>
+        <div class="title-numeral">ACT I</div>
         <div class="title-left-column">
             <div class="title-kicker">OPEN ANIME 3D ACTION RPG ENGINE // VULKAN 1.3</div>
             <div class="title-main">{{game_title}}</div>
@@ -587,6 +882,7 @@ div { display: block; }
                 <div class="vn-meta">{{vn_affection_badge}}</div>
             </div>
             <div class="vn-body">{{vn_text}}</div>
+            <div class="vn-continue">NEXT &gt;&gt;</div>
         </div>
     </div>
 
@@ -614,6 +910,19 @@ div { display: block; }
             <div class="nav-tab" data-event-click="ui_cmd('save_and_title')">SAVE YAML &amp; TITLE</div>
             <div class="nav-tab-warn" data-event-click="ui_cmd('confirm_exit')">CONFIRM EXIT TO DESKTOP</div>
         </div>
+    </div>
+
+    <!-- Persistent controller-aware command bar (thumb-zone legible on handhelds) -->
+    <div class="footer-bar" data-if="screen_id > 0">
+        <div class="foot-group">
+            <div class="foot-key"><div class="key-cap key-face">A</div><div class="foot-label">CONFIRM</div></div>
+            <div class="foot-key"><div class="key-cap">B</div><div class="foot-label">BACK</div></div>
+            <div class="foot-key"><div class="key-cap">X</div><div class="foot-label">INSPECT</div></div>
+            <div class="foot-key"><div class="key-cap">Y</div><div class="foot-label">SAVE</div></div>
+            <div class="foot-key"><div class="key-cap">LB</div><div class="foot-label">PREV TAB</div></div>
+            <div class="foot-key"><div class="key-cap">RB</div><div class="foot-label">NEXT TAB</div></div>
+        </div>
+        <div class="foot-stamp">BUILD 0.10.0-DEV</div>
     </div>
 
 </body>

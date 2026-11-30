@@ -1,9 +1,11 @@
-# SakuraEngine v0.9.1 — Anime 3D Game Engine & Studio IDE (Real CJK Glyphs in 9 Languages + Hair Cards & 2-4 Bone Jiggle Chains + Adaptive Thermal Quality Governor + 73-Node Unity URP ShaderGraph + 4x4 Flipbook Sprite VFX & Sun Flare + GTA VI Living-World NPCs with CCTV & Alarm Crime Sources + Installable APK/IPA Containers + SMTP-over-TLS Crash Delivery + WebGPU/Console Export Descriptors)
+# SakuraEngine v0.10.0 — Anime 3D Game Engine & Studio IDE (Persona-5-Grade "Vermilion Slab" UI Art Direction + VulkanMemoryAllocator Sub-Allocator + BC7/RDO Compressed Texture Import + Real CJK Glyphs in 9 Languages + Hair Cards & 2-4 Bone Jiggle Chains + Adaptive Thermal Quality Governor + 73-Node Unity URP ShaderGraph + 4x4 Flipbook Sprite VFX & Sun Flare + GTA VI Living-World NPCs with CCTV & Alarm Crime Sources + Installable APK/IPA Containers + SMTP-over-TLS Crash Delivery + WebGPU/Console Export Descriptors)
 
 ![SakuraEngine Live Production Showcase](docs/renders/00_sakura_live_showcase.gif)
 
 **SakuraEngine v0.9.1** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
 
+- **"Vermilion Slab" Anime UI Art Direction (`v0.10.0`)**: the 8-screen RmlUi suite was rebuilt against the Persona 5 / anime-action UI teardowns — oblique `skewX` slabs instead of rounded glass, an ink `#0B0B12` / vermilion `#E5263F` / cream `#F7EDE0` core with **one guiding accent per submenu** (gold chapters, teal character), hard two-sided black shadows with no blur, a cut-paper diagonal title field, synthetic-bold display type (per-`(size, weight)` face baking + extra stamped glyph quads), 100 ms hover transitions, a controller-aware **A/B/X/Y/LB/RB command bar**, and a real `z-index`ed toast. Rendered proof and the full reference→rule mapping: `docs/UI_ART_DIRECTION.md`, `docs/renders/31..36`.
+- **Real GPU Sub-Allocator & Block-Compressed Textures (`v0.10.0`)**: **VulkanMemoryAllocator 3.2.1** now backs every buffer and image in `VulkanRenderer` (no `vkAllocateMemory`/`vkFreeMemory`/`findMemoryType` call sites remain; `vmaSetAllocationName` labels, `VMA_EXT_MEMORY_BUDGET` stats, `describeGpuMemory()` status line), and `TextureImporter` encodes **BC7 (fast `bc7enc` + `rdo_bc_encoder` rate-distortion path), BC1, BC3, BC5** with box-filtered mip chains, a `.sakutex` container, `unpack_bc7` decode and PSNR metrics — 512×256 RGBA8 → BC7 measures **3.0:1 at 51.7–52.1 dB in 102–271 ms**. Design + limitations: `docs/GPU_MEMORY_AND_TEXTURE_IMPORT.md`, proof sheet `docs/renders/37`.
 - **Real CJK Text, Installable Mobile Containers & True SMTP TLS (`v0.9.1`)**: bundled **Noto Sans JP/SC/KR** subsets (SIL OFL 1.1, `tools/subset_cjk_fonts.py`) feed a **lazily packed CJK band** in the existing 1024×1024 `stb_truetype` atlas, so the `ja` / `ko` / `zh` localization tables now render actual kana, kanji, Hangul and hanzi (with a per-language Han-shape preference); the **Android export writes a real `.apk`** — genuine AXML `AndroidManifest.xml`, stored-ZIP container, `assets/*.sakupak` + LiveUpdate shard, optional `lib/arm64-v8a/*.so` and a JAR/v1 PKCS#7 signature — while iOS writes a `Payload/*.app` **`.ipa`** with a generated `Info.plist`; `SmtpMailTransport` performs **SMTP submission over TLS** (EHLO → AUTH PLAIN/LOGIN → MAIL → RCPT → DATA → QUIT, dot-stuffed, via `openssl s_client`); and **CCTV cameras + alarm panels** (`SurveillanceNetwork`) file crime reports with no NPC witness at all.
 - **Mobile-Class Hair & Adaptive Quality (`v0.9.0`)**: alpha-clipped **hair cards** (no strand simulation, no blended transparency) built from 2–4 bone **jiggle chains** with stiffness/damping/swing clamping and idle sleep, shaded by a **Kajiya-Kay dual-lobe anisotropic highlight** (140 primary / 16 secondary, 0.45 wrap, 0.34 alpha clip); plus a **proactive, asymmetric Adaptive Quality governor** driven by a 120-frame **p95** probe that walks a monotonic MAX → HIGH → MEDIUM → LOW → CRITICAL ladder (render scale, SSAA, shadow distance 80→30 m, cascades, foliage bias, animation LOD 0→2, particle density) and never reloads an asset.
 - **Unity-URP Material Authoring & AAA Sprite VFX (`v0.8.0`)**:
@@ -217,14 +219,17 @@ Full **3-bounce Next-Event-Estimated (NEE) Monte Carlo Path Tracer** (`AnimePath
 
 ## Build, Test & Regenerate All Showcase Media
 
-SakuraEngine builds cleanly out-of-the-box with CMake 3.22+ and a C++20 compiler. Every dependency — **Khronos `Vulkan-Headers` 1.3**, **`volk`**, **Jolt Physics v5**, **RmlUi 6.2**, **Lua 5.4.7**, **`yaml-cpp` 0.8.0**, **Tracy Profiler v0.11.1**, **`imnodes`**, **Phosphor Icons**, **StudioCherno/Walnut**, **Dear ImGui Docking**, **`miniaudio`**, and **`stb`** — is vendored directly under `third_party/` and `assets/fonts/`:
+SakuraEngine builds cleanly out-of-the-box with CMake 3.22+ and a C++20 compiler. Every dependency — **Khronos `Vulkan-Headers` 1.3**, **`volk`**, **Jolt Physics v5**, **RmlUi 6.2**, **Lua 5.4.7**, **`yaml-cpp` 0.8.0**, **Tracy Profiler v0.11.1**, **`imnodes`**, **Phosphor Icons**, **StudioCherno/Walnut**, **Dear ImGui Docking**, **`miniaudio`**, **`stb`**, **VulkanMemoryAllocator 3.2.1**, and **`bc7enc_rdo`** — is vendored directly under `third_party/` and `assets/fonts/`. v0.10 also **pruned**: Slang, SPIRV-Cross, EnTT, ImGuizmo, Aftermath, GLM, spdlog, assimp and nlohmann/json are not in the tree and are not needed by any translation unit:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -V
 
-# Capture the v0.9.1 CJK / CCTV showcases (26..30):
+# Capture the v0.10.0 UI art-direction + BC7 import showcases (31..37):
+./build/SakuraWalnutEditor --capture-v010 docs/renders
+
+# Capture the v0.9.1 CJK / CCTV showcases (26..30, restyled by v0.10):
 ./build/SakuraWalnutEditor --capture-v091 docs/renders
 
 # Capture the v0.9.0 hair-card + adaptive-quality lab (25):

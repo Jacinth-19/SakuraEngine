@@ -3,6 +3,7 @@
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/core/Scene.hpp"
 #include "sakura/engine/RmlUiSystem.hpp"
+#include "sakura/vulkan/GpuMemoryAllocator.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
 #define GLFW_INCLUDE_NONE
@@ -68,16 +69,16 @@ struct QueueFamilies {
 };
 
 struct BufferResource {
-    VkBuffer buffer{VK_NULL_HANDLE};
-    VkDeviceMemory memory{VK_NULL_HANDLE};
+    // Owned by GpuMemoryAllocator (a VMA sub-allocation), not a bare VkDeviceMemory.
+    sakura::vulkan::GpuMemoryAllocator::BufferAllocation allocation{};
+    VkBuffer buffer{VK_NULL_HANDLE}; // mirrors allocation.buffer for bind calls
     VkDeviceSize size{0};
-    VkDeviceSize allocationSize{0};
-    VkMemoryPropertyFlags memoryProperties{0};
+    bool hostVisible{false};
 };
 
 struct ImageResource {
+    sakura::vulkan::GpuMemoryAllocator::ImageAllocation allocation{};
     VkImage image{VK_NULL_HANDLE};
-    VkDeviceMemory memory{VK_NULL_HANDLE};
     VkImageView view{VK_NULL_HANDLE};
     VkFormat format{VK_FORMAT_UNDEFINED};
 };
@@ -137,6 +138,8 @@ private:
     VkSurfaceKHR surface_{VK_NULL_HANDLE};
     VkPhysicalDevice physicalDevice_{VK_NULL_HANDLE};
     VkDevice device_{VK_NULL_HANDLE};
+    // Sub-allocates every buffer/image from large device-memory blocks (VMA 3.2.1).
+    std::unique_ptr<sakura::vulkan::GpuMemoryAllocator> gpuMemory_;
     VkQueue graphicsQueue_{VK_NULL_HANDLE};
     VkQueue presentQueue_{VK_NULL_HANDLE};
     VkQueue asyncComputeQueue_{VK_NULL_HANDLE};
@@ -507,6 +510,12 @@ private:
         checkVk(vkCreateDevice(physicalDevice_, &createInfo, nullptr, &device_), "vkCreateDevice");
         volkLoadDevice(device_);
 
+        gpuMemory_ = std::make_unique<sakura::vulkan::GpuMemoryAllocator>();
+        if (!gpuMemory_->initialize(instance_, physicalDevice_, device_, VK_API_VERSION_1_3)) {
+            throw std::runtime_error("VulkanMemoryAllocator initialization failed.");
+        }
+        std::cout << "[SakuraEngine Vulkan 1.3] GPU memory backend: " << gpuMemory_->statusLine() << '\n';
+
         vkGetDeviceQueue(device_, queueFamilies_.graphics.value(), 0, &graphicsQueue_);
         vkGetDeviceQueue(device_, queueFamilies_.present.value(), 0, &presentQueue_);
         if (queueFamilies_.asyncCompute.has_value()) {
@@ -694,58 +703,31 @@ private:
         throw std::runtime_error("Could not find a Vulkan memory type with the requested properties.");
     }
 
-    BufferResource createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties) {
+    BufferResource createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,
+                                const char* label = "buffer") {
         BufferResource result;
-        result.size = std::max<VkDeviceSize>(size, 16);
-        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size = result.size;
-        bufferInfo.usage = usage;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        checkVk(vkCreateBuffer(device_, &bufferInfo, nullptr, &result.buffer), "vkCreateBuffer");
-
-        VkMemoryRequirements requirements{};
-        vkGetBufferMemoryRequirements(device_, result.buffer, &requirements);
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        result.allocationSize = requirements.size;
-        VkMemoryPropertyFlags actualProperties = properties;
-        try {
-            allocation.memoryTypeIndex = findMemoryType(requirements.memoryTypeBits, actualProperties);
-        } catch (const std::runtime_error&) {
-            if ((properties & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) !=
-                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) throw;
-            actualProperties = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-            allocation.memoryTypeIndex = findMemoryType(requirements.memoryTypeBits, actualProperties);
-        }
-        result.memoryProperties = actualProperties;
-        checkVk(vkAllocateMemory(device_, &allocation, nullptr, &result.memory), "vkAllocateMemory(buffer)");
-        checkVk(vkBindBufferMemory(device_, result.buffer, result.memory, 0), "vkBindBufferMemory");
+        const bool hostVisible = (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+        result.hostVisible = hostVisible;
+        // VMA owns the memory: it sub-allocates from large blocks, picks the memory type
+        // from the usage flags, and keeps host-visible staging buffers coherent.
+        result.allocation = gpuMemory_->createBuffer(size, usage, hostVisible, label);
+        result.buffer = result.allocation.buffer;
+        result.size = result.allocation.size;
         return result;
     }
 
     void writeBuffer(const BufferResource& buffer, const void* source, VkDeviceSize bytes) {
         if (bytes > buffer.size) throw std::runtime_error("CPU write exceeds Vulkan buffer allocation.");
-        void* mapped = nullptr;
-        checkVk(vkMapMemory(device_, buffer.memory, 0, VK_WHOLE_SIZE, 0, &mapped), "vkMapMemory");
-        std::memcpy(mapped, source, static_cast<std::size_t>(bytes));
-        if ((buffer.memoryProperties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
-            VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
-            range.memory = buffer.memory;
-            range.offset = 0;
-            range.size = VK_WHOLE_SIZE;
-            checkVk(vkFlushMappedMemoryRanges(device_, 1, &range), "vkFlushMappedMemoryRanges");
-        }
-        vkUnmapMemory(device_, buffer.memory);
+        gpuMemory_->writeBuffer(buffer.allocation, source, bytes);
     }
 
     void destroyBuffer(BufferResource& buffer) noexcept {
-        if (device_ != VK_NULL_HANDLE && buffer.buffer != VK_NULL_HANDLE) vkDestroyBuffer(device_, buffer.buffer, nullptr);
-        if (device_ != VK_NULL_HANDLE && buffer.memory != VK_NULL_HANDLE) vkFreeMemory(device_, buffer.memory, nullptr);
+        if (gpuMemory_ != nullptr) gpuMemory_->destroyBuffer(buffer.allocation);
         buffer = {};
     }
 
     ImageResource createImage(std::uint32_t width, std::uint32_t height, VkFormat format,
-                              VkImageUsageFlags usage, VkImageAspectFlags aspect) {
+                              VkImageUsageFlags usage, VkImageAspectFlags aspect, const char* label = "image") {
         ImageResource result;
         result.format = format;
         VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -759,15 +741,8 @@ private:
         imageInfo.usage = usage;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        checkVk(vkCreateImage(device_, &imageInfo, nullptr, &result.image), "vkCreateImage");
-
-        VkMemoryRequirements requirements{};
-        vkGetImageMemoryRequirements(device_, result.image, &requirements);
-        VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = findMemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        checkVk(vkAllocateMemory(device_, &allocation, nullptr, &result.memory), "vkAllocateMemory(image)");
-        checkVk(vkBindImageMemory(device_, result.image, result.memory, 0), "vkBindImageMemory");
+        result.allocation = gpuMemory_->createImage(imageInfo, true, label);
+        result.image = result.allocation.image;
 
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         viewInfo.image = result.image;
@@ -784,8 +759,7 @@ private:
 
     void destroyImage(ImageResource& image) noexcept {
         if (device_ != VK_NULL_HANDLE && image.view != VK_NULL_HANDLE) vkDestroyImageView(device_, image.view, nullptr);
-        if (device_ != VK_NULL_HANDLE && image.image != VK_NULL_HANDLE) vkDestroyImage(device_, image.image, nullptr);
-        if (device_ != VK_NULL_HANDLE && image.memory != VK_NULL_HANDLE) vkFreeMemory(device_, image.memory, nullptr);
+        if (gpuMemory_ != nullptr) gpuMemory_->destroyImage(image.allocation);
         image = {};
     }
 
@@ -2443,6 +2417,8 @@ private:
             destroySwapchainViewsAndSwapchain();
             if (commandPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, commandPool_, nullptr);
             commandPool_ = VK_NULL_HANDLE;
+            // The allocator must go before the device it belongs to.
+            if (gpuMemory_) gpuMemory_->shutdown();
             vkDestroyDevice(device_, nullptr);
             device_ = VK_NULL_HANDLE;
         }

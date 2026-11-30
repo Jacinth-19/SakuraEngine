@@ -108,7 +108,7 @@ public:
 struct MobileAppPayload {
     std::string appTitle = "SakuraShrineArena";
     std::string bundleIdentifier = "com.sakuraengine.shrinearena";
-    std::string version = "0.9.1";
+    std::string version = "0.10.0";
     int versionCode = 1;
     int minSdkVersion = 24;
     int targetSdkVersion = 28;
