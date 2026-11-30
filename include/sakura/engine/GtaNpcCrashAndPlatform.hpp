@@ -1,5 +1,9 @@
 #pragma once
 
+#include "sakura/engine/BinaryContainerWriter.hpp"
+#include "sakura/engine/SmtpMailTransport.hpp"
+
+
 #include "sakura/core/Math.hpp"
 #include "sakura/core/Scene.hpp"
 #include "sakura/engine/AnimStateMachine.hpp"
@@ -222,6 +226,101 @@ struct CrimeReport {
     std::string suspectDescription = "Pink kimono, drawn katana"; // modular suspect profile tokens
 };
 
+// ============================================================================
+// 4b. CCTV cameras & alarm panels -- crime sources that do not need an NPC
+//     witness in the street. A camera inside its cone files a report with its
+//     own label; a tripped alarm dispatches responders without any witness at
+//     all. Both feed the same CrimeReport ledger as a living NPC.
+// ============================================================================
+enum class CctvState : std::uint8_t {
+    Online = 0,     // powered, not yet recording this incident
+    Recording = 1,  // rolling, footage timer running
+    Degraded = 2,   // powered but low confidence (rain / signal loss)
+    Offline = 3,    // shot out / unplugged: sees nothing
+    Count = 4
+};
+
+const char* cctvStateName(CctvState state) noexcept;
+
+struct CctvCamera {
+    std::uint32_t id = 0u;
+    std::string label = "Cam_Torii_Gate";
+    Vec3 position{0.0f, 3.1f, 0.0f};
+    Vec3 forward{0.0f, -0.30f, 1.0f};
+    float fovDegrees = 68.0f;
+    float rangeMeters = 24.0f;
+    CctvState state = CctvState::Recording;
+    float recordedSeconds = 0.0f;   // accumulated footage for this shift
+    std::uint32_t sightings = 0u;   // incidents this camera has filed
+
+    bool seesPoint(const Vec3& worldPoint) const noexcept;
+};
+
+struct AlarmPanel {
+    std::uint32_t id = 0u;
+    std::string label = "Alarm_Shrine_Vault";
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    float triggerRadiusMeters = 6.0f;
+    bool armed = true;
+    bool triggered = false;
+    float sirenSeconds = 0.0f;      // counts down from sirenDurationSeconds
+    float sirenDurationSeconds = 18.0f;
+    int dispatchStars = 3;          // wanted stars this panel calls in on trip
+    std::uint32_t tripCount = 0u;
+};
+
+struct SurveillanceEvent {
+    enum class Kind : std::uint8_t { CctvSighting = 0, AlarmTrip = 1 };
+    Kind kind = Kind::CctvSighting;
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    std::uint32_t sourceId = 0u;
+    std::string sourceLabel;
+    float confidence = 1.0f;        // [0..1] degraded cameras are lower
+    float severity = 0.5f;          // maps into CrimeReport::severity
+    bool dispatchesResponders = false;
+    std::string suspectDescription = "Pink kimono, drawn katana";
+};
+
+class SurveillanceNetwork {
+public:
+    std::uint32_t installCamera(const std::string& label, Vec3 position, Vec3 forward,
+                                float fovDegrees = 68.0f, float rangeMeters = 24.0f);
+    std::uint32_t installAlarm(const std::string& label, Vec3 position,
+                               float triggerRadiusMeters = 6.0f, int dispatchStars = 3);
+
+    bool setCameraState(std::uint32_t cameraId, CctvState state);
+    bool armAlarm(std::uint32_t alarmId, bool armed);
+    bool triggerAlarm(std::uint32_t alarmId);   // manual pull station / door contact
+
+    // Sightings by every online camera whose cone covers `crimePos`.
+    std::vector<SurveillanceEvent> observeCrime(const Vec3& crimePos, float severity) const;
+    // Any armed panel within radius of `worldPos` trips; returns the events raised.
+    std::vector<SurveillanceEvent> tripAlarmsNear(const Vec3& worldPos);
+
+    // Advances footage, siren countdown and re-arming.
+    void update(float dtSeconds);
+
+    const std::vector<CctvCamera>& cameras() const noexcept { return cameras_; }
+    std::vector<CctvCamera>& camerasMut() noexcept { return cameras_; }
+    const std::vector<AlarmPanel>& alarms() const noexcept { return alarms_; }
+    std::vector<AlarmPanel>& alarmsMut() noexcept { return alarms_; }
+
+    std::uint32_t onlineCameraCount() const noexcept;
+    std::uint32_t activeAlarmCount() const noexcept;
+    const std::vector<SurveillanceEvent>& eventLog() const noexcept { return eventLog_; }
+    void clearEventLog() { eventLog_.clear(); }
+
+    // Installs the four-camera + two-panel set the shrine plaza ships with.
+    void installDefaultShrineTownGrid();
+
+private:
+    std::vector<CctvCamera> cameras_{};
+    std::vector<AlarmPanel> alarms_{};
+    std::vector<SurveillanceEvent> eventLog_{};
+    std::uint32_t nextCameraId_{1u};
+    std::uint32_t nextAlarmId_{1u};
+};
+
 class GtaViNpcSystem {
 public:
     float timeOfDayHours = 16.5f; // [0..24), e.g. 16.5 = 4:30 PM Golden Hour
@@ -251,11 +350,19 @@ public:
     const std::vector<CrimeReport>& crimeReports() const noexcept { return witnessReports_; }
     Vec3 lastCrimeScene() const noexcept { return lastCrimeScene_; }
 
+    // --- CCTV / alarm crime sources ---
+    SurveillanceNetwork& surveillance() noexcept { return surveillance_; }
+    const SurveillanceNetwork& surveillance() const noexcept { return surveillance_; }
+    // Files every camera sighting and alarm trip at `crimePos` through the same
+    // witness ledger. Returns how many new reports were created.
+    std::uint32_t reportSurveilledCrime(const Vec3& crimePos, float severity);
+
 private:
     Vec3 scheduledTargetFor(const LivingWorldNpc& npc) const noexcept;
     std::vector<LivingWorldNpc> npcs_;
     std::uint32_t nextNpcId_ = 1u;
     std::vector<CrimeReport> witnessReports_;
+    SurveillanceNetwork surveillance_{};
     Vec3 lastCrimeScene_{0.0f, 0.0f, 0.0f};
     int wantedLevel_ = 0;
     float policeResponseTimer_ = 0.0f;
@@ -291,6 +398,13 @@ public:
     std::string supportRecipientEmail = "crash-reports@sakuraengine.dev";
     std::string smtpServerHost = "smtp.sakuraengine.dev";
     int smtpServerPort = 587;
+    // Real submission settings (v0.9.0). Empty credentials => AUTH is skipped, and the
+    // mailer degrades to the `.eml` outbox when no `openssl` CLI is available.
+    std::string smtpUsername = "crash-bot@sakuraengine.dev";
+    std::string smtpPassword{};
+    std::string smtpFromAddress = "noreply@sakuraengine.dev";
+    SmtpSecurity smtpSecurity = SmtpSecurity::StartTls;
+    int smtpTimeoutMs = 5000;
     bool autoCaptureOnSignal = true;
     float hangWatchdogThresholdSec = 5.0f;
 
@@ -310,6 +424,10 @@ public:
                                              const std::string& userDescription = {},
                                              bool attemptNetworkSmtp = false) const;
 
+    // Transcript of the most recent SMTP attempt (password redacted), for the editor
+    // diagnostics page and for post-mortem auditing of delivery failures.
+    const SmtpDeliveryReport& lastSmtpDelivery() const noexcept { return lastSmtpDelivery_; }
+
     const std::vector<CrashDiagnosticReport>& capturedReports() const noexcept { return history_; }
 
 private:
@@ -317,6 +435,7 @@ private:
     double lastHeartbeatMs_ = 16.6;
     std::string currentScene_ = "SakuraTwilightShrine";
     std::vector<CrashDiagnosticReport> history_;
+    mutable SmtpDeliveryReport lastSmtpDelivery_{};
 };
 
 // ============================================================================
@@ -329,6 +448,12 @@ enum class TargetBuildPlatform : std::uint8_t {
     Web_HTML5_WASM = 3,
     Android_arm64 = 4,
     iOS_arm64 = 5,
+    // Console targets exist so the bundler emits a submission-ready descriptor and
+    // asset payload. The executable itself must be linked against the vendor SDK,
+    // which is under NDA and cannot be present in this repository.
+    PlayStation5 = 6,
+    XboxSeriesXS = 7,
+    Switch2 = 8,
 };
 
 const char* targetBuildPlatformName(TargetBuildPlatform p) noexcept;
@@ -343,10 +468,44 @@ struct DefoldBundleConfig {
     bool compressTexturesAstcOrBc7 = true;
     bool enableLiveUpdateSplitArchive = true; // Defold LiveUpdate streaming pack!
     std::vector<std::string> liveUpdateExcludedPrefixes = {"assets/dialogue/", "assets/textures/vfx/"};
+    // Mobile packaging inputs. Signing material is optional: without it the APK is
+    // produced unsigned and the report says so instead of pretending it installs.
+    std::string nativeLibraryPath{};        // e.g. build/android/libmain.so
+    std::string androidPrivateKeyPemPath{}; // PEM RSA/EC key
+    std::string androidCertificatePemPath{};// matching PEM certificate
+    std::string iosExecutablePath{};        // Mach-O from an Xcode build
+    std::string iosProvisioningProfilePath{};
+    int versionCode = 1;
+};
+
+// HTML5 export detail: the shell is real WebGPU boot code; the engine binary is a
+// separate Emscripten build product that this repository does not contain.
+struct WebGpuExportInfo {
+    bool wroteShell = false;
+    bool engineWasmPresent = false;
+    std::string shellPath{};
+    std::string featureManifestPath{};
+    std::vector<std::string> requiredBrowserFeatures{}; // navigator.gpu + limits we rely on
+    std::string note{};
+};
+
+// Console export detail: descriptors + asset packs are produced; the executable is not.
+struct ConsoleExportInfo {
+    bool wroteSubmissionDescriptor = false;
+    bool executableProduced = false;
+    std::string vendorSdkName{};
+    std::string descriptorPath{};
+    std::string note{};
 };
 
 struct DefoldBundleReport {
     bool succeeded = false;
+    WebGpuExportInfo web{};
+    ConsoleExportInfo console{};
+    // Installable mobile artifacts (v0.9.0). `apk`/`ipa` are empty for desktop and web
+    // targets. `installabilityNote` states exactly what a device will do with them.
+    MobilePackagingResult apk{};
+    MobilePackagingResult ipa{};
     TargetBuildPlatform platform = TargetBuildPlatform::Linux_x86_64;
     std::string outputDirectory;
     std::string gameProjectManifestPath;

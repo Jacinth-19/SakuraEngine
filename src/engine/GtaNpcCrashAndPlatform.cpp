@@ -386,6 +386,7 @@ void GtaViNpcSystem::populateDefaultShrineTownPlaza() {
     spawnNpc("Sentinel_Takeshi",GtaNpcArchetype::TownGuard,      {-2.4f, 0.0f,  1.4f});
     spawnNpc("Tourist_Hana",    GtaNpcArchetype::CuriousTourist, { 1.7f, 0.0f,  1.6f});
     spawnNpc("Ronin_Kuro",      GtaNpcArchetype::WanderingRonin, { 0.0f, 0.0f, -2.8f});
+    surveillance_.installDefaultShrineTownGrid();
 }
 
 std::uint32_t GtaViNpcSystem::spawnNpc(const std::string& name, GtaNpcArchetype archetype, Vec3 startPos) {
@@ -400,6 +401,223 @@ std::uint32_t GtaViNpcSystem::spawnNpc(const std::string& name, GtaNpcArchetype 
     npc.shelterAnchor = {-3.2f, 0.0f, -3.2f};
     npcs_.push_back(std::move(npc));
     return npcs_.back().id;
+}
+
+// ============================================================================
+// 4b. CCTV cameras & alarm panels
+// ============================================================================
+const char* cctvStateName(CctvState state) noexcept {
+    switch (state) {
+    case CctvState::Online:    return "ONLINE";
+    case CctvState::Recording: return "RECORDING";
+    case CctvState::Degraded:  return "DEGRADED";
+    case CctvState::Offline:   return "OFFLINE";
+    default:                   return "OFFLINE";
+    }
+}
+
+bool CctvCamera::seesPoint(const Vec3& worldPoint) const noexcept {
+    if (state == CctvState::Offline) return false;
+    const Vec3 toPoint = worldPoint - position;
+    const float dist = length(toPoint);
+    if (dist <= 1.0e-4f || dist > rangeMeters) return false;
+    const Vec3 dir = toPoint / dist;
+    const float halfAngleRad = radians(fovDegrees * 0.5f);
+    const float cosAngle = dot(normalize(forward), dir);
+    return cosAngle >= std::cos(halfAngleRad);
+}
+
+std::uint32_t SurveillanceNetwork::installCamera(const std::string& label, Vec3 position, Vec3 forward,
+                                                 float fovDegrees, float rangeMeters) {
+    CctvCamera cam{};
+    cam.id = nextCameraId_++;
+    cam.label = label;
+    cam.position = position;
+    cam.forward = normalize(forward);
+    cam.fovDegrees = clamp(fovDegrees, 10.0f, 170.0f);
+    cam.rangeMeters = std::max(1.0f, rangeMeters);
+    cam.state = CctvState::Recording;
+    cameras_.push_back(cam);
+    return cam.id;
+}
+
+std::uint32_t SurveillanceNetwork::installAlarm(const std::string& label, Vec3 position,
+                                                float triggerRadiusMeters, int dispatchStars) {
+    AlarmPanel panel{};
+    panel.id = nextAlarmId_++;
+    panel.label = label;
+    panel.position = position;
+    panel.triggerRadiusMeters = std::max(0.5f, triggerRadiusMeters);
+    panel.dispatchStars = std::clamp(dispatchStars, 1, 5);
+    alarms_.push_back(panel);
+    return panel.id;
+}
+
+bool SurveillanceNetwork::setCameraState(std::uint32_t cameraId, CctvState state) {
+    for (auto& cam : cameras_) {
+        if (cam.id != cameraId) continue;
+        cam.state = state;
+        if (state == CctvState::Offline) cam.recordedSeconds = 0.0f;
+        return true;
+    }
+    return false;
+}
+
+bool SurveillanceNetwork::armAlarm(std::uint32_t alarmId, bool armed) {
+    for (auto& panel : alarms_) {
+        if (panel.id != alarmId) continue;
+        panel.armed = armed;
+        if (!armed) {
+            panel.triggered = false;
+            panel.sirenSeconds = 0.0f;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool SurveillanceNetwork::triggerAlarm(std::uint32_t alarmId) {
+    for (auto& panel : alarms_) {
+        if (panel.id != alarmId) continue;
+        if (!panel.armed || panel.triggered) return false;
+        panel.triggered = true;
+        panel.sirenSeconds = panel.sirenDurationSeconds;
+        ++panel.tripCount;
+        SurveillanceEvent ev{};
+        ev.kind = SurveillanceEvent::Kind::AlarmTrip;
+        ev.position = panel.position;
+        ev.sourceId = panel.id;
+        ev.sourceLabel = panel.label;
+        ev.confidence = 1.0f;
+        ev.severity = 0.85f;
+        ev.dispatchesResponders = true;
+        eventLog_.push_back(ev);
+        return true;
+    }
+    return false;
+}
+
+std::vector<SurveillanceEvent> SurveillanceNetwork::observeCrime(const Vec3& crimePos, float severity) const {
+    std::vector<SurveillanceEvent> out;
+    for (const auto& cam : cameras_) {
+        if (!cam.seesPoint(crimePos)) continue;
+        SurveillanceEvent ev{};
+        ev.kind = SurveillanceEvent::Kind::CctvSighting;
+        ev.position = crimePos;
+        ev.sourceId = cam.id;
+        ev.sourceLabel = cam.label;
+        ev.confidence = (cam.state == CctvState::Degraded) ? 0.45f : 0.95f;
+        ev.severity = clamp(severity, 0.0f, 1.0f) * ev.confidence;
+        ev.dispatchesResponders = true;
+        out.push_back(ev);
+    }
+    return out;
+}
+
+std::vector<SurveillanceEvent> SurveillanceNetwork::tripAlarmsNear(const Vec3& worldPos) {
+    std::vector<SurveillanceEvent> out;
+    for (auto& panel : alarms_) {
+        if (!panel.armed || panel.triggered) continue;
+        if (length(worldPos - panel.position) > panel.triggerRadiusMeters) continue;
+        if (!triggerAlarm(panel.id)) continue;
+        out.push_back(eventLog_.back());
+    }
+    return out;
+}
+
+void SurveillanceNetwork::update(float dtSeconds) {
+    const float dt = std::max(0.0f, dtSeconds);
+    for (auto& cam : cameras_) {
+        if (cam.state == CctvState::Recording) cam.recordedSeconds += dt;
+    }
+    for (auto& panel : alarms_) {
+        if (!panel.triggered) continue;
+        panel.sirenSeconds = std::max(0.0f, panel.sirenSeconds - dt);
+        if (panel.sirenSeconds <= 0.0f) {
+            // Siren winds down and the panel re-arms, ready for the next incident.
+            panel.triggered = false;
+            panel.armed = true;
+        }
+    }
+}
+
+std::uint32_t SurveillanceNetwork::onlineCameraCount() const noexcept {
+    std::uint32_t count = 0u;
+    for (const auto& cam : cameras_) {
+        if (cam.state != CctvState::Offline) ++count;
+    }
+    return count;
+}
+
+std::uint32_t SurveillanceNetwork::activeAlarmCount() const noexcept {
+    std::uint32_t count = 0u;
+    for (const auto& panel : alarms_) {
+        if (panel.triggered) ++count;
+    }
+    return count;
+}
+
+void SurveillanceNetwork::installDefaultShrineTownGrid() {
+    cameras_.clear();
+    alarms_.clear();
+    nextCameraId_ = 1u;
+    nextAlarmId_ = 1u;
+    // Torii gate approach, vault door, market lane and the plaza mast.
+    installCamera("Cam_Torii_Gate",   {0.0f, 3.4f, 4.6f}, {0.0f, -0.34f, -1.0f}, 74.0f, 26.0f);
+    installCamera("Cam_Vault_Door",   {2.1f, 2.6f, -3.4f}, {-0.4f, -0.20f, 1.0f}, 62.0f, 15.0f);
+    installCamera("Cam_Market_Lane",  {-3.2f, 3.0f, -1.2f}, {0.7f, -0.28f, 0.6f}, 80.0f, 20.0f);
+    installCamera("Cam_Plaza_Mast",   {0.0f, 5.2f, -0.4f}, {0.0f, -0.85f, 0.05f}, 96.0f, 30.0f);
+    installAlarm("Alarm_Shrine_Vault", {2.4f, 0.0f, -3.0f}, 5.0f, 3);
+    installAlarm("Alarm_Market_Stall", {-3.0f, 0.0f, -0.8f}, 4.0f, 2);
+    cameras_[0].state = CctvState::Recording;
+    cameras_[2].state = CctvState::Degraded; // rain-degraded lane camera
+}
+
+std::uint32_t GtaViNpcSystem::reportSurveilledCrime(const Vec3& crimePos, float severity) {
+    std::uint32_t filed = 0u;
+    for (const auto& sighting : surveillance_.observeCrime(crimePos, severity)) {
+        CrimeReport rep{};
+        rep.position = crimePos;
+        rep.witnessId = 10000u + sighting.sourceId; // synthetic witness id = camera index
+        rep.witnessName = sighting.sourceLabel;
+        rep.severity = sighting.severity;
+        rep.calledAuthorities = sighting.dispatchesResponders;
+        rep.suspectDescription = sighting.suspectDescription + " (CCTV)";
+        witnessReports_.push_back(rep);
+        ++filed;
+        wantedHeat_ = clamp(wantedHeat_ + 0.55f + rep.severity * 1.7f, 0.0f, 5.6f);
+        policeResponseTimer_ = std::max(policeResponseTimer_, 14.0f + rep.severity * 16.0f);
+        for (auto& cam : surveillance_.camerasMut()) {
+            if (cam.id == sighting.sourceId) {
+                ++cam.sightings;
+                cam.state = CctvState::Recording;
+                break;
+            }
+        }
+    }
+    for (const auto& trip : surveillance_.tripAlarmsNear(crimePos)) {
+        CrimeReport rep{};
+        rep.position = crimePos;
+        rep.witnessId = 20000u + trip.sourceId; // synthetic witness id = alarm index
+        rep.witnessName = trip.sourceLabel;
+        rep.severity = trip.severity;
+        rep.calledAuthorities = true;
+        rep.suspectDescription = "Alarm trip (no visual)";
+        witnessReports_.push_back(rep);
+        ++filed;
+        policeResponseTimer_ = std::max(policeResponseTimer_, 24.0f);
+        for (auto& panel : surveillance_.alarmsMut()) {
+            if (panel.id == trip.sourceId) {
+                wantedHeat_ = clamp(wantedHeat_ + static_cast<float>(panel.dispatchStars), 0.0f, 5.6f);
+                break;
+            }
+        }
+    }
+    if (filed > 0u) {
+        lastCrimeScene_ = crimePos;
+        wantedLevel_ = static_cast<int>(clamp(wantedHeat_, 0.0f, 5.0f));
+    }
+    return filed;
 }
 
 std::uint32_t GtaViNpcSystem::reportCrime(const Vec3& crimePos, std::uint32_t witnessId, float severity) {
@@ -524,6 +742,7 @@ void GtaViNpcSystem::update(float dtSeconds, Vec3 playerWorldPos, bool playerWea
     wantedLevel_ = static_cast<int>(clamp(wantedHeat_, 0.0f, 5.0f));
     policeResponseTimer_ = std::max(0.0f, policeResponseTimer_ - dt);
     for (auto& rep : witnessReports_) rep.secondsAgo += dt;
+    surveillance_.update(dt); // footage timers, siren countdown, alarm re-arm
 
     // Law-enforcement archetypes converge on the last reported crime scene while responders are up.
     if (policeResponseTimer_ > 0.0f) {
@@ -978,36 +1197,42 @@ EmailDispatchResult CrashReporterSystem::sendCrashReportEmail(
     res.mailtoUri = "mailto:" + toAddr + "?subject=" + urlEncodeSimple(subject) +
                     "&body=" + urlEncodeSimple(body.str().substr(0, 700));
 
-    // 3. Optional live TCP SMTP submission if an SMTP relay is reachable
-#if defined(__unix__) || defined(__APPLE__)
+    // 3. Real SMTP submission over TLS (EHLO -> AUTH -> MAIL -> RCPT -> DATA -> QUIT).
+    //    Falls through to the `.eml` outbox + `mailto:` pairing above when no relay,
+    //    no credentials or no `openssl` CLI is available; the result records which
+    //    transport actually carried the message.
     if (attemptNetworkSmtp && !smtpServerHost.empty()) {
-        addrinfo hints{};
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* resolved = nullptr;
-        if (::getaddrinfo(smtpServerHost.c_str(), std::to_string(smtpServerPort).c_str(), &hints, &resolved) == 0 && resolved != nullptr) {
-            const int sock = ::socket(resolved->ai_family, resolved->ai_socktype, resolved->ai_protocol);
-            if (sock >= 0) {
-                timeval tv{1, 0};
-                ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-                ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-                if (::connect(sock, resolved->ai_addr, resolved->ai_addrlen) == 0) {
-                    const std::string ehlo = "EHLO sakuraengine.local\r\nQUIT\r\n";
-                    (void)::send(sock, ehlo.data(), ehlo.size(), 0);
-                    res.transportUsed = "SMTP-Socket + Outbox-EML";
-                }
-                ::close(sock);
-            }
-            ::freeaddrinfo(resolved);
+        SmtpCredentials creds{};
+        creds.host = smtpServerHost;
+        creds.port = smtpServerPort;
+        creds.security = smtpSecurity;
+        creds.username = smtpUsername;
+        creds.password = smtpPassword;
+        creds.fromAddress = smtpFromAddress;
+        creds.timeoutMs = smtpTimeoutMs;
+
+        SmtpMessage msg{};
+        msg.to = toAddr;
+        msg.subject = subject;
+        msg.body = body.str();
+
+        SmtpDeliveryReport delivery = sendSmtpMessage(creds, msg);
+        lastSmtpDelivery_ = delivery;
+        if (delivery.sent) {
+            res.queuedOrSent = true;
+            res.transportUsed = delivery.transportLabel;
+            res.statusMessage = "SMTP accepted report '" + report.reportId + "' (" +
+                                std::to_string(delivery.lastReplyCode) + " " +
+                                delivery.lastReplyLine + ")";
+        } else {
+            res.transportUsed += " (SMTP failed: " + delivery.error + ")";
         }
     }
-#else
-    (void)attemptNetworkSmtp;
-#endif
 
-    res.statusMessage = "Crash report '" + report.reportId + "' prepared for " + toAddr +
-                        " (" + res.transportUsed + " -> " + res.outboxFilePath + ")";
-    (void)res.statusMessage;
+    if (res.statusMessage.empty()) {
+        res.statusMessage = "Crash report '" + report.reportId + "' prepared for " + toAddr +
+                            " (" + res.transportUsed + " -> " + res.outboxFilePath + ")";
+    }
     return res;
 }
 
@@ -1022,6 +1247,9 @@ const char* targetBuildPlatformName(TargetBuildPlatform p) noexcept {
     case TargetBuildPlatform::Web_HTML5_WASM:   return "Web HTML5 (WebGPU + WASM)";
     case TargetBuildPlatform::Android_arm64:    return "Android (arm64-v8a .apk/.aab)";
     case TargetBuildPlatform::iOS_arm64:        return "iOS (arm64 .ipa)";
+    case TargetBuildPlatform::PlayStation5:     return "PlayStation 5 (submission bundle)";
+    case TargetBuildPlatform::XboxSeriesXS:     return "Xbox Series X|S (submission bundle)";
+    case TargetBuildPlatform::Switch2:          return "Nintendo Switch 2 (submission bundle)";
     }
     return "Linux (x86_64)";
 }
@@ -1035,6 +1263,9 @@ const char* targetBuildBinaryFilename(TargetBuildPlatform p, const std::string& 
     case TargetBuildPlatform::Web_HTML5_WASM:   buf = "index.html"; break;
     case TargetBuildPlatform::Android_arm64:    buf = appTitle + "-arm64-release.apk"; break;
     case TargetBuildPlatform::iOS_arm64:        buf = appTitle + "-ios-arm64.ipa"; break;
+    case TargetBuildPlatform::PlayStation5:     buf = appTitle + "-ps5-submission.yaml"; break;
+    case TargetBuildPlatform::XboxSeriesXS:     buf = appTitle + "-xbox-submission.yaml"; break;
+    case TargetBuildPlatform::Switch2:          buf = appTitle + "-switch2-submission.yaml"; break;
     }
     return buf.c_str();
 }
@@ -1053,6 +1284,9 @@ DefoldBundleReport DefoldPlatformBundler::buildPlatformBundle(
     case TargetBuildPlatform::Web_HTML5_WASM:   platSlug = "html5_webgpu_wasm"; break;
     case TargetBuildPlatform::Android_arm64:    platSlug = "android_arm64"; break;
     case TargetBuildPlatform::iOS_arm64:        platSlug = "ios_arm64"; break;
+    case TargetBuildPlatform::PlayStation5:     platSlug = "playstation5"; break;
+    case TargetBuildPlatform::XboxSeriesXS:     platSlug = "xbox_series_xs"; break;
+    case TargetBuildPlatform::Switch2:          platSlug = "switch2"; break;
     }
 
     const std::filesystem::path outDir = std::filesystem::path(buildRootDir) / platSlug;
@@ -1138,10 +1372,41 @@ DefoldBundleReport DefoldPlatformBundler::buildPlatformBundle(
         rep.totalBytesWritten += liveBytes;
     }
 
-    // 3. Emit platform launcher / HTML5 shell / mobile manifest stub so bundle folder is complete!
+    // 3a. Mobile targets get a real container: APK (AXML manifest + assets + v1
+    //     signature) or IPA (Payload/*.app with Info.plist). Desktop/web keep the
+    //     shell launcher below.
+    if (cfg.platform == TargetBuildPlatform::Android_arm64 || cfg.platform == TargetBuildPlatform::iOS_arm64) {
+        MobileAppPayload payload{};
+        payload.appTitle = cfg.projectTitle;
+        payload.bundleIdentifier = cfg.bundleIdentifier;
+        payload.version = cfg.version;
+        payload.versionCode = cfg.versionCode;
+        payload.nativeLibraryName = cfg.nativeLibraryPath.empty() ? "main" : cfg.nativeLibraryPath;
+        payload.androidPrivateKeyPemPath = cfg.androidPrivateKeyPemPath;
+        payload.androidCertificatePemPath = cfg.androidCertificatePemPath;
+        payload.iosExecutablePath = cfg.iosExecutablePath;
+        payload.iosProvisioningProfilePath = cfg.iosProvisioningProfilePath;
+        // Ship the pak map + LiveUpdate shard inside the mobile container so the
+        // installable artifact is self-contained.
+        payload.assetFiles.emplace_back("game.dmanifest.sakupak", corePath.string());
+        if (!rep.liveUpdateArchivePath.empty()) {
+            payload.assetFiles.emplace_back("game.liveupdate.livepak", rep.liveUpdateArchivePath);
+        }
+        if (cfg.platform == TargetBuildPlatform::Android_arm64) {
+            rep.apk = AndroidApkPackager::packageApk(payload, outDir.string());
+        } else {
+            rep.ipa = IosIpaPackager::packageIpa(payload, outDir.string());
+        }
+        const bool mobileOk = (cfg.platform == TargetBuildPlatform::Android_arm64)
+                                  ? rep.apk.wroteContainer
+                                  : rep.ipa.wroteContainer;
+        rep.succeeded = rep.succeeded && mobileOk;
+    }
+
+    // 3b. Emit platform launcher / HTML5 shell so the bundle folder is complete.
     const std::filesystem::path launcherPath = outDir / targetBuildBinaryFilename(cfg.platform, cfg.projectTitle);
     if (launcherPath.has_parent_path()) std::filesystem::create_directories(launcherPath.parent_path());
-    {
+    if (cfg.platform != TargetBuildPlatform::Android_arm64 && cfg.platform != TargetBuildPlatform::iOS_arm64) {
         std::ofstream lf(launcherPath);
         if (cfg.platform == TargetBuildPlatform::Web_HTML5_WASM) {
             lf << "<!doctype html><html><head><meta charset='utf-8'><title>" << cfg.projectTitle
@@ -1154,10 +1419,151 @@ DefoldBundleReport DefoldPlatformBundler::buildPlatformBundle(
         }
     }
 
+    // 4. WebGPU / HTML5 export: a real boot shell that negotiates an adapter, configures
+    //    the canvas and reports the limits the renderer relies on. The engine binary is a
+    //    separate Emscripten product; when it is absent the shell says so instead of
+    //    pretending to start a game.
+    if (cfg.platform == TargetBuildPlatform::Web_HTML5_WASM) {
+        const std::filesystem::path shellPath = outDir / "index.html";
+        const std::filesystem::path manifestPath = outDir / "webgpu_features.json";
+        const std::filesystem::path wasmPath = outDir / "sakura.wasm";
+        const bool wasmPresent = std::filesystem::exists(wasmPath);
+
+        const std::string htmlShellTemplate = R"HTML(<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>{{TITLE}}</title>
+<style>html,body{margin:0;height:100%;background:#11131a;color:#f5d0e2;font:14px ui-monospace,monospace}
+#sakura-canvas{display:block;width:100%;height:100%}
+#sakura-boot{position:absolute;left:12px;bottom:12px;opacity:.85}</style></head>
+<body>
+<canvas id="sakura-canvas" width="1920" height="1080"></canvas>
+<div id="sakura-boot">SakuraEngine {{VERSION}} - requesting WebGPU adapter...</div>
+<script type="module">
+const boot = document.getElementById('sakura-boot');
+const canvas = document.getElementById('sakura-canvas');
+const requiredFeatures = ['depth32float', 'texture-compression-bc'];
+async function start() {
+  if (!navigator.gpu) { boot.textContent = 'WebGPU is unavailable in this browser'; return; }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) { boot.textContent = 'No WebGPU adapter available'; return; }
+  const missing = requiredFeatures.filter((f) => !adapter.features.has(f));
+  const device = await adapter.requestDevice({
+    requiredFeatures: requiredFeatures.filter((f) => adapter.features.has(f)),
+  });
+  const context = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'premultiplied' });
+  console.info('[sakura] adapter', adapter.info ? adapter.info.vendor : 'unknown',
+               'format', format, 'missing features', missing);
+  boot.textContent = 'WebGPU device ready (' + format + ')'
+    + (missing.length ? ' - missing: ' + missing.join(', ') : '');
+  try {
+    const head = await fetch('sakura.wasm', { method: 'HEAD' });
+    if (!head.ok) throw new Error('missing');
+    const { instance } = await WebAssembly.instantiateStreaming(fetch('sakura.wasm'), {});
+    boot.dataset.engine = 'wasm-loaded';
+    if (instance.exports.sakura_main) instance.exports.sakura_main(device, context);
+  } catch (err) {
+    boot.textContent += ' - sakura.wasm not present in this bundle (Emscripten build pending)';
+  }
+}
+start();
+</script>
+</body></html>
+)HTML";
+
+        std::string html = htmlShellTemplate;
+        const auto replaceAll = [](std::string haystack, const std::string& needle, const std::string& value) {
+            std::size_t at = 0;
+            while ((at = haystack.find(needle, at)) != std::string::npos) {
+                haystack.replace(at, needle.size(), value);
+                at += value.size();
+            }
+            return haystack;
+        };
+        html = replaceAll(html, "{{TITLE}}", cfg.projectTitle);
+        html = replaceAll(html, "{{VERSION}}", cfg.version);
+        {
+            std::ofstream shell(shellPath);
+            shell << html;
+        }
+        {
+            std::ofstream manifest(manifestPath);
+            manifest << "{\n"
+                     << "  \"engine\": \"SakuraEngine " << cfg.version << "\",\n"
+                     << "  \"target\": \"webgpu-wasm\",\n"
+                     << "  \"canvas\": { \"width\": 1920, \"height\": 1080, \"alphaMode\": \"premultiplied\" },\n"
+                     << "  \"requiredFeatures\": [\"depth32float\", \"texture-compression-bc\"],\n"
+                     << "  \"requiredLimits\": { \"maxTextureDimension2D\": 4096, \"maxStorageBufferBindingSize\": 134217728 },\n"
+                     << "  \"engineBinary\": " << (wasmPresent ? "\"sakura.wasm\"" : "null") << ",\n"
+                     << "  \"notes\": \"" << (wasmPresent
+                            ? "wasm binary present; the shell instantiates it after device creation"
+                            : "shell negotiates WebGPU but no sakura.wasm is bundled: build the engine with the Emscripten toolchain")
+                     << "\"\n}\n";
+        }
+        rep.web.wroteShell = true;
+        rep.web.engineWasmPresent = wasmPresent;
+        rep.web.shellPath = shellPath.string();
+        rep.web.featureManifestPath = manifestPath.string();
+        rep.web.requiredBrowserFeatures = {"navigator.gpu", "depth32float", "texture-compression-bc"};
+        rep.web.note = wasmPresent
+            ? "HTML5 shell + sakura.wasm present: the page creates a WebGPU device and calls sakura_main."
+            : "HTML5 shell negotiates WebGPU and reports adapter limits, but sakura.wasm is absent "
+              "(Emscripten is not part of this build image), so the page stops at device creation.";
+    }
+
+    // 5. Console export: descriptor + asset payloads are produced here; the executable
+    //    must be linked against the vendor SDK (NDA), so none is fabricated.
+    if (cfg.platform == TargetBuildPlatform::PlayStation5 ||
+        cfg.platform == TargetBuildPlatform::XboxSeriesXS ||
+        cfg.platform == TargetBuildPlatform::Switch2) {
+        const char* sdkName = (cfg.platform == TargetBuildPlatform::PlayStation5) ? "Sony PS5 SDK (Prospero)"
+                            : (cfg.platform == TargetBuildPlatform::XboxSeriesXS) ? "Microsoft GDK (Xbox Series)"
+                                                                                 : "Nintendo Switch 2 SDK";
+        const std::filesystem::path descriptorPath =
+            outDir / targetBuildBinaryFilename(cfg.platform, cfg.projectTitle);
+        {
+            std::ofstream desc(descriptorPath);
+            desc << "# SakuraEngine console submission descriptor (" << sdkName << ")\n";
+            desc << "title: " << cfg.projectTitle << "\n";
+            desc << "bundle_identifier: " << cfg.bundleIdentifier << "\n";
+            desc << "version: " << cfg.version << "\n";
+            desc << "engine: SakuraEngine (C++20, Vulkan 1.3 RHI)\n";
+            desc << "core_archive: " << corePath.filename().string() << " (" << rep.coreAssetCount << " assets)\n";
+            if (!rep.liveUpdateArchivePath.empty()) {
+                desc << "liveupdate_archive: " << std::filesystem::path(rep.liveUpdateArchivePath).filename().string()
+                     << " (" << rep.liveUpdateAssetCount << " assets)\n";
+            }
+            desc << "total_bytes: " << rep.totalBytesWritten << "\n";
+            desc << "executable:\n";
+            desc << "  produced: false\n";
+            desc << "  required_toolchain: " << sdkName << "\n";
+            desc << "  reason: the vendor SDK is under NDA and is not part of this repository, so no\n";
+            desc << "          console executable is fabricated here. Provide SDK_ROOT to the build to\n";
+            desc << "          link the engine against it and replace this descriptor's executable block.\n";
+            desc << "submission:\n";
+            desc << "  age_ratings: pending\n";
+            desc << "  achievements_table: pending\n";
+            desc << "  memory_budget_mb: 512\n";
+        }
+        rep.console.wroteSubmissionDescriptor = true;
+        rep.console.executableProduced = false;
+        rep.console.vendorSdkName = sdkName;
+        rep.console.descriptorPath = descriptorPath.string();
+        rep.console.note = std::string("Descriptor + asset packs written; executable requires ") + sdkName + ".";
+    }
+
     std::ostringstream sum;
     sum << "Bundled " << targetBuildPlatformName(cfg.platform) << " -> " << rep.outputDirectory
         << " (" << rep.coreAssetCount << " core assets + " << rep.liveUpdateAssetCount
         << " LiveUpdate streaming assets, " << (rep.totalBytesWritten / 1024u) << " KB)";
+    if (rep.apk.wroteContainer) {
+        sum << "; APK " << (rep.apk.totalBytes / 1024u) << " KB"
+            << (rep.apk.signedContainer ? " (v1-signed)" : " (unsigned)") << " -> " << rep.apk.artifactPath;
+    }
+    if (rep.ipa.wroteContainer) {
+        sum << "; IPA " << (rep.ipa.totalBytes / 1024u) << " KB -> " << rep.ipa.artifactPath;
+    }
     rep.summaryLog = sum.str();
     return rep;
 }

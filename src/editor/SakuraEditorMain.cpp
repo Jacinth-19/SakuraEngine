@@ -669,6 +669,80 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (std::strcmp(argv[i], "--capture-v091") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+
+            // 26_cjk_localization_ja.png -- the playable arena workspace with the game HUD
+            // driven by the Japanese table (real kana/kanji baked from NotoSansJP-CJK.ttf).
+            {
+                Walnut::ApplicationSpecification spec;
+                spec.Name = "Sakura Studio v0.9.1";
+                spec.Width = 1920u;
+                spec.Height = 1080u;
+                Walnut::Application app(spec);
+                auto layer = std::make_shared<sakura::editor::SakuraEditorLayer>(
+                    sakura::editor::EditorWorkspaceLayout::PlayableGame1Arena);
+                app.PushLayer(layer);
+                app.SetMenubarCallback([layer]() { layer->RenderMainMenuBar(); });
+                for (int f = 0; f < 14; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+                layer->SetGameLocalizationLanguage("ja");
+                for (int f = 0; f < 4; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+                layer->RefreshGame1ViewportRender();
+                app.StepOneFrame(1.0f / 60.0f);
+                const std::string shot26 = outDir + "/26_cjk_localization_ja_hud.png";
+                app.SaveFramebufferPNG(shot26);
+                std::cout << "[SakuraEngine v0.9.1] Captured " << shot26
+                          << " (Japanese kana/kanji HUD, Noto Sans JP atlas band)\n";
+
+                // 27_cctv_alarm_sources.png -- the same workspace after a CCTV sighting and a
+                // tripped vault alarm have filed crime reports with no NPC witness at all.
+                auto& world = layer->livingWorld();
+                world.reportSurveilledCrime(sakura::Vec3{0.0f, 1.0f, 0.0f}, 0.9f);
+                world.surveillance().tripAlarmsNear(sakura::Vec3{2.4f, 0.0f, -3.0f});
+                world.reportSurveilledCrime(sakura::Vec3{2.4f, 1.0f, -3.0f}, 0.95f);
+                layer->SetGameLocalizationLanguage("ko");
+                for (int f = 0; f < 4; ++f) {
+                    app.StepOneFrame(1.0f / 60.0f);
+                }
+                layer->RefreshGame1ViewportRender();
+                app.StepOneFrame(1.0f / 60.0f);
+                const std::string shot27 = outDir + "/27_cctv_alarm_crime_sources.png";
+                app.SaveFramebufferPNG(shot27);
+                std::cout << "[SakuraEngine v0.9.1] Captured " << shot27
+                          << " (CCTV + alarm crime sources, Korean HUD)\n";
+
+                // 28/29 -- the RmlUi title menu itself, rendered straight from the suite in
+                // Japanese and Korean so the ideographs/kana/Hangul are judged at 1:1 scale.
+                for (const auto& [lang, file] : std::vector<std::pair<std::string, std::string>>{
+                         {"ja", "28_cjk_title_menu_ja.png"}, {"ko", "29_cjk_title_menu_ko.png"},
+                         {"zh", "30_cjk_title_menu_zh.png"}}) {
+                    layer->SetGameLocalizationLanguage(lang);
+                    auto& suite = layer->game1Arena().uiSuite();
+                    suite.setScreen(sakura::GameUiScreen::TitleStart);
+                    suite.tickAndSync(1.0f / 60.0f, 0.5f);
+                    sakura::renderer::ImageRGBA8 uiCanvas{};
+                    uiCanvas.width = 1280u;
+                    uiCanvas.height = 720u;
+                    uiCanvas.pixels.assign(1280u * 720u * 4u, 0u);
+                    suite.renderOnto(uiCanvas);
+                    const std::string uiShot = outDir + "/" + file;
+                    sakura::renderer::SoftwareRenderer::savePng(uiShot, uiCanvas);
+                    const auto uiStats = suite.stats();
+                    std::cout << "[SakuraEngine v0.9.1] Captured " << uiShot << " (" << lang
+                              << " title menu, " << uiStats.trianglesSubmitted << " tris, "
+                              << uiStats.unicodeGlyphsPacked << " CJK codepoints packed)\n";
+                }
+                std::cout << "[SakuraEngine v0.9.1] Wanted level: " << world.wantedLevel()
+                          << " | witness reports: " << world.witnessCount() << "\n";
+            }
+            return 0;
+        }
+
         if (std::strcmp(argv[i], "--capture-v08") == 0 && i + 1 < argc) {
             const std::string outDir = argv[i + 1];
             std::filesystem::create_directories(outDir);

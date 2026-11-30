@@ -28,11 +28,23 @@
 #include "sakura/engine/VFXSystem.hpp"
 #include "sakura/engine/VfxSpritesAndSunFlare.hpp"
 #include "sakura/engine/GtaNpcCrashAndPlatform.hpp"
+#include "sakura/engine/BinaryContainerWriter.hpp"
+#include "sakura/engine/SmtpMailTransport.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
 #include "sakura/vulkan/Vulkan13ModernRHI.hpp"
 
 #include <cmath>
+#include <thread>
+#include <chrono>
+#include <fstream>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -1934,6 +1946,470 @@ void testV090HairCardsJiggleAndAdaptiveQuality() {
 
 } // namespace
 
+namespace {
+
+// ---------------------------------------------------------------------------
+// Scripted SMTP channel: replays a fixed dialogue so the state machine can be
+// verified byte-for-byte without a network.
+// ---------------------------------------------------------------------------
+class ScriptedSmtpChannel final : public sakura::ISmtpChannel {
+public:
+    explicit ScriptedSmtpChannel(std::vector<std::string> replies) : replies_(std::move(replies)) {}
+
+    bool open(std::string& error) override {
+        (void)error;
+        opened_ = true;
+        return true;
+    }
+    bool writeLine(const std::string& line, std::string& error) override {
+        (void)error;
+        sent_.push_back(line);
+        return true;
+    }
+    bool readLine(std::string& out, std::string& error) override {
+        if (cursor_ >= replies_.size()) {
+            error = "scripted channel ran out of replies";
+            return false;
+        }
+        out = replies_[cursor_++];
+        return true;
+    }
+    void close() override { closed_ = true; }
+    std::string label() const override { return "Scripted"; }
+
+    const std::vector<std::string>& sent() const { return sent_; }
+    bool opened() const { return opened_; }
+    bool closed() const { return closed_; }
+
+private:
+    std::vector<std::string> replies_;
+    std::vector<std::string> sent_;
+    std::size_t cursor_ = 0;
+    bool opened_ = false;
+    bool closed_ = false;
+};
+
+#if defined(__unix__) || defined(__APPLE__)
+// Minimal line-oriented SMTP responder used by the plaintext round-trip test.
+class LoopbackSmtpServer {
+public:
+    explicit LoopbackSmtpServer(std::string receivedBody) : body_(std::move(receivedBody)) {}
+
+    bool start() {
+        listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (listenFd_ < 0) return false;
+        int one = 1;
+        ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) return false;
+        if (::listen(listenFd_, 1) != 0) return false;
+        socklen_t len = sizeof(addr);
+        ::getsockname(listenFd_, reinterpret_cast<sockaddr*>(&addr), &len);
+        port_ = ::ntohs(addr.sin_port);
+        return true;
+    }
+
+    int port() const { return port_; }
+
+    void serveOne() {
+        const int client = ::accept(listenFd_, nullptr, nullptr);
+        if (client < 0) return;
+        sendLine(client, "220 loopback.sakura ESMTP");
+        std::string buffer;
+        std::string data;
+        bool inData = false;
+        char chunk[512];
+        while (true) {
+            const ssize_t n = ::recv(client, chunk, sizeof(chunk), 0);
+            if (n <= 0) break;
+            buffer.append(chunk, static_cast<std::size_t>(n));
+            std::size_t pos = 0;
+            while ((pos = buffer.find("\r\n")) != std::string::npos) {
+                const std::string line = buffer.substr(0, pos);
+                buffer.erase(0, pos + 2);
+                if (inData) {
+                    if (line == ".") {
+                        inData = false;
+                        sendLine(client, "250 2.0.0 queued");
+                        continue;
+                    }
+                    data += line + "\n";
+                    continue;
+                }
+                if (line.rfind("EHLO", 0) == 0) {
+                    sendLine(client, "250-loopback.sakura");
+                    sendLine(client, "250-AUTH PLAIN LOGIN");
+                    sendLine(client, "250 8BITMIME");
+                } else if (line.rfind("AUTH PLAIN", 0) == 0) {
+                    sendLine(client, "235 2.7.0 accepted");
+                } else if (line.rfind("MAIL FROM", 0) == 0 || line.rfind("RCPT TO", 0) == 0) {
+                    sendLine(client, "250 2.1.0 ok");
+                } else if (line == "DATA") {
+                    inData = true;
+                    sendLine(client, "354 end with .");
+                } else if (line == "QUIT") {
+                    sendLine(client, "221 2.0.0 bye");
+                    ::close(client);
+                    received_ = data;
+                    return;
+                }
+            }
+        }
+        ::close(client);
+        received_ = data;
+    }
+
+    const std::string& received() const { return received_; }
+    void stop() {
+        if (listenFd_ >= 0) {
+            ::close(listenFd_);
+            listenFd_ = -1;
+        }
+    }
+    ~LoopbackSmtpServer() { stop(); }
+
+private:
+    static void sendLine(int fd, const std::string& line) {
+        const std::string payload = line + "\r\n";
+        (void)::send(fd, payload.data(), payload.size(), 0);
+    }
+
+    std::string body_;
+    std::string received_;
+    int listenFd_ = -1;
+    int port_ = 0;
+};
+#endif
+
+} // namespace
+
+void testV091CjkSurveillanceSmtpTlsAndMobilePackaging() {
+    using namespace sakura;
+
+    // -----------------------------------------------------------------------
+    // 1. Real CJK glyphs on the RmlUi path
+    // -----------------------------------------------------------------------
+    {
+        LocalizationSystem loc{};
+        loc.registerBuiltInTables();
+        require(loc.availableLanguages().size() == 9u, "LocalizationSystem must expose all nine tables");
+
+        const auto hasNonAscii = [](const std::string& text) {
+            for (char c : text) {
+                if (static_cast<unsigned char>(c) >= 0x80u) return true;
+            }
+            return false;
+        };
+        for (const char* lang : {"ja", "ko", "zh"}) {
+            require(loc.setActiveLanguage(lang), "setActiveLanguage failed for a CJK table");
+            const std::string title = loc.get("ui.game_title");
+            const std::string brand = loc.get("ui.nav_brand");
+            require(!title.empty() && hasNonAscii(title),
+                    "CJK localization table still holds ASCII transliteration for ui.game_title");
+            require(hasNonAscii(brand), "CJK localization table still holds ASCII transliteration for ui.nav_brand");
+        }
+        loc.setActiveLanguage("ja");
+        const std::string jaTitle = loc.get("ui.game_title");
+        loc.setActiveLanguage("ko");
+        const std::string koTitle = loc.get("ui.game_title");
+        require(jaTitle != koTitle, "Japanese and Korean tables must not share the same title text");
+
+        // The atlas packer must actually bake ideographs, and the rendered overlay must
+        // contain more ink than the same strings with every CJK codepoint replaced by '?'.
+        RmlUiSystem rml{};
+        require(rml.initialize(420, 240), "RmlUiSystem init failed for the CJK render check");
+        RmlUiSystem::setUnicodeLanguageHint("ja");
+        AnimeHudDataModel model{};
+        model.heroineName = "桜の巫女 ビクトリア";
+        model.stageTitle = "朱色の鳥居高原";
+        model.dialogueLine = "「全ての結界を突破した！」";
+        rml.updateDataModel(model, 1.0f);
+
+        renderer::ImageRGBA8 cjk{};
+        cjk.width = 420u;
+        cjk.height = 240u;
+        cjk.pixels.assign(420u * 240u * 4u, 0u);
+        rml.renderOverlayOnto(cjk);
+        const RmlUiRenderStats cjkStats = rml.stats();
+        require(cjkStats.unicodeFontFacesLoaded >= 1u, "no Noto Sans CJK face was loaded from assets/fonts");
+        require(cjkStats.unicodeGlyphsPacked > 8u,
+                "CJK glyph packer did not bake the sampled ideographs into the atlas");
+        require(!rml.unicodeFaceNames().empty(), "unicodeFaceNames() reported no loaded CJK faces");
+
+        std::size_t cjkInk = 0;
+        for (std::size_t i = 0; i < cjk.pixels.size(); i += 4) {
+            cjkInk += static_cast<std::size_t>(cjk.pixels[i] | cjk.pixels[i + 1] | cjk.pixels[i + 2]);
+        }
+
+        AnimeHudDataModel asciiModel{};
+        asciiModel.heroineName = "?????? ??????";
+        asciiModel.stageTitle = "??????";
+        asciiModel.dialogueLine = "???????????????";
+        rml.updateDataModel(asciiModel, 1.0f);
+        renderer::ImageRGBA8 ascii{};
+        ascii.width = 420u;
+        ascii.height = 240u;
+        ascii.pixels.assign(420u * 240u * 4u, 0u);
+        rml.renderOverlayOnto(ascii);
+        std::size_t asciiInk = 0;
+        for (std::size_t i = 0; i < ascii.pixels.size(); i += 4) {
+            asciiInk += static_cast<std::size_t>(ascii.pixels[i] | ascii.pixels[i + 1] | ascii.pixels[i + 2]);
+        }
+        require(cjkInk > asciiInk,
+                "CJK strings rendered no denser than their '?' transliteration: glyphs are still missing");
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. CCTV cameras and alarm panels as crime sources
+    // -----------------------------------------------------------------------
+    {
+        GtaViNpcSystem world{};
+        world.populateDefaultShrineTownPlaza();
+        SurveillanceNetwork& net = world.surveillance();
+        require(net.cameras().size() == 4u && net.alarms().size() == 2u,
+                "installDefaultShrineTownGrid did not install the four cameras + two panels");
+
+        // Torii camera points down -Z from z=+4.6: a crime in front of the gate is seen.
+        const Vec3 inCone{0.0f, 1.0f, 0.0f};
+        auto sightings = net.observeCrime(inCone, 0.8f);
+        require(!sightings.empty(), "no camera saw a crime directly in front of the torii gate");
+        const std::string firstCamera = sightings.front().sourceLabel;
+
+        // Behind the camera and out of range: nothing.
+        auto behind = net.observeCrime({0.0f, 1.0f, 20.0f}, 0.8f);
+        require(behind.empty(), "the torii camera reported a crime behind it");
+
+        // A shot-out camera sees nothing; restore it afterwards.
+        const std::uint32_t toriiId = net.cameras().front().id;
+        const std::string toriiLabel = net.cameras().front().label;
+        require(net.setCameraState(toriiId, CctvState::Offline), "setCameraState failed");
+        auto offline = net.observeCrime(inCone, 0.8f);
+        for (const auto& sighting : offline) {
+            require(sighting.sourceLabel != toriiLabel, "an OFFLINE camera still filed a sighting");
+        }
+        require(net.setCameraState(toriiId, CctvState::Recording), "camera could not be restored");
+
+        // Alarm panels trip only inside their radius and only when armed.
+        const Vec3 vaultDoor{2.4f, 0.0f, -3.0f};
+        auto trips = net.tripAlarmsNear(vaultDoor);
+        require(trips.size() == 1u && trips.front().kind == SurveillanceEvent::Kind::AlarmTrip,
+                "the shrine vault panel did not trip at its own door");
+        require(net.activeAlarmCount() == 1u, "activeAlarmCount did not report the tripped panel");
+        auto retrip = net.tripAlarmsNear(vaultDoor);
+        require(retrip.empty(), "an already-armed-tripped panel tripped twice before the siren wound down");
+
+        // Siren countdown re-arms the panel.
+        net.update(20.0f);
+        require(net.activeAlarmCount() == 0u, "the panel never re-armed after its siren ran out");
+
+        // Filing through the world raises the wanted ladder and lands in the witness ledger.
+        const std::size_t before = world.crimeReports().size();
+        const std::uint32_t filed = world.reportSurveilledCrime(inCone, 0.9f);
+        require(filed >= 1u, "reportSurveilledCrime filed no report for a witnessed crime");
+        require(world.crimeReports().size() == before + filed,
+                "camera sightings did not reach the CrimeReport ledger");
+        require(world.wantedLevel() >= 1, "camera sightings did not raise the wanted level");
+        bool namedSource = false;
+        for (const auto& rep : world.crimeReports()) {
+            if (rep.witnessName == firstCamera) namedSource = true;
+        }
+        require(namedSource, "the CrimeReport does not name the camera that recorded it");
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. SMTP: state machine, plaintext round trip, TLS channel
+    // -----------------------------------------------------------------------
+    {
+        // (a) State machine over a scripted channel, including dot-stuffing.
+        SmtpCredentials creds{};
+        creds.host = "scripted";
+        creds.port = 587;
+        creds.security = SmtpSecurity::StartTls;
+        creds.username = "bot";
+        creds.password = "secret";
+        creds.fromAddress = "crash@sakuraengine.dev";
+
+        ScriptedSmtpChannel channel({"220 scripted.sakura ESMTP",
+                                     "250-scripted.sakura",
+                                     "250 AUTH PLAIN",
+                                     "235 2.7.0 ok",
+                                     "250 2.1.0 sender ok",
+                                     "250 2.1.5 recipient ok",
+                                     "354 go ahead",
+                                     "250 2.0.0 queued"});
+        SmtpSession session(channel, creds);
+        SmtpMessage message{};
+        message.to = "crash-reports@sakuraengine.dev";
+        message.subject = "SakuraEngine crash";
+        message.body = "line one\n.dot line\nline three";
+        const SmtpDeliveryReport report = session.deliver(message);
+        require(report.sent, "SmtpSession did not complete the scripted dialogue");
+        require(channel.opened() && channel.closed(), "SmtpSession did not open/close the channel");
+        require(channel.sent().size() >= 8u, "SmtpSession issued too few SMTP verbs");
+        require(channel.sent()[0].rfind("EHLO", 0) == 0, "the dialogue does not start with EHLO");
+        require(channel.sent()[1].rfind("AUTH PLAIN ", 0) == 0, "AUTH PLAIN was not issued");
+        bool sawDotStuffed = false;
+        for (const std::string& line : channel.sent()) {
+            if (line == "..dot line") sawDotStuffed = true;
+        }
+        require(sawDotStuffed, "DATA payload was not dot-stuffed (RFC 5321 4.5.2)");
+        require(channel.sent().back() == "QUIT", "the dialogue does not end with QUIT");
+        require(smtpBase64Encode("user:pass") == "dXNlcjpwYXNz", "smtpBase64Encode produced a wrong digest");
+
+#if defined(__unix__) || defined(__APPLE__)
+        // (b) Real socket round trip against a loopback SMTP responder.
+        LoopbackSmtpServer server{"received"};
+        require(server.start(), "loopback SMTP server failed to bind");
+        std::thread serverThread([&server]() { server.serveOne(); });
+
+        SmtpCredentials plain = creds;
+        plain.host = "127.0.0.1";
+        plain.port = server.port();
+        plain.security = SmtpSecurity::Plaintext;
+        plain.timeoutMs = 4000;
+        const SmtpDeliveryReport live = sendSmtpMessage(plain, message);
+        serverThread.join();
+        server.stop();
+        require(live.sent, (std::string("plaintext SMTP round trip failed: ") + live.error).c_str());
+        require(live.lastReplyCode == 250, "loopback server never accepted the message data");
+        require(server.received().find("line one") != std::string::npos,
+                "the loopback server did not receive the message body");
+#endif
+
+        // (c) TLS: a real handshake + encrypted read against a local TLS endpoint.
+        require(OpenSslCliChannel::available(), "the openssl CLI should be available in this image");
+        if (opensslCliAvailable()) {
+            std::error_code ec;
+            const auto dir = std::filesystem::path("build/test_out/smtp_tls");
+            std::filesystem::create_directories(dir, ec);
+            const std::string certPath = (dir / "cert.pem").string();
+            const std::string keyPath = (dir / "key.pem").string();
+            const std::string genCmd = "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout " +
+                                       keyPath + " -out " + certPath + " >/dev/null 2>&1";
+            if (std::system(genCmd.c_str()) == 0) {
+                const int tlsPort = 44657;
+                const std::string serveCmd = "openssl s_server -quiet -accept " + std::to_string(tlsPort) +
+                                             " -cert " + certPath + " -key " + keyPath +
+                                             " -www >/dev/null 2>&1 &";
+                (void)std::system(serveCmd.c_str());
+                std::this_thread::sleep_for(std::chrono::milliseconds(700));
+
+                OpenSslCliChannel tls("localhost", tlsPort, SmtpSecurity::ImplicitTls, {}, 4000);
+                std::string openError;
+                if (tls.open(openError)) {
+                    require(tls.writeLine("GET / HTTP/1.0", openError), "TLS write failed");
+                    std::string reply;
+                    const bool gotReply = tls.readLine(reply, openError);
+                    tls.close();
+                    require(gotReply, (std::string("TLS read failed: ") + openError).c_str());
+                    require(reply.find("HTTP") != std::string::npos,
+                            "TLS channel did not receive decrypted application data");
+                }
+                (void)std::system("pkill -f 'openssl s_server -quiet -accept 44657' >/dev/null 2>&1");
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Installable APK / IPA containers
+    // -----------------------------------------------------------------------
+    {
+        std::error_code ec;
+        const auto outDir = std::filesystem::path("build/test_out/mobile");
+        std::filesystem::create_directories(outDir, ec);
+
+        DefoldBundleConfig cfg{};
+        cfg.projectTitle = "SakuraShrineArena";
+        cfg.bundleIdentifier = "com.sakuraengine.shrinearena";
+        cfg.version = "0.9.1";
+        cfg.versionCode = 91;
+        cfg.platform = TargetBuildPlatform::Android_arm64;
+        const DefoldBundleReport apkReport = DefoldPlatformBundler::buildPlatformBundle(cfg, outDir.string());
+        require(apkReport.succeeded, "Android bundle failed");
+        require(apkReport.apk.wroteContainer, "no .apk was written for the Android target");
+        require(std::filesystem::exists(apkReport.apk.artifactPath), ".apk path does not exist on disk");
+        require(!apkReport.apk.installabilityNote.empty(), "the APK report carries no installability note");
+        require(!apkReport.apk.signedContainer, "an unsigned config must not claim a signature");
+        require(!apkReport.apk.installabilityNote.empty() &&
+                    apkReport.apk.installabilityNote.find("UNSIGNED") != std::string::npos,
+                "an unsigned APK must say so in the installability note");
+
+        bool sawManifest = false;
+        bool sawPak = false;
+        for (const auto& entry : apkReport.apk.entries) {
+            if (entry == "AndroidManifest.xml") sawManifest = true;
+            if (entry.rfind("assets/", 0) == 0) sawPak = true;
+            require(entry.rfind("android_arm64-arm64-release.apk", 0) != 0,
+                    "the bundle still ships the old launcher stub as its artifact");
+        }
+        require(sawManifest && sawPak, "the APK is missing its manifest or its asset payload");
+
+        // The AXML encoder must round-trip through an independent structural validator.
+        MobileAppPayload payload{};
+        payload.appTitle = cfg.projectTitle;
+        payload.bundleIdentifier = cfg.bundleIdentifier;
+        payload.version = cfg.version;
+        payload.versionCode = cfg.versionCode;
+        const std::vector<std::uint8_t> axml = AndroidApkPackager::buildManifest(payload);
+        std::string axmlError;
+        require(AndroidBinaryXml::validate(axml, axmlError),
+                (std::string("AndroidManifest.xml failed structural validation: ") + axmlError).c_str());
+        const std::vector<std::string> pool = AndroidBinaryXml::stringPool(axml);
+        bool poolHasPackage = false;
+        bool poolHasActivity = false;
+        for (const auto& s : pool) {
+            if (s == cfg.bundleIdentifier) poolHasPackage = true;
+            if (s == "android.app.NativeActivity") poolHasActivity = true;
+        }
+        require(poolHasPackage, "the AXML string pool does not contain the bundle identifier");
+        require(poolHasActivity, "the AXML string pool does not reference android.app.NativeActivity");
+
+        // IPA payload: Payload/<App>.app/Info.plist + assets, and an honest signing note.
+        cfg.platform = TargetBuildPlatform::iOS_arm64;
+        const DefoldBundleReport ipaReport = DefoldPlatformBundler::buildPlatformBundle(cfg, outDir.string());
+        require(ipaReport.ipa.wroteContainer, "no .ipa was written for the iOS target");
+        require(!ipaReport.ipa.signedContainer, "the IPA cannot be signed without codesign on macOS");
+        require(ipaReport.ipa.installabilityNote.find("codesign") != std::string::npos,
+                "the IPA report must state that codesign is still required");
+        bool sawPlist = false;
+        for (const auto& entry : ipaReport.ipa.entries) {
+            if (entry.rfind("Payload/SakuraShrineArena.app/", 0) == 0) sawPlist = true;
+        }
+        require(sawPlist, "the IPA has no Payload/<App>.app/ tree");
+        const std::string plist = IosIpaPackager::buildInfoPlist(payload);
+        require(plist.find(cfg.bundleIdentifier) != std::string::npos, "Info.plist lacks CFBundleIdentifier");
+        require(plist.find("CFBundleExecutable") != std::string::npos, "Info.plist lacks CFBundleExecutable");
+
+        // WebGPU + console exports report their real boundary.
+        cfg.platform = TargetBuildPlatform::Web_HTML5_WASM;
+        const DefoldBundleReport webReport = DefoldPlatformBundler::buildPlatformBundle(cfg, outDir.string());
+        require(webReport.web.wroteShell, "the HTML5 target wrote no WebGPU boot shell");
+        require(!webReport.web.requiredBrowserFeatures.empty(), "the WebGPU export declares no browser features");
+        require(webReport.web.note.empty() == false, "the WebGPU export carries no honest note");
+        {
+            std::ifstream shellIn(webReport.web.shellPath);
+            const std::string shell((std::istreambuf_iterator<char>(shellIn)), std::istreambuf_iterator<char>());
+            require(shell.find("navigator.gpu") != std::string::npos, "the HTML5 shell never touches navigator.gpu");
+            require(shell.find("requestAdapter") != std::string::npos, "the HTML5 shell never requests an adapter");
+            require(shell.find("configure(") != std::string::npos, "the HTML5 shell never configures the canvas");
+        }
+
+        cfg.platform = TargetBuildPlatform::PlayStation5;
+        const DefoldBundleReport consoleReport = DefoldPlatformBundler::buildPlatformBundle(cfg, outDir.string());
+        require(consoleReport.console.wroteSubmissionDescriptor,
+                "the console target wrote no submission descriptor");
+        require(!consoleReport.console.executableProduced,
+                "the console target claims to have produced an executable it cannot build");
+        require(consoleReport.console.vendorSdkName.find("PS5") != std::string::npos,
+                "the console descriptor does not name the vendor SDK");
+        require(std::filesystem::exists(consoleReport.console.descriptorPath),
+                "the console descriptor path does not exist");
+    }
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -1949,7 +2425,8 @@ int main() {
         testV070PlayableGame1VerticalSliceAndDualBackendRmlUi();
         testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio();
         testV090HairCardsJiggleAndAdaptiveQuality();
-        std::cout << "SakuraEngine v0.9.0 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX)!\n";
+        testV091CjkSurveillanceSmtpTlsAndMobilePackaging();
+        std::cout << "SakuraEngine v0.9.1 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

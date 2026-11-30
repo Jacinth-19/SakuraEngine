@@ -1,0 +1,24 @@
+language: it
+strings:
+  arena.victory: LIVELLO COMPLETATO! S++ SOVRANA!
+  arena.wave_start: ONDATA ASTRALE // DIFENDI IL SANTUARIO!
+  ui.btn_chapters: CAPITOLI E DOSSIER DEI BOSS
+  ui.btn_credits: CREDITI DI ARCHITETTURA
+  ui.btn_dialogue: DIALOGO RAMIFICATO VISUAL NOVEL
+  ui.btn_exit: TORNA AL DESKTOP
+  ui.btn_inventory: PERSONAGGIO, RELIQUIE ED ESPRESSIONI
+  ui.btn_settings: IMPOSTAZIONI GRAFICA E AUDIO
+  ui.btn_start: ENTRA NELL'ARENA DEL SANTUARIO
+  ui.game_title: CRONACHE DEL SANTUARIO SAKURA
+  ui.hdr_chapters: SCELTA CAPITOLO E BRIEFING TATTICI
+  ui.hdr_inventory: RELIQUIE E VOLTI VRM
+  ui.hdr_settings: PAUSA E CONFIGURAZIONE VULKAN 1.3
+  ui.nav_brand: CRONACHE DI SAKURA // v0.8.0 [IT]
+  ui.nav_chapters: Capitoli
+  ui.nav_character: Equipaggiamento
+  ui.nav_credits: Crediti
+  ui.nav_dialogue: Dialogo
+  ui.nav_exit: Esci
+  ui.nav_hud: Combattimento
+  ui.nav_settings: Impostazioni
+  ui.nav_title: Inizio

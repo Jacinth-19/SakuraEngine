@@ -248,6 +248,16 @@ void SakuraEditorLayer::RefreshHairLabRender() {
 // ---------------------------------------------------------------------------
 // Governor demo driver
 // ---------------------------------------------------------------------------
+void SakuraEditorLayer::SetGameLocalizationLanguage(const std::string& langCode) {
+    game1Slice_.localization().setActiveLanguage(langCode);
+    // Regional Han shapes: tell the RmlUi font engine which CJK face wins for
+    // ideographs shared across Noto Sans JP / SC / KR.
+    RmlUiSystem::setUnicodeLanguageHint(langCode);
+    game1Slice_.uiSuite().applyLocalizedStrings(
+        [this](const std::string& k, const std::string& fb) { return game1Slice_.localization().get(k, fb); });
+    RefreshGame1ViewportRender();
+}
+
 void SakuraEditorLayer::AdvanceAdaptiveQualityDemo(float simulatedSeconds, double frameMs) {
     const float dt = 1.0f / 60.0f;
     const int steps = std::max(1, static_cast<int>(simulatedSeconds / dt));

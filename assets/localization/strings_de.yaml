@@ -1,0 +1,24 @@
+language: de
+strings:
+  arena.victory: STUFE GESCHAFFT! S++ DRACHENADER-SOUVERAEN!
+  arena.wave_start: ASTRAWALLE // VERTEIDIGE DEN SCHREIN!
+  ui.btn_chapters: "KAPITEL & BOSS-DOSSIERS"
+  ui.btn_credits: STUDIO- UND ARCHITEKTUR-ABSPANN
+  ui.btn_dialogue: VERZWEIGTER VISUAL-NOVEL-DIALOG
+  ui.btn_exit: ZURUECK ZUM DESKTOP
+  ui.btn_inventory: "FIGUR, RELIKTE & AUSDRUCKE"
+  ui.btn_settings: GRAFIK- UND AUDIO-EINSTELLUNGEN
+  ui.btn_start: SCHREIN-ARENA BETRETEN (WELLE 1)
+  ui.game_title: SAKURA SCHREIN CHRONIKEN
+  ui.hdr_chapters: "KAPITELWAHL & TAKTISCHE EINSATZBRIEFINGS"
+  ui.hdr_inventory: "RELIKT-LADUNG & VRM-GESICHTSAUSDRUECKE"
+  ui.hdr_settings: "PAUSE & VULKAN 1.3 GRAFIK/AUDIO"
+  ui.nav_brand: SAKURA CHRONIKEN // v0.8.0 [DE]
+  ui.nav_chapters: Kapitel
+  ui.nav_character: Ausruestung
+  ui.nav_credits: Abspann
+  ui.nav_dialogue: Dialog
+  ui.nav_exit: Beenden
+  ui.nav_hud: Kampf
+  ui.nav_settings: Einstellungen
+  ui.nav_title: Start

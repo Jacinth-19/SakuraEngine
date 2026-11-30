@@ -86,13 +86,22 @@ public:
         int pixelSize{16};
         Rml::FontMetrics metrics{};
         static constexpr int kAtlasW = 1024;
-        static constexpr int kAtlasH = 512;
-        static constexpr int kAsciiH = 256;
+        static constexpr int kAtlasH = 1024;
+        static constexpr int kAsciiH = 256;      // rows   0..255 : ASCII 32..127
+        static constexpr int kIconBandY = 256;   // rows 256..511 : Phosphor 64px icons
+        static constexpr int kCjkBandY = 512;    // rows 512..1023: lazily packed CJK
         static constexpr int kFirstChar = 32;
         static constexpr int kCharCount = 96; // ASCII 32..127
         stbtt_bakedchar cdata[kCharCount]{};
         std::unordered_map<std::uint32_t, IconGlyphMetric> phosphorGlyphs;
-        std::vector<Rml::byte> rgbaPremul; // 1024x512x4 premultiplied white+alpha
+        // Lazily packed Unicode glyphs (Hiragana / Katakana / Han / Hangul) plus a
+        // simple shelf allocator that grows the atlas as new codepoints appear.
+        std::unordered_map<std::uint32_t, IconGlyphMetric> unicodeGlyphs;
+        int cjkPenX{0};
+        int cjkPenY{kCjkBandY};
+        int cjkRowHeight{0};
+        bool cjkAtlasFull{false};
+        std::vector<Rml::byte> rgbaPremul; // 1024x1024x4 premultiplied white+alpha
         Rml::CallbackTextureSource texSource;
     };
 
@@ -104,11 +113,25 @@ public:
     bool phosphorReady{false};
     std::vector<std::uint8_t> phosphorFontData;
 
+    // Unicode fallback faces (Noto Sans JP / SC / KR subsets, SIL OFL 1.1).
+    static constexpr int kCjkFaceCount = 3;
+    struct UnicodeFace {
+        stbtt_fontinfo info{};
+        bool ready{false};
+        std::vector<std::uint8_t> data;
+    };
+    UnicodeFace cjkFaces[kCjkFaceCount];
+    // Which CJK face wins for shared Han codepoints. Han shapes differ between
+    // Japanese, Simplified Chinese and Korean hanja, so the active UI language picks
+    // the primary face: -1 = no preference (SC, then JP, then KR).
+    int preferredCjkFace{-1};
+
     std::unordered_map<int, std::unique_ptr<BakedSizeFace>> sizedFaces;
 
     StbTrueTypeFontEngine() {
         initFromEmbeddedRoboto();
         initPhosphorIconFont();
+        initUnicodeFonts();
     }
 
     void initFromEmbeddedRoboto() {
@@ -133,6 +156,198 @@ public:
                 if (phosphorReady) break;
             }
         }
+    }
+
+    void initUnicodeFonts() {
+        static const char* kFontFiles[kCjkFaceCount] = {
+            "NotoSansJP-CJK.ttf", "NotoSansSC-CJK.ttf", "NotoSansKR-CJK.ttf"};
+        for (int i = 0; i < kCjkFaceCount; ++i) {
+            const std::string rel = std::string("assets/fonts/") + kFontFiles[i];
+            const std::string candidates[] = {rel, "../" + rel, "/home/user/SakuraEngine/" + rel};
+            for (const std::string& path : candidates) {
+                std::ifstream in(path, std::ios::binary | std::ios::ate);
+                if (!in) continue;
+                const auto sz = static_cast<std::size_t>(in.tellg());
+                if (sz == 0u) continue;
+                in.seekg(0, std::ios::beg);
+                cjkFaces[i].data.resize(sz);
+                if (!in.read(reinterpret_cast<char*>(cjkFaces[i].data.data()), static_cast<std::streamsize>(sz))) {
+                    cjkFaces[i].data.clear();
+                    continue;
+                }
+                if (stbtt_InitFont(&cjkFaces[i].info, cjkFaces[i].data.data(), 0) != 0) {
+                    cjkFaces[i].ready = true;
+                    break;
+                }
+                cjkFaces[i].data.clear();
+            }
+        }
+    }
+
+    bool anyUnicodeFaceReady() const noexcept {
+        for (int i = 0; i < kCjkFaceCount; ++i) {
+            if (cjkFaces[i].ready) return true;
+        }
+        return false;
+    }
+
+    std::uint32_t loadedUnicodeFaceCount() const noexcept {
+        std::uint32_t count = 0u;
+        for (int i = 0; i < kCjkFaceCount; ++i) {
+            if (cjkFaces[i].ready) ++count;
+        }
+        return count;
+    }
+
+    std::uint32_t packedUnicodeGlyphCount() const noexcept {
+        std::unordered_map<std::uint32_t, bool> seen;
+        for (const auto& [size, face] : sizedFaces) {
+            (void)size;
+            for (const auto& [cp, metric] : face->unicodeGlyphs) {
+                if (metric.valid) seen[cp] = true;
+            }
+        }
+        return static_cast<std::uint32_t>(seen.size());
+    }
+
+    std::vector<std::string> unicodeFaceNames() const {
+        static const char* kNames[kCjkFaceCount] = {
+            "NotoSansJP-CJK.ttf", "NotoSansSC-CJK.ttf", "NotoSansKR-CJK.ttf"};
+        std::vector<std::string> names;
+        for (int i = 0; i < kCjkFaceCount; ++i) {
+            if (cjkFaces[i].ready) names.emplace_back(kNames[i]);
+        }
+        return names;
+    }
+
+    void setLanguageHint(const std::string& langCode) {
+        if (langCode == "ja") preferredCjkFace = 0;
+        else if (langCode == "zh") preferredCjkFace = 1;
+        else if (langCode == "ko") preferredCjkFace = 2;
+        else preferredCjkFace = -1;
+    }
+
+    // Picks the face that actually owns this codepoint: Hangul -> KR, then SC
+    // (simplified shapes), then JP (kana + Japanese kanji forms).
+    int unicodeFaceFor(std::uint32_t cp) const noexcept {
+        // Kana only exist in the JP face and Hangul only in the KR face; shared Han
+        // codepoints follow the active UI language so 直/骨 keep their regional shapes.
+        int order[kCjkFaceCount];
+        if (cp >= 0xAC00u && cp <= 0xD7A3u) { order[0] = 2; order[1] = 1; order[2] = 0; }
+        else if (cp >= 0x3040u && cp <= 0x30FFu) { order[0] = 0; order[1] = 1; order[2] = 2; }
+        else {
+            const int first = (preferredCjkFace >= 0 && preferredCjkFace < kCjkFaceCount) ? preferredCjkFace : 1;
+            int cursor = 0;
+            order[cursor++] = first;
+            for (int candidate = 0; candidate < kCjkFaceCount; ++candidate) {
+                if (candidate != first) order[cursor++] = candidate;
+            }
+        }
+        for (int i = 0; i < kCjkFaceCount; ++i) {
+            const int idx = order[i];
+            if (!cjkFaces[idx].ready) continue;
+            if (stbtt_FindGlyphIndex(&cjkFaces[idx].info, static_cast<int>(cp)) != 0) return idx;
+        }
+        return -1;
+    }
+
+    // Lazily rasterises one Unicode codepoint into the face's CJK band.
+    // Returns false when the glyph is unavailable or the atlas band is full.
+    bool ensureUnicodeGlyph(BakedSizeFace& face, std::uint32_t cp) {
+        if (cp < 0x80u) return false;
+        const auto known = face.unicodeGlyphs.find(cp);
+        if (known != face.unicodeGlyphs.end()) return known->second.valid;
+        if (face.cjkAtlasFull) return false;
+        const int faceIdx = unicodeFaceFor(cp);
+        IconGlyphMetric gm{};
+        if (faceIdx < 0) {
+            face.unicodeGlyphs.emplace(cp, gm); // mark unavailable, never retried
+            return false;
+        }
+        const stbtt_fontinfo& info = cjkFaces[faceIdx].info;
+        const float scale = stbtt_ScaleForPixelHeight(&info, static_cast<float>(face.pixelSize));
+        const int glyphIdx = stbtt_FindGlyphIndex(&info, static_cast<int>(cp));
+        if (glyphIdx == 0) {
+            face.unicodeGlyphs.emplace(cp, gm);
+            return false;
+        }
+        int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
+        stbtt_GetGlyphBitmapBox(&info, glyphIdx, scale, scale, &ix0, &iy0, &ix1, &iy1);
+        const int gw = ix1 - ix0;
+        const int gh = iy1 - iy0;
+        int advW = 0, lsb = 0;
+        stbtt_GetGlyphHMetrics(&info, glyphIdx, &advW, &lsb);
+
+        if (gw > 0 && gh > 0) {
+            if (face.cjkPenX + gw + 1 > BakedSizeFace::kAtlasW) {
+                face.cjkPenX = 0;
+                face.cjkPenY += face.cjkRowHeight + 1;
+                face.cjkRowHeight = 0;
+            }
+            if (face.cjkPenY + gh + 1 > BakedSizeFace::kAtlasH) {
+                face.cjkAtlasFull = true;
+                face.unicodeGlyphs.emplace(cp, gm);
+                return false;
+            }
+            std::vector<unsigned char> glyphAlpha(static_cast<std::size_t>(gw) * static_cast<std::size_t>(gh), 0u);
+            stbtt_MakeGlyphBitmap(&info, glyphAlpha.data(), gw, gh, gw, scale, scale, glyphIdx);
+            for (int row = 0; row < gh; ++row) {
+                const std::size_t dstRow = static_cast<std::size_t>(face.cjkPenY + row) * BakedSizeFace::kAtlasW;
+                for (int col = 0; col < gw; ++col) {
+                    const Rml::byte a = glyphAlpha[static_cast<std::size_t>(row) * static_cast<std::size_t>(gw) + static_cast<std::size_t>(col)];
+                    if (a == 0u) continue;
+                    const std::size_t dst = (dstRow + static_cast<std::size_t>(face.cjkPenX + col)) * 4u;
+                    face.rgbaPremul[dst + 0u] = a;
+                    face.rgbaPremul[dst + 1u] = a;
+                    face.rgbaPremul[dst + 2u] = a;
+                    face.rgbaPremul[dst + 3u] = a;
+                }
+            }
+            gm.valid = true;
+            gm.w = static_cast<float>(gw);
+            gm.h = static_cast<float>(gh);
+            gm.xoff = static_cast<float>(ix0);
+            gm.yoff = static_cast<float>(iy0);
+            gm.xadvance = std::max(gm.w, static_cast<float>(advW) * scale);
+            gm.u0 = static_cast<float>(face.cjkPenX) / static_cast<float>(BakedSizeFace::kAtlasW);
+            gm.v0 = static_cast<float>(face.cjkPenY) / static_cast<float>(BakedSizeFace::kAtlasH);
+            gm.u1 = static_cast<float>(face.cjkPenX + gw) / static_cast<float>(BakedSizeFace::kAtlasW);
+            gm.v1 = static_cast<float>(face.cjkPenY + gh) / static_cast<float>(BakedSizeFace::kAtlasH);
+            face.cjkPenX += gw + 1;
+            face.cjkRowHeight = std::max(face.cjkRowHeight, gh);
+        } else {
+            // Space-like glyph: advance only.
+            gm.valid = true;
+            gm.w = 0.0f;
+            gm.h = 0.0f;
+            gm.xadvance = static_cast<float>(advW) * scale;
+        }
+        face.unicodeGlyphs[cp] = gm;
+        return gm.valid;
+    }
+
+    // Re-issues the atlas texture after new glyphs were packed, so RmlUi uploads
+    // the enlarged glyph set on the next draw.
+    void refreshAtlasTexture(BakedSizeFace& face) {
+        const Rml::byte* rawPtr = face.rgbaPremul.data();
+        const std::size_t rawLen = face.rgbaPremul.size();
+        face.texSource = Rml::CallbackTextureSource(
+            [rawPtr, rawLen](const Rml::CallbackTextureInterface& texIface) -> bool {
+                return texIface.GenerateTexture(
+                    Rml::Span<const Rml::byte>(rawPtr, rawLen),
+                    Rml::Vector2i(BakedSizeFace::kAtlasW, BakedSizeFace::kAtlasH));
+            });
+    }
+
+    // Fills width/glyph lookup for one codepoint, packing it into the CJK band on
+    // first use. `packedAny` lets the caller re-upload the atlas exactly once.
+    const IconGlyphMetric* unicodeGlyphFor(BakedSizeFace& face, std::uint32_t cp, bool& packedAny) {
+        if (cp < 0x80u) return nullptr;
+        const auto it = face.unicodeGlyphs.find(cp);
+        if (it != face.unicodeGlyphs.end()) return it->second.valid ? &it->second : nullptr;
+        packedAny = ensureUnicodeGlyph(face, cp) || packedAny;
+        const auto fresh = face.unicodeGlyphs.find(cp);
+        return (fresh != face.unicodeGlyphs.end() && fresh->second.valid) ? &fresh->second : nullptr;
     }
 
     bool LoadFontFace(const Rml::String& file_name, int /*face_index*/, bool /*fallback_face*/, Rml::Style::FontWeight /*weight*/) override {
@@ -203,7 +418,7 @@ public:
                 if (glyphIdx == 0) continue;
 
                 const int cellX = (idx % 16) * 64 + 4;
-                const int cellY = BakedSizeFace::kAsciiH + (idx / 16) * 64 + 4;
+                const int cellY = BakedSizeFace::kIconBandY + (idx / 16) * 64 + 4;
                 int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
                 stbtt_GetGlyphBitmapBox(&phosphorInfo, glyphIdx, iconScale, iconScale, &ix0, &iy0, &ix1, &iy1);
                 const int gw = std::clamp(ix1 - ix0, 0, 56);
@@ -274,6 +489,7 @@ public:
         auto* f = reinterpret_cast<BakedSizeFace*>(handle);
         if (f == nullptr) return 0;
         float x = 0.0f, y = 0.0f;
+        bool packedAny = false;
         const char* p = string.begin();
         const char* end = string.end();
         while (p < end) {
@@ -283,12 +499,17 @@ public:
                 x += iconIt->second.xadvance + shaping.letter_spacing;
                 continue;
             }
+            if (const IconGlyphMetric* uni = unicodeGlyphFor(*f, cp, packedAny)) {
+                x += uni->xadvance + shaping.letter_spacing;
+                continue;
+            }
             if (cp < 32u || cp >= 128u) cp = '?';
             stbtt_aligned_quad q{};
             stbtt_GetBakedQuad(f->cdata, BakedSizeFace::kAtlasW, BakedSizeFace::kAtlasH,
                                static_cast<int>(cp) - BakedSizeFace::kFirstChar, &x, &y, &q, 1);
             x += shaping.letter_spacing;
         }
+        if (packedAny) refreshAtlasTexture(*f);
         return static_cast<int>(std::ceil(x));
     }
 
@@ -299,11 +520,24 @@ public:
         auto* f = reinterpret_cast<BakedSizeFace*>(face_handle);
         if (f == nullptr) return 0;
 
+        // Pre-pass: make sure every non-ASCII codepoint in the run has a glyph
+        // packed, then upload the atlas once before recording quads.
+        {
+            bool packedAny = false;
+            const char* scan = string.begin();
+            while (scan < string.end()) {
+                const std::uint32_t cp = decodeUtf8Next(scan, string.end());
+                (void)unicodeGlyphFor(*f, cp, packedAny);
+            }
+            if (packedAny) refreshAtlasTexture(*f);
+        }
+
         Rml::TexturedMesh tm{};
         tm.texture = f->texSource.GetTexture(render_manager);
 
         float x = position.x;
         float y = position.y;
+        bool packedUnused = false; // already flushed by the pre-pass above
         const char* p = string.begin();
         const char* end = string.end();
 
@@ -322,6 +556,18 @@ public:
                 q.s1 = gm.u1;
                 q.t1 = gm.v1;
                 x += gm.xadvance + shaping.letter_spacing;
+            } else if (const IconGlyphMetric* uni = unicodeGlyphFor(*f, cp, packedUnused)) {
+                if (uni->w > 0.0f && uni->h > 0.0f) {
+                    q.x0 = std::floor(x + uni->xoff + 0.5f);
+                    q.y0 = std::floor(y + uni->yoff + 0.5f);
+                    q.x1 = q.x0 + uni->w;
+                    q.y1 = q.y0 + uni->h;
+                    q.s0 = uni->u0;
+                    q.t0 = uni->v0;
+                    q.s1 = uni->u1;
+                    q.t1 = uni->v1;
+                }
+                x += uni->xadvance + shaping.letter_spacing;
             } else {
                 if (cp < 32u || cp >= 128u) cp = '?';
                 stbtt_GetBakedQuad(f->cdata, BakedSizeFace::kAtlasW, BakedSizeFace::kAtlasH,
@@ -829,6 +1075,8 @@ void RmlUiSystem::renderOverlayOnto(renderer::ImageRGBA8& targetImage) {
     impl_->lastStats.drawCalls = rt.renderInterface.frameDrawCalls;
     impl_->lastStats.trianglesSubmitted = rt.renderInterface.frameTriangles;
     impl_->lastStats.fontGlyphAtlases = static_cast<std::uint32_t>(rt.fontEngine.sizedFaces.size());
+    impl_->lastStats.unicodeGlyphsPacked = rt.fontEngine.packedUnicodeGlyphCount();
+    impl_->lastStats.unicodeFontFacesLoaded = rt.fontEngine.loadedUnicodeFaceCount();
     impl_->lastStats.documentLoaded = (impl_->document != nullptr);
 }
 
@@ -845,6 +1093,14 @@ void RmlUiSystem::captureGpuDrawStream(RmlGpuDrawStream& outStream, std::uint32_
 
 RmlUiRenderStats RmlUiSystem::stats() const noexcept {
     return impl_->lastStats;
+}
+
+std::vector<std::string> RmlUiSystem::unicodeFaceNames() const {
+    return GlobalRmlRuntime::instance().fontEngine.unicodeFaceNames();
+}
+
+void RmlUiSystem::setUnicodeLanguageHint(const std::string& langCode) {
+    GlobalRmlRuntime::instance().fontEngine.setLanguageHint(langCode);
 }
 
 bool RmlUiSystem::ensureGlobalRuntimeInitialized(double elapsedSeconds) {
@@ -879,6 +1135,8 @@ void RmlUiSystem::renderExternalContextOnto(void* rmlContextPtr, renderer::Image
     outStats.drawCalls = rt.renderInterface.frameDrawCalls;
     outStats.trianglesSubmitted = rt.renderInterface.frameTriangles;
     outStats.fontGlyphAtlases = static_cast<std::uint32_t>(rt.fontEngine.sizedFaces.size());
+    outStats.unicodeGlyphsPacked = rt.fontEngine.packedUnicodeGlyphCount();
+    outStats.unicodeFontFacesLoaded = rt.fontEngine.loadedUnicodeFaceCount();
     outStats.documentLoaded = (ctx->GetNumDocuments() > 0);
 }
 

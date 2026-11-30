@@ -1,0 +1,35 @@
+Noto Sans JP / Noto Sans SC / Noto Sans KR (subset builds)
+===========================================================
+
+The three .ttf files in this directory
+  NotoSansJP-CJK.ttf
+  NotoSansSC-CJK.ttf
+  NotoSansKR-CJK.ttf
+are subsets of Google's Noto Sans CJK families, licensed under the
+SIL Open Font License, Version 1.1.
+
+Copyright 2014-2024 Adobe (http://www.adobe.com/), with Reserved Font Name
+'Source'. Noto is a trademark of Google Inc.
+
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+----------------------------------------------------
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+the Font Software, to use, study, copy, merge, embed, modify, redistribute, and
+sell modified and unmodified copies of the Font Software, subject to the
+conditions of the license. The Font Software may be bundled, redistributed
+and/or sold with any software, provided that each copy contains the above
+copyright notice and this license. The Font Software may not be sold by itself.
+The Font Software, modified or unmodified, in part or in whole, must be
+distributed entirely under this license, and must not be distributed under any
+other license. The requirement for fonts to remain under this license does not
+apply to any document created using the Font Software.
+
+Full text: https://scripts.sil.org/OFL
+
+Subsetting
+----------
+The faces were trimmed to the codepoints a game HUD needs (ASCII, Latin-1,
+general punctuation, CJK symbols, Hiragana, Katakana, CJK Unified Ideographs,
+Hangul syllables/Jamo, fullwidth forms) and stripped of shaping tables
+(GSUB/GPOS/GDEF) and hinting, because the engine rasterises glyphs with
+stb_truetype at bake time. Regenerate with tools/subset_cjk_fonts.py.

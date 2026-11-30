@@ -1,0 +1,24 @@
+language: ko
+strings:
+  arena.victory: 승리! S++ 용맥 소버린!
+  arena.wave_start: 별파 모래 // 신사를 지켜라!
+  ui.btn_chapters: 장 선택 // 보스 정보
+  ui.btn_credits: 스튜디오 공정
+  ui.btn_dialogue: 분기가형 대화
+  ui.btn_exit: 데스크톱으로
+  ui.btn_inventory: 캐릭터 // 유물 장착
+  ui.btn_settings: 그래픽 / 오디오 설정
+  ui.btn_start: 출진 // 신사 아레나 시작
+  ui.game_title: 사쿠라 신사 연대기
+  ui.hdr_chapters: 장 선택 // 전술 작전
+  ui.hdr_inventory: 유물 장착 // VRM 표정
+  ui.hdr_settings: 일시 정지와 Vulkan 1.3
+  ui.nav_brand: 사쿠라 크로니클 // v0.9.0 [KO]
+  ui.nav_chapters: 장
+  ui.nav_character: 장비
+  ui.nav_credits: 제작
+  ui.nav_dialogue: 대화
+  ui.nav_exit: 종료
+  ui.nav_hud: 전투
+  ui.nav_settings: 설정
+  ui.nav_title: 시작

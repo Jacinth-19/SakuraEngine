@@ -87,30 +87,30 @@ void LocalizationSystem::registerBuiltInTables() {
         {"arena.victory",    "STAGE CLEAR! S++ DRAGON-VEIN SOVEREIGN!"},
     };
 
-    // 2. Japanese Stylized Romaji ("ja" — renders 100% crisply in our ASCII+Phosphor RmlUi font atlas!)
+    // 2. Japanese ("ja") -- real kana + kanji, baked from assets/fonts/NotoSansJP-CJK.ttf
     tables_["ja"] = {
-        {"ui.nav_brand",     "SAKURA SHINWA // v0.8.0 [JP-ROMAJI]"},
-        {"ui.nav_title",     "Taitoru"},
-        {"ui.nav_chapters",  "Senki"},
-        {"ui.nav_character", "Soubi"},
-        {"ui.nav_dialogue",  "Kaiwa"},
-        {"ui.nav_settings",  "Settei"},
-        {"ui.nav_credits",   "Seisaku"},
-        {"ui.nav_hud",       "Sentou"},
-        {"ui.nav_exit",      "Shuuryou"},
-        {"ui.game_title",    "SAKURA JINJA SENKI: HIIRO NO YAIBA"},
-        {"ui.btn_start",     "SHUTSUJIN // JINJA ARENA KAISHI"},
-        {"ui.btn_chapters",  "SHOU SENTAKU // SENJOU JOUHOU"},
-        {"ui.btn_inventory", "JINBUTSU // SHINKI SOUCHAKU"},
-        {"ui.btn_dialogue",  "BUNKI MONOGATARI // KIZUNA KAIWA"},
-        {"ui.btn_settings",  "BYOUGA VULKAN 1.3 // ONKYOU SETTEI"},
-        {"ui.btn_credits",   "KAIHATSU ENGINE KOUSEI"},
-        {"ui.btn_exit",      "GEEMU SHUURYOU"},
-        {"ui.hdr_chapters",  "SHOU SENTAKU // SHUGOSHIN TOUATSU"},
-        {"ui.hdr_inventory", "SHINKI SOUCHAKU & VRM HYOUJOU"},
-        {"ui.hdr_settings",  "BYOUGA VULKAN 1.3 & ONKYOU MIKISAA"},
-        {"arena.wave_start", "AYAKASHI SHUURAI // TORII KEKKAI WO MAMORE!"},
-        {"arena.victory",    "KANZEN SHOURI! S++ RYUUMYAKU NO MIKO!"},
+        {"ui.nav_brand",     "桜クロニクル // v0.9.1 [JA]"},
+        {"ui.nav_title",     "タイトル"},
+        {"ui.nav_chapters",  "章"},
+        {"ui.nav_character", "装備"},
+        {"ui.nav_dialogue",  "会話"},
+        {"ui.nav_settings",  "設定"},
+        {"ui.nav_credits",   "制作"},
+        {"ui.nav_hud",       "戦闘"},
+        {"ui.nav_exit",      "終了"},
+        {"ui.game_title",    "桜神社戦記 緋色の刃"},
+        {"ui.btn_start",     "出陣 // 神社アリーナ開始"},
+        {"ui.btn_chapters",  "章選択 // 戦況情報"},
+        {"ui.btn_inventory", "人物 // 神器装着"},
+        {"ui.btn_dialogue",  "分岐物語 // 絆会話"},
+        {"ui.btn_settings",  "描画 Vulkan 1.3 // 音響設定"},
+        {"ui.btn_credits",   "開発エンジン構成"},
+        {"ui.btn_exit",      "ゲーム終了"},
+        {"ui.hdr_chapters",  "章選択 // 守護神討伐"},
+        {"ui.hdr_inventory", "神器装着 & VRM 表情"},
+        {"ui.hdr_settings",  "描画 Vulkan 1.3 & 音響ミキサー"},
+        {"arena.wave_start", "妖魑襲来 // 鳥居結界を守れ！"},
+        {"arena.victory",    "完全勝利！S++ 龍脈の巫女！"},
     };
 
     // 3. Spanish ("es")
@@ -243,56 +243,56 @@ void LocalizationSystem::registerBuiltInTables() {
         {"arena.victory",    "FASE CONCLUIDA! S++ SOBERANA!"},
     };
 
-    // 8. Korean romanized ("ko") - ASCII transliteration for the bundled atlas
+    // 8. Korean ("ko") -- real Hangul, baked from assets/fonts/NotoSansKR-CJK.ttf
     tables_["ko"] = {
-        {"ui.nav_brand",     "SAKURA YEONDAEGI // v0.8.0 [KO]"},
-        {"ui.nav_title",     "Sijak"},
-        {"ui.nav_chapters",  "Jang"},
-        {"ui.nav_character", "Jangbi"},
-        {"ui.nav_dialogue",  "Daewha"},
-        {"ui.nav_settings",  "Seoljeong"},
-        {"ui.nav_credits",   "Kredit"},
-        {"ui.nav_hud",       "Jeontu"},
-        {"ui.nav_exit",      "Jongryo"},
-        {"ui.game_title",    "SAKURA SINSA CHRONICLES"},
-        {"ui.btn_start",     "SINSA ARENA SIPIP (WAVE 1)"},
-        {"ui.btn_chapters",  "JANG SEONTAEK // BOSS JEONGBO"},
-        {"ui.btn_inventory", "KAERIKTEO // YUMUL // PYOJEONG"},
-        {"ui.btn_dialogue",  "BUNGIGA HYEONG DAEWHA"},
-        {"ui.btn_settings",  "GEURAPIK / ONDO SEOLJEONG"},
-        {"ui.btn_credits",   "SEUTUDIO GONGJEONG"},
-        {"ui.btn_exit",      "DESKTOP EURO"},
-        {"ui.hdr_chapters",  "JANG SEONTAEK // JEONSUK JAKJEON"},
-        {"ui.hdr_inventory", "YUMUL JANGCHAK // VRM PYOJEONG"},
-        {"ui.hdr_settings",  "ILSI JEONJIWA VULKAN 1.3"},
-        {"arena.wave_start", "BYEOLPA MODAE // SINSA REUL JIKYEO!"},
-        {"arena.victory",    "SEUNGRI! S++ YONGMAEK SOVEREIGN!"},
+        {"ui.nav_brand",     "사쿠라 크로니클 // v0.9.1 [KO]"},
+        {"ui.nav_title",     "시작"},
+        {"ui.nav_chapters",  "장"},
+        {"ui.nav_character", "장비"},
+        {"ui.nav_dialogue",  "대화"},
+        {"ui.nav_settings",  "설정"},
+        {"ui.nav_credits",   "제작"},
+        {"ui.nav_hud",       "전투"},
+        {"ui.nav_exit",      "종료"},
+        {"ui.game_title",    "사쿠라 신사 연대기"},
+        {"ui.btn_start",     "출진 // 신사 아레나 시작"},
+        {"ui.btn_chapters",  "장 선택 // 보스 정보"},
+        {"ui.btn_inventory", "캐릭터 // 유물 장착"},
+        {"ui.btn_dialogue",  "분기가형 대화"},
+        {"ui.btn_settings",  "그래픽 / 오디오 설정"},
+        {"ui.btn_credits",   "스튜디오 공정"},
+        {"ui.btn_exit",      "데스크톱으로"},
+        {"ui.hdr_chapters",  "장 선택 // 전술 작전"},
+        {"ui.hdr_inventory", "유물 장착 // VRM 표정"},
+        {"ui.hdr_settings",  "일시 정지와 Vulkan 1.3"},
+        {"arena.wave_start", "별파 모래 // 신사를 지켜라!"},
+        {"arena.victory",    "승리! S++ 용맥 소버린!"},
     };
 
-    // 9. Simplified Chinese romanized pinyin ("zh") - ASCII transliteration for the bundled atlas
+    // 9. Simplified Chinese ("zh") -- real Han, baked from assets/fonts/NotoSansSC-CJK.ttf
     tables_["zh"] = {
-        {"ui.nav_brand",     "SAKURA CHRONICLE // v0.8.0 [ZH]"},
-        {"ui.nav_title",     "Kaishi"},
-        {"ui.nav_chapters",  "Zhangjie"},
-        {"ui.nav_character", "Zhuangbei"},
-        {"ui.nav_dialogue",  "Duihua"},
-        {"ui.nav_settings",  "Shezhi"},
-        {"ui.nav_credits",   "Zhiye"},
-        {"ui.nav_hud",       "Zhandou"},
-        {"ui.nav_exit",      "Tuichu"},
-        {"ui.game_title",    "SAKURA SHENGSHE BIANNIANS"},
-        {"ui.btn_start",     "JINRU SHENGSHE JINGJI (WAVE 1)"},
-        {"ui.btn_chapters",  "ZHANGJIE XUANZE YU BOSS QINGBAO"},
-        {"ui.btn_inventory", "JUESE // SHENGWU // BIAOQING"},
-        {"ui.btn_dialogue",  "FENZHI SHIJUE XIAOSHUO DUIHUA"},
-        {"ui.btn_settings",  "TUXIANG YU YINPIN SHEZHI"},
-        {"ui.btn_credits",   "YINQING JIAGOU ZHIYE"},
-        {"ui.btn_exit",      "FANHUI ZHUOMIAN"},
-        {"ui.hdr_chapters",  "ZHANGJIE XUANZE YU ZHANSHU JIANBAO"},
-        {"ui.hdr_inventory", "SHENGWU ZHUANGBEI YU VRM BIAOQING"},
-        {"ui.hdr_settings",  "ZANTING YU VULKAN 1.3 SHEZHI"},
-        {"arena.wave_start", "XINGCHEN BO // SHOUHU SHENGSHE!"},
-        {"arena.victory",    "GUANKA CHENGGONG! S++ LONGMAI SOVEREIGN!"},
+        {"ui.nav_brand",     "樱花编年史 // v0.9.1 [ZH]"},
+        {"ui.nav_title",     "开始"},
+        {"ui.nav_chapters",  "章节"},
+        {"ui.nav_character", "装备"},
+        {"ui.nav_dialogue",  "对话"},
+        {"ui.nav_settings",  "设置"},
+        {"ui.nav_credits",   "制作"},
+        {"ui.nav_hud",       "战斗"},
+        {"ui.nav_exit",      "退出"},
+        {"ui.game_title",    "樱花神社编年史"},
+        {"ui.btn_start",     "进入神社竞技场 (第一波)"},
+        {"ui.btn_chapters",  "章节选择与首领情报"},
+        {"ui.btn_inventory", "角色 // 圣物 // 表情"},
+        {"ui.btn_dialogue",  "分支视觉小说对话"},
+        {"ui.btn_settings",  "图像与音频设置"},
+        {"ui.btn_credits",   "引擎架构与致谢"},
+        {"ui.btn_exit",      "返回桌面"},
+        {"ui.hdr_chapters",  "章节选择与战术简报"},
+        {"ui.hdr_inventory", "圣物装备与 VRM 表情"},
+        {"ui.hdr_settings",  "暂停与 Vulkan 1.3 设置"},
+        {"arena.wave_start", "星辰来袭 // 守护神社！"},
+        {"arena.victory",    "通关成功！S++ 龙脉之巫女！"},
     };
 }
 
@@ -303,7 +303,8 @@ bool LocalizationSystem::setActiveLanguage(const std::string& langCode) noexcept
 }
 
 std::vector<std::string> LocalizationSystem::availableLanguages() const {
-    return {"en", "ja", "es"};
+    // Every table shipped in registerBuiltInTables(), in display order.
+    return {"en", "ja", "zh", "ko", "es", "fr", "de", "it", "pt"};
 }
 
 std::string LocalizationSystem::get(const std::string& key, const std::string& fallback) const {

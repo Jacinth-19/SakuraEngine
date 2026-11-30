@@ -30,6 +30,9 @@ struct RmlUiRenderStats {
     std::uint32_t drawCalls{0};
     std::uint32_t trianglesSubmitted{0};
     std::uint32_t fontGlyphAtlases{0};
+    // CJK / non-ASCII coverage: codepoints lazily packed into the 512+ glyph band.
+    std::uint32_t unicodeGlyphsPacked{0};
+    std::uint32_t unicodeFontFacesLoaded{0};
     bool documentLoaded{false};
 };
 
@@ -103,6 +106,14 @@ public:
     void setDensityIndependentPixelRatio(float dpRatio);
 
     RmlUiRenderStats stats() const noexcept;
+
+    // Names of the loaded non-ASCII faces (Noto Sans JP/SC/KR subsets), for diagnostics.
+    std::vector<std::string> unicodeFaceNames() const;
+
+    // Tells the font engine which regional Han shapes to prefer ("ja" / "zh" / "ko").
+    // Shared ideographs exist in all three faces; the hint picks which one wins so a
+    // Japanese table does not silently render with Simplified Chinese glyph forms.
+    static void setUnicodeLanguageHint(const std::string& langCode);
 
     // Shared runtime hooks used by RmlGameUiSuite so multiple Rml::Context instances share
     // the singleton SystemInterface, Phosphor-enabled FontEngine, and premultiplied RenderInterface

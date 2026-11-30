@@ -1181,7 +1181,7 @@ void SakuraEditorLayer::RenderMainMenuBar() {
     if (rightOffset > centerStart + 430.0f) {
         ImGui::SameLine(rightOffset);
         ImGui::TextColored(ImVec4(0.96f, 0.68f, 0.84f, 1.0f),
-                           ICON_PH_FLOWER_LOTUS " Sakura Studio v0.9.0");
+                           ICON_PH_FLOWER_LOTUS " Sakura Studio v0.9.1");
     }
 }
 
@@ -2475,12 +2475,7 @@ void SakuraEditorLayer::DrawGame1ArenaViewportPanel() {
         RefreshGame1ViewportRender();
     }
     ImGui::SameLine();
-    auto switchLang = [this](const char* lang) {
-        game1Slice_.localization().setActiveLanguage(lang);
-        game1Slice_.uiSuite().applyLocalizedStrings(
-            [this](const std::string& k, const std::string& fb) { return game1Slice_.localization().get(k, fb); });
-        RefreshGame1ViewportRender();
-    };
+    auto switchLang = [this](const char* lang) { SetGameLocalizationLanguage(lang); };
     // Single language dropdown (nine shipped tables) keeps the combat toolbar uncluttered.
     {
         std::string active = game1Slice_.localization().activeLanguage();
@@ -2552,8 +2547,13 @@ void SakuraEditorLayer::DrawGame1SystemsInspectorPanel() {
                       game1Slice_.canvas().virtualWidth, game1Slice_.canvas().virtualHeight,
                       game1Slice_.canvas().effectiveDpRatio(),
                       game1Slice_.canvas().physicalWidth(), game1Slice_.canvas().physicalHeight());
-    ImGui::BulletText("Localization: [%s] %s", game1Slice_.localization().activeLanguage().c_str(),
-                      game1Slice_.localization().get("ui.game_title").c_str());
+    // Editor chrome is English-only (the ImGui atlas carries no CJK), so the localized
+    // title is reported by size rather than echoed: the glyphs themselves render in RmlUi.
+    {
+        const std::string localizedTitle = game1Slice_.localization().get("ui.game_title");
+        ImGui::BulletText("Localization: [%s] ui.game_title = %zu UTF-8 bytes (drawn by RmlUi, not ImGui)",
+                          game1Slice_.localization().activeLanguage().c_str(), localizedTitle.size());
+    }
 
     ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "2. Capsule Hitboxes & Spring Arm");
     ImGui::BulletText("Locked Enemy: %u  |  Combatants: %zu  |  Lock-On: %s",
@@ -2591,6 +2591,45 @@ void SakuraEditorLayer::DrawGame1SystemsInspectorPanel() {
                           lastRep.witnessName.c_str(), lastRep.suspectDescription.c_str());
     }
 
+    // CCTV cameras + alarm panels: crime sources that need no living witness.
+    ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.65f, 1.0f), "4b. CCTV & Alarm Crime Sources");
+    SurveillanceNetwork& cctv = gtaNpcs_.surveillance();
+    ImGui::BulletText("Cameras: %zu online / %zu total  |  Alarms tripped: %u",
+                      static_cast<std::size_t>(cctv.onlineCameraCount()), cctv.cameras().size(),
+                      cctv.activeAlarmCount());
+    for (const auto& cam : cctv.cameras()) {
+        ImGui::PushID(static_cast<int>(cam.id));
+        ImGui::BulletText("%s  [%s]  %.0fm  sightings %u", cam.label.c_str(),
+                          cctvStateName(cam.state), static_cast<double>(cam.rangeMeters),
+                          cam.sightings);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(cam.state == CctvState::Offline ? "Restore" : "Disable")) {
+            cctv.setCameraState(cam.id, cam.state == CctvState::Offline ? CctvState::Recording
+                                                                       : CctvState::Offline);
+        }
+        ImGui::PopID();
+    }
+    for (const auto& panel : cctv.alarms()) {
+        ImGui::BulletText("%s  [%s]  dispatch %d star(s)", panel.label.c_str(),
+                          panel.triggered ? "SIREN" : (panel.armed ? "ARMED" : "DISARMED"),
+                          panel.dispatchStars);
+    }
+    if (ImGui::SmallButton("File CCTV/alarm incident at the shrine gate")) {
+        const std::uint32_t filed = gtaNpcs_.reportSurveilledCrime(Vec3{0.0f, 1.0f, 0.0f}, 0.9f);
+        lua_.backlog().post(BackLogLevel::Warning,
+                            "CCTV/alarm sources filed " + std::to_string(filed) +
+                                " crime report(s); wanted " + std::to_string(gtaNpcs_.wantedLevel()),
+                            simTime_);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Trip vault alarm")) {
+        if (cctv.tripAlarmsNear(Vec3{2.4f, 0.0f, -3.0f}).empty()) {
+            lua_.backlog().post(BackLogLevel::Info, "Vault alarm already sounding", simTime_);
+        } else {
+            lua_.backlog().post(BackLogLevel::Warning, "Vault alarm tripped: responders dispatched", simTime_);
+        }
+    }
+
     ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "5. EventBus Timeline");
     ImGui::TextDisabled("Total Published: %llu",
                         static_cast<unsigned long long>(game1Slice_.eventBus().totalPublishedCount()));
@@ -2615,10 +2654,12 @@ void SakuraEditorLayer::DrawModalsAndSettingsWindows() {
                     ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f),
                                        "Defold `Bob`-Style Cross-Platform Export + LiveUpdate Streaming");
                     int plat = static_cast<int>(defoldBundleCfg_.platform);
-                    const char* kPlats[6] = {
+                    const char* kPlats[9] = {
                         "Windows (x86_64 .exe)", "Linux (x86_64)", "macOS (Universal2 .app)",
-                        "Web HTML5 (WebGPU + WASM)", "Android (arm64 .apk)", "iOS (arm64 .ipa)"};
-                    ImGui::Combo("Target Platform", &plat, kPlats, 6);
+                        "Web HTML5 (WebGPU + WASM)", "Android (arm64 .apk)", "iOS (arm64 .ipa)",
+                        "PlayStation 5 (submission)", "Xbox Series X|S (submission)",
+                        "Switch 2 (submission)"};
+                    ImGui::Combo("Target Platform", &plat, kPlats, 9);
                     defoldBundleCfg_.platform = static_cast<TargetBuildPlatform>(plat);
                     ImGui::Checkbox("Split LiveUpdate Streaming Archive (.livepak)", &defoldBundleCfg_.enableLiveUpdateSplitArchive);
                     ImGui::Checkbox("Strip Debug Symbols", &defoldBundleCfg_.stripDebugSymbols);
@@ -2637,10 +2678,11 @@ void SakuraEditorLayer::DrawModalsAndSettingsWindows() {
                     ImGui::EndTabItem();
                 }
                 if (ImGui::BeginTabItem("Localization")) {
-                    ImGui::Text("Supported Languages: English [en], Japanese [ja], Spanish [es], French [fr]");
+                    ImGui::Text("Supported Languages (9 tables): en, ja, zh, ko, es, fr, de, it, pt");
                     for (const auto& code : game1Slice_.localization().availableLanguages()) {
                         if (ImGui::SmallButton(code.c_str())) {
                             game1Slice_.localization().setActiveLanguage(code);
+                            RmlUiSystem::setUnicodeLanguageHint(code);
                         }
                         ImGui::SameLine();
                     }

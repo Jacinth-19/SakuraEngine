@@ -1,9 +1,10 @@
-# SakuraEngine v0.9.0 — Anime 3D Game Engine & Studio IDE (Hair Cards + 2-4 Bone Jiggle Chains & Kajiya-Kay Hair Shading + Adaptive Thermal Quality Governor + 73-Node Unity URP ShaderGraph + 4x4 Flipbook Sprite VFX & Sun Flare + Unity #FF8C1A Selection Outline + Multi-Track Timeline + GTA VI Living-World NPCs + Crash Email Reporter & Defold Multi-Platform Bundler)
+# SakuraEngine v0.9.1 — Anime 3D Game Engine & Studio IDE (Real CJK Glyphs in 9 Languages + Hair Cards & 2-4 Bone Jiggle Chains + Adaptive Thermal Quality Governor + 73-Node Unity URP ShaderGraph + 4x4 Flipbook Sprite VFX & Sun Flare + GTA VI Living-World NPCs with CCTV & Alarm Crime Sources + Installable APK/IPA Containers + SMTP-over-TLS Crash Delivery + WebGPU/Console Export Descriptors)
 
 ![SakuraEngine Live Production Showcase](docs/renders/00_sakura_live_showcase.gif)
 
-**SakuraEngine v0.9.0** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
+**SakuraEngine v0.9.1** is a C++20 / **Vulkan 1.3** stylized 3D action-RPG game engine, **Playable Game #1 Vertical Slice (*"Sakura Shrine Arena"*)**, hardware-ready global illumination & path-tracing runtime, and **StudioCherno/Walnut x Dear ImGui Docking x `imnodes` Studio IDE** (`SakuraWalnutEditor`). It unites:
 
+- **Real CJK Text, Installable Mobile Containers & True SMTP TLS (`v0.9.1`)**: bundled **Noto Sans JP/SC/KR** subsets (SIL OFL 1.1, `tools/subset_cjk_fonts.py`) feed a **lazily packed CJK band** in the existing 1024×1024 `stb_truetype` atlas, so the `ja` / `ko` / `zh` localization tables now render actual kana, kanji, Hangul and hanzi (with a per-language Han-shape preference); the **Android export writes a real `.apk`** — genuine AXML `AndroidManifest.xml`, stored-ZIP container, `assets/*.sakupak` + LiveUpdate shard, optional `lib/arm64-v8a/*.so` and a JAR/v1 PKCS#7 signature — while iOS writes a `Payload/*.app` **`.ipa`** with a generated `Info.plist`; `SmtpMailTransport` performs **SMTP submission over TLS** (EHLO → AUTH PLAIN/LOGIN → MAIL → RCPT → DATA → QUIT, dot-stuffed, via `openssl s_client`); and **CCTV cameras + alarm panels** (`SurveillanceNetwork`) file crime reports with no NPC witness at all.
 - **Mobile-Class Hair & Adaptive Quality (`v0.9.0`)**: alpha-clipped **hair cards** (no strand simulation, no blended transparency) built from 2–4 bone **jiggle chains** with stiffness/damping/swing clamping and idle sleep, shaded by a **Kajiya-Kay dual-lobe anisotropic highlight** (140 primary / 16 secondary, 0.45 wrap, 0.34 alpha clip); plus a **proactive, asymmetric Adaptive Quality governor** driven by a 120-frame **p95** probe that walks a monotonic MAX → HIGH → MEDIUM → LOW → CRITICAL ladder (render scale, SSAA, shadow distance 80→30 m, cascades, foliage bias, animation LOD 0→2, particle density) and never reloads an asset.
 - **Unity-URP Material Authoring & AAA Sprite VFX (`v0.8.0`)**:
   - **73-Node Unity URP ShaderGraph (`ShaderGraph` / `MaterialRegistry`)**: 10 category catalog (Input, Math, Procedural, Anime Stylized, Utility/Logic, URP Master Stacks), `ShaderBlackboardProperty` Blackboard (Color / Float / Texture with reference names, exposed ranges & material overrides), per-node inline previews, 8 Sci-Fi & Stylized presets (`SciFi_CyberHologramScanline`, `SciFi_PlasmaForcefieldHex`, `SciFi_PhaseDissolveTeleport`, `Nature_FireEmberFlipbook`, ...), real GLSL 450 Master-Stack code generation for **every** catalog node (no placeholder fallbacks), Unity-parity **input retargeting** + **"+ Add Input" master-stack slots**, a docked searchable **Node Library** tab, the new **`Sun Flare Glare`** node, and URP-style `MaterialAsset` entity assignment.
@@ -46,6 +47,44 @@ Foreground-verified 3D compositing: a ground-seated **campfire** (`CampfireFlame
 Every VFX sprite in the engine is **generated in code** (no downloaded textures): `VfxSpriteAtlasLibrary::generateAllAtlases()` bakes `256x256` RGBA8 4x4 flipbooks and exports them to `assets/textures/vfx/*.png`. This contact sheet samples four animation frames from each of the thirteen flipbooks — fire, volumetric smoke, Sci-Fi plasma core, sakura magic seal, shockwave & sparks, fireball explosion, electric arc, dust puff, water crown splash, ember mote, katana slash crescent, healing sparkles and lens glint — with Sci-Fi effects marked by a cyan accent and natural ones by sakura pink. Regenerate everything with `--capture-v08`.
 
 ![Procedural 4x4 Flipbook VFX Library](docs/renders/24_vfx_flipbook_library.png)
+
+---
+
+## `v0.9.1` Showcase — CJK Glyphs, CCTV/Alarm Crime Sources
+
+### 26. Japanese HUD in the Playable Arena Workspace (`1920x1080`)
+
+The **Game** workspace with the localization table switched to `ja`: the RmlUi HUD, the
+companion party board and the wave banner are drawn from the Japanese table, and the inspector
+now reports `ui.game_title = 26 UTF-8 bytes (drawn by RmlUi, not ImGui)` — the editor chrome stays
+English by design, so the glyphs are judged where they actually render. The same dock also hosts the
+new **4b. CCTV & Alarm Crime Sources** section with four cameras, two alarm panels and the buttons
+that file an incident.
+
+![Japanese HUD in the playable arena workspace](docs/renders/26_cjk_localization_ja_hud.png)
+
+### 27. CCTV Cameras & Alarm Panels as Crime Sources (`1920x1080`)
+
+`SurveillanceNetwork` installed its default shrine-town grid (torii gate, vault door, market lane and
+plaza mast cameras, plus vault and stall alarm panels). The capture files a crime in front of the
+gate and trips both panels: the ledger's last report is `Cam_Plaza_Mast left a description
+('Pink kimono, drawn katana (CCTV)')`, no living NPC is involved, both panels show `SIREN`, the
+wanted ladder sits at 5 stars after eight reports, and the police state flips to `RESPONDING`.
+
+![CCTV and alarm crime sources in the Game workspace](docs/renders/27_cctv_alarm_crime_sources.png)
+
+### 28-30. RmlUi Title Menu in Japanese, Korean and Simplified Chinese (`1280x720`)
+
+The same `RmlGameUiSuite::TitleStart` screen rendered straight out of the suite in three scripts —
+kana + kanji (61 codepoints packed), Hangul (112) and hanzi (162). Each codepoint was rasterised on
+demand from the matching Noto Sans subset into the atlas' 512+ band, measured by `GetStringWidth` with
+the same metrics, so the nav bar and every button label stay correctly laid out.
+
+![Japanese RmlUi title menu](docs/renders/28_cjk_title_menu_ja.png)
+
+![Korean RmlUi title menu](docs/renders/29_cjk_title_menu_ko.png)
+
+![Simplified Chinese RmlUi title menu](docs/renders/30_cjk_title_menu_zh.png)
 
 ---
 
@@ -169,7 +208,7 @@ Full **3-bounce Next-Event-Estimated (NEE) Monte Carlo Path Tracer** (`AnimePath
 | **0c. Living-World NPC AI, Retargeting, Timeline, Crash & Platform Bundles** | `GtaNpcCrashAndPlatform.hpp` | `GtaViNpcSystem` (24h schedules, perception, panic contagion, Utility/GOAP, RVO + humanoid proxy crowds), `HumanoidAnimRetargeter` + `InputRetargeter`, multi-track `TimelineSequencer`, `CrashReporterSystem` (stacktrace JSON + RFC-5322 `.eml` outbox) and `DefoldPlatformBundler` + `ExternalIdeLauncher` + `ScenePresetManager`. |
 | **1. Walnut x `imnodes` Studio IDE, Phosphor Icons & `yaml-cpp` Assets** | `SakuraWalnutEditor.hpp`, `PhosphorIcons.hpp`, `ProfilerYaml.hpp`, `DialogueSystem.hpp` | Four dockable workspaces (**Main Scene Studio**, **ShaderGraph & Sequencer**, **Dialogue & RmlUi Suite**, **Quality**); **`imnodes`** node-graph editors for MToon/Kajiya ShaderGraphs and branching VN/JRPG Dialogue Graphs; 1,530 **Phosphor** icons (`Phosphor.ttf`); **`yaml-cpp` v0.8.0** serialization for `.sgraph.yaml`, dialogue `.yaml`, game database `.yaml`, and ArcSys timeline `.yaml`. |
 | **2. Tracy v0.11.1 Profiler & Live Docked Frame Flamegraph** | `ProfilerYaml.hpp`, `third_party/tracy` | Real **Tracy v0.11.1** client (`TRACY_ENABLE` + `TRACY_ON_DEMAND`) paired with **`SakuraFrameProfiler`** (`SAKURA_PROFILE_SCOPE` nested zone capture, 120-frame rolling histogram, and interactive color-coded ImGui flamegraph). |
-| **3. 8-Screen RmlUi 6.2 Game UI Suite <-> Lua 5.4 Bridge** | `RmlGameUiSuite.hpp`, `RmlUiSystem.hpp`, `LuaScripting.hpp`, `assets/ui/sakura_suite.rml` | Zero-FreeType `StbTrueTypeFontEngine` (`1024x512` atlas with ASCII + 55 Phosphor PUA icons); 8 full screens (`CombatHud`, `TitleStart`, `ChaptersBriefs`, `PauseSettings`, `CharacterInventory`, `DialogueVN`, `Credits`, `ExitConfirm`) with two-way `data-event-click` <-> **Lua 5.4** bindings (`OnRmlUiEvent`, `RmlSetScreen`, `RmlDispatch`, `SetEmotion`). |
+| **3. 8-Screen RmlUi 6.2 Game UI Suite <-> Lua 5.4 Bridge** | `RmlGameUiSuite.hpp`, `RmlUiSystem.hpp`, `LuaScripting.hpp`, `assets/ui/sakura_suite.rml` | Zero-FreeType `StbTrueTypeFontEngine` (`1024x1024` atlas with ASCII + 55 Phosphor PUA icons + a lazily packed Noto Sans JP/SC/KR CJK band); 8 full screens (`CombatHud`, `TitleStart`, `ChaptersBriefs`, `PauseSettings`, `CharacterInventory`, `DialogueVN`, `Credits`, `ExitConfirm`) with two-way `data-event-click` <-> **Lua 5.4** bindings (`OnRmlUiEvent`, `RmlSetScreen`, `RmlDispatch`, `SetEmotion`). |
 | **4. Deep Anime Pipeline: Topology Face SDF Baker, Jolt<->SpringBone & 3-Heroine VRM 1.0** | `AnimeDeepPipeline.hpp`, `VrmCharacterAsset.hpp`, `WickedAnimeRig.hpp`, `shaders/vrm.frag` | **`TopologyFaceSdfBaker`** ($O(W \cdot H)$ 2D Euclidean Distance Transform across 32 light angles over real VRM `FaceSkin` mesh topology); **`JoltSpringBoneBridge`** coupling Jolt v5 dynamic rigid bodies into VRM Verlet SpringBone colliders; **`ArcSysTimelineClip`** foreshortening & smear keyframes; **`VrmPartyDirector`** 3-heroine VRM 1.0 squad instancing + MToon 1.0 shading parity. |
 | **5. Vulkan 1.3 Bindless RHI, Meshlets, CSM, DDGI, Path Tracer + SVGF, VRS & HDR10** | `Vulkan13ModernRHI.hpp`, `GpuModernRendering.hpp`, `BindlessRayTracing.hpp`, `shaders/*` | `volk` Vulkan 1.3 loader, `BindlessDescriptorLayoutPlan`, timeline-semaphore `AsyncComputeScheduler`, `PipelineStateCache`, `64v/124t` `MeshletClusterizer`, 4-cascade texel-snapped `CascadedShadowMap`, 4,096-light `ClusteredLightGrid`, `DDGIVolume` octahedral probes, 3-bounce `AnimePathTracer` + 3-pass A-Trous SVGF, `16x16` `VariableRateShadingImage`, `VirtualTextureSystem`, and `HDR10OutputEncoder` (`ST.2084 PQ`). |
 | **6. Jolt Physics v5, Terrain Streaming, AnimFSM, NavMesh, Audio & GGPO Netcode** | `JoltPhysicsSystem.hpp`, `WorldTerrainStreaming.hpp`, `AnimStateMachine.hpp`, `NavMeshAI.hpp`, `AudioSystem.hpp`, `Networking.hpp` | **Jolt Physics v5** (`CharacterVirtual` capsule, rigid bodies, katana shockwave), chunked splatmap terrain + `JobSystem`, cross-fading `AnimationStateMachine`, walkable NavMesh funnel A\* + crowd AI, `miniaudio` + `stb_vorbis` Ogg + 512-pt FFT/13-MFCC formant lip-sync, and GGPO rollback UDP netcode. |
@@ -184,6 +223,9 @@ SakuraEngine builds cleanly out-of-the-box with CMake 3.22+ and a C++20 compiler
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -V
+
+# Capture the v0.9.1 CJK / CCTV showcases (26..30):
+./build/SakuraWalnutEditor --capture-v091 docs/renders
 
 # Capture the v0.9.0 hair-card + adaptive-quality lab (25):
 ./build/SakuraWalnutEditor --capture-v09 docs/renders
@@ -209,7 +251,8 @@ ctest --test-dir build --output-on-failure -V
 assets/
   config/                  YAML game database: chapters, relics/weapons, Vulkan 1.3 & audio settings (game_ui_suite.yaml)
   dialogue/                YAML branching dialogue graph (shrine_chronicles.yaml)
-  fonts/                   Phosphor vector icon font (Phosphor.ttf) merged into Dear ImGui & RmlUi 6.2
+  fonts/                   Phosphor vector icon font (Phosphor.ttf) + Noto Sans JP/SC/KR CJK subsets (SIL OFL 1.1),
+                           both merged into the RmlUi 6.2 stb_truetype atlas
   models/                  CC0 Victoria_Rubin.vrm (20.7K verts, 16 MToon mats, 28 PNGs, 41 morphs) + license
   shaders/                 YAML node-based anime shader graphs (*.sgraph.yaml)
   timelines/               YAML ArcSys perspective-foreshortening & smear-frame clip (arcsys_crimson_finisher.yaml)

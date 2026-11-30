@@ -83,6 +83,9 @@ public:
     void RefreshGame1ViewportRender();
     void RefreshHairLabRender();
     void AdvanceAdaptiveQualityDemo(float simulatedSeconds, double frameMs);
+    // Switches the game-facing localization table + the CJK Han-shape hint and
+    // re-applies the strings to the RmlUi HUD. Editor chrome itself stays English.
+    void SetGameLocalizationLanguage(const std::string& langCode);
     // Blows a gust through the jiggle chains and settles the pose (scripted capture helper).
     void GustHairLab(float strength = 1.0f) {
         hairLabGust_ = strength;
@@ -91,6 +94,7 @@ public:
 
     // Direct subsystem access for CLI / automated tests
     ShrineArenaVerticalSlice& game1Arena() noexcept { return game1Slice_; }
+    GtaViNpcSystem& livingWorld() noexcept { return gtaNpcs_; }
     ECSWorld& ecs() noexcept { return ecs_; }
     anime::WickedAnimeRig& rig() noexcept { return rig_; }
     AudioEngine& audio() noexcept { return audio_; }

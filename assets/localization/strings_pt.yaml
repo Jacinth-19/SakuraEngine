@@ -1,0 +1,24 @@
+language: pt
+strings:
+  arena.victory: FASE CONCLUIDA! S++ SOBERANA!
+  arena.wave_start: ONDA ASTRAL // PROTEJA O SANTUARIO!
+  ui.btn_chapters: CAPITULOS E DOSSIERS DE CHEFES
+  ui.btn_credits: CREDITOS DE ARQUITETURA
+  ui.btn_dialogue: DIALOGO RAMIFICADO DE NOVEL VISUAL
+  ui.btn_exit: VOLTAR PARA O DESKTOP
+  ui.btn_inventory: PERSONAGEM, RELIQUIAS E EXPRESSOES
+  ui.btn_settings: AJUSTES DE GRAFICOS E AUDIO
+  ui.btn_start: ENTRAR NA ARENA DO SANTUARIO
+  ui.game_title: CRONICAS DO SANTUARIO SAKURA
+  ui.hdr_chapters: SELECAO DE CAPITULO E MISSOES
+  ui.hdr_inventory: RELIQUIAS E EXPRESSOES VRM
+  ui.hdr_settings: PAUSA E CONFIGURACAO VULKAN 1.3
+  ui.nav_brand: CRONICAS DE SAKURA // v0.8.0 [PT-BR]
+  ui.nav_chapters: Capitulos
+  ui.nav_character: Equipamento
+  ui.nav_credits: Creditos
+  ui.nav_dialogue: Dialogo
+  ui.nav_exit: Sair
+  ui.nav_hud: Combate
+  ui.nav_settings: Configuracoes
+  ui.nav_title: Inicio

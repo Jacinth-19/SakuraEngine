@@ -611,7 +611,7 @@ void RmlGameUiSuite::setDensityIndependentPixelRatio(float dpRatio) {
 void RmlGameUiSuite::applyLocalizedStrings(
     const std::function<std::string(const std::string& key, const std::string& fallback)>& tr) {
     if (!tr) return;
-    impl_->navBrand         = Rml::String(ICON_PH_FLOWER_LOTUS " ") + tr("ui.nav_brand", "SAKURA CHRONICLES // v0.7.0");
+    impl_->navBrand         = Rml::String(ICON_PH_FLOWER_LOTUS " ") + tr("ui.nav_brand", "SAKURA CHRONICLES // v0.9.1");
     impl_->lblNavTitle      = Rml::String(ICON_PH_CROWN " ") + tr("ui.nav_title", "Title");
     impl_->lblNavChapters   = Rml::String(ICON_PH_BOOK_OPEN " ") + tr("ui.nav_chapters", "Chapters");
     impl_->lblNavInventory  = Rml::String(ICON_PH_BACKPACK " ") + tr("ui.nav_character", "Character");
@@ -622,6 +622,9 @@ void RmlGameUiSuite::applyLocalizedStrings(
     impl_->lblNavExit       = Rml::String(ICON_PH_POWER " ") + tr("ui.nav_exit", "Exit");
 
     impl_->gameTitle        = tr("ui.game_title", "SAKURA SHRINE CHRONICLES");
+    // refreshDerivedFields() re-reads the persisted default each tick, so the localized
+    // title has to be written back into the database or it is immediately overwritten.
+    impl_->db.gameTitle     = impl_->gameTitle;
     impl_->btnStartGame     = Rml::String(ICON_PH_PLAY "  ") + tr("ui.btn_start", "START NEW SHRINE CHRONICLE");
     impl_->btnOpenChapters  = Rml::String(ICON_PH_BOOK_OPEN "  ") + tr("ui.btn_chapters", "CHAPTERS & MISSION BRIEFS");
     impl_->btnOpenInventory = Rml::String(ICON_PH_BACKPACK "  ") + tr("ui.btn_inventory", "CHARACTER, RELICS & EXPRESSIONS");
