@@ -24,6 +24,8 @@ struct DecalGpu {
     vec4 params;         // x = shape id: 0 ring, 1 burst, 2 chevron
 };
 
+layout(set = 0, binding = 5) uniform sampler2D envRadianceTex; // prefiltered environment radiance
+
 layout(set = 0, binding = 4) readonly buffer DecalBuffer {
     uint decalCount;
     uint decalPad0;
@@ -140,7 +142,109 @@ vec3 reconstructWorldPos(vec2 uv, float linearDist) {
     return scene.cameraPos.xyz + rayDir * linearDist;
 }
 
-// Screen-space GI, horizon occlusion, reflections and contact shadows.
+vec2 dirToEquirect(vec3 dir) {
+    const vec3 d = normalize(dir);
+    return vec2(fract(0.5 + atan(d.z, d.x) * 0.15915494309),
+                clamp(0.5 - asin(clamp(d.y, -1.0, 1.0)) * 0.31830988618, 0.0, 1.0));
+}
+
+vec3 environmentRadiance(vec3 dir, float roughness) {
+    return textureLod(envRadianceTex, dirToEquirect(dir), clamp(roughness, 0.0, 1.0) * 7.0).rgb;
+}
+
+// World-space normal straight out of the depth buffer, so the screen-space terms do not depend on the
+// g-buffer's normal convention (a pass that writes a view-space normal and one that writes world-space
+// would otherwise disagree).
+vec3 worldNormalFromDepth(vec2 uv, float centerDepth, mat4 invViewProj) {
+    vec2 t = pp.texelSize.xy;
+    float depthR = texture(hdrGBufTex, uv + vec2(t.x, 0.0)).w;
+    float depthU = texture(hdrGBufTex, uv + vec2(0.0, -t.y)).w;
+    if (depthR <= 0.0 || depthR > 400.0) depthR = centerDepth;
+    if (depthU <= 0.0 || depthU > 400.0) depthU = centerDepth;
+
+    vec2 ndc = uv * 2.0 - 1.0;
+    vec3 p = scene.cameraPos.xyz + normalize((invViewProj * vec4(ndc, 1.0, 1.0)).xyz /
+                                             max((invViewProj * vec4(ndc, 1.0, 1.0)).w, 1e-5) - scene.cameraPos.xyz) * centerDepth;
+    vec2 ndcR = (uv + vec2(t.x, 0.0)) * 2.0 - 1.0;
+    vec3 pR = scene.cameraPos.xyz + normalize((invViewProj * vec4(ndcR, 1.0, 1.0)).xyz /
+                                              max((invViewProj * vec4(ndcR, 1.0, 1.0)).w, 1e-5) - scene.cameraPos.xyz) * depthR;
+    vec2 ndcU = (uv + vec2(0.0, -t.y)) * 2.0 - 1.0;
+    vec3 pU = scene.cameraPos.xyz + normalize((invViewProj * vec4(ndcU, 1.0, 1.0)).xyz /
+                                              max((invViewProj * vec4(ndcU, 1.0, 1.0)).w, 1e-5) - scene.cameraPos.xyz) * depthU;
+    vec3 n = cross(pR - p, pU - p);
+    if (dot(n, n) < 1e-12) return vec3(0.0, 1.0, 0.0);
+    n = normalize(n);
+    return dot(n, scene.cameraPos.xyz - p) < 0.0 ? -n : n;
+}
+
+// Contact shadows: a short, jittered march toward the key light. Where the sun map is too coarse to
+// resolve a prop sitting on the floor, this is the dark seam that grounds it. Constants mirror
+// renderer::ContactShadowSettings (12 steps, 1.25 m, 0.40 m thickness, 0.015 m bias).
+float contactShadowVisibility(vec3 worldPos) {
+    if (scene.debugParams.z == 0u) return 1.0;
+    const vec3 L = normalize(scene.lightDir.xyz);
+    const float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    const int steps = 12;
+    const float rayLength = 1.25;
+    const float thickness = 0.40;
+    const float bias = 0.015;
+    vec3 origin = worldPos + L * bias;
+    float occlusion = 0.0;
+    float weight = 0.0;
+    for (int i = 1; i <= steps; ++i) {
+        float t = (float(i) + jitter) / float(steps);
+        vec3 p = origin + L * (t * rayLength);
+        vec4 clip = scene.viewProj * vec4(p, 1.0);
+        if (clip.w <= 0.05) break;
+        vec2 cuv = (clip.xy / clip.w) * 0.5 + 0.5;
+        if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) break;
+        float marched = length(p - scene.cameraPos.xyz);
+        float stored = texture(hdrGBufTex, cuv).w;
+        if (stored > 0.0 && stored < 400.0 && marched > stored + bias && marched < stored + thickness) {
+            occlusion += (1.0 - t) * 0.5 + 0.5;
+        }
+        weight += 1.0;
+    }
+    if (weight < 0.5) return 1.0;
+    return clamp(1.0 - (occlusion / weight) * 0.65, 0.0, 1.0);
+}
+
+// Screen-space reflections for every surface, not just the studio floor: Fresnel-weighted, with the
+// environment map as the fallback when the ray leaves the screen. Constants mirror
+// renderer::ScreenSpaceReflectionSettings.
+vec3 applyScreenSpaceReflections(vec2 uv, vec3 worldPos, vec3 N, vec3 V) {
+    if (scene.lightCounts.z == 0u) return vec3(0.0);
+    vec3 R = normalize(reflect(-V, N));
+    float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+    float strength = clamp(0.05 + fresnel * 0.95, 0.0, 1.0) * 0.55;
+    if (strength < 0.02) return vec3(0.0);
+
+    float confidence = 0.45;
+    vec3 hitColor = environmentRadiance(R, 0.25);
+
+    int steps = (scene.lightCounts.z >= 2u) ? 28 : 14;
+    float stepLength = 0.20;
+    for (int s = 1; s <= steps; ++s) {
+        float t = stepLength * float(s);
+        vec3 p = worldPos + R * t;
+        vec4 clip = scene.viewProj * vec4(p, 1.0);
+        if (clip.w <= 0.05) break;
+        vec2 ruv = (clip.xy / clip.w) * 0.5 + 0.5;
+        if (ruv.x < 0.01 || ruv.x > 0.99 || ruv.y < 0.01 || ruv.y > 0.99) break;
+        float marched = length(p - scene.cameraPos.xyz);
+        float stored = texture(hdrGBufTex, ruv).w;
+        if (stored > 0.0 && stored < 400.0 && marched > stored && marched < stored + 0.6) {
+            hitColor = texture(hdrSceneTex, ruv).rgb;
+            float edge = min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y));
+            confidence = smoothstep(0.0, 0.12, edge) * (1.0 - float(s) / float(steps + 1));
+            break;
+        }
+    }
+    return hitColor * (strength * confidence);
+}
+
+// Screen-space GI and horizon occlusion. Reflections and contact shadows used to live here but are now
+// separate, general terms (applyScreenSpaceReflections / contactShadowVisibility).
 void applyAnimeRtx(vec2 uv, inout vec3 col, uint tier) {
     if (tier == 0u) return;
 
@@ -195,52 +299,6 @@ void applyAnimeRtx(vec2 uv, inout vec3 col, uint tier) {
         col += giBounce;
     }
 
-    float floorMask = smoothstep(0.88, 0.98, N.y) * smoothstep(0.02, 0.25, scene.skyGroundColor.a);
-    float reflFactor = floorMask * scene.skyGroundColor.a * 0.68;
-    if (reflFactor > 0.03) {
-        vec3 R = normalize(reflect(-V, N));
-        int ssrSteps = (tier == 1u) ? 8 : 24;
-        float stepSize = (tier == 1u) ? 0.30 : 0.15;
-        vec3 hitColor = vec3(0.0);
-        float hitAlpha = 0.0;
-        float t = 0.0;
-        for (int s = 1; s <= ssrSteps; ++s) {
-            t += stepSize * (1.0 + float(s) * 0.045);
-            vec3 marchPos = worldPos + R * t;
-            vec4 clip = scene.viewProj * vec4(marchPos, 1.0);
-            if (clip.w <= 0.05) break;
-            vec2 ruv = (clip.xy / clip.w) * 0.5 + 0.5;
-            if (ruv.x < 0.01 || ruv.x > 0.99 || ruv.y < 0.01 || ruv.y > 0.99) break;
-
-            float marchDist = length(marchPos - scene.cameraPos.xyz);
-            float sceneDist = texture(hdrGBufTex, ruv).w;
-            if (sceneDist < 400.0 && marchDist > sceneDist + 0.03 && marchDist < sceneDist + 0.75) {
-                hitColor = texture(hdrSceneTex, ruv).rgb;
-                float edgeFade = smoothstep(0.0, 0.12, min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y)));
-                hitAlpha = edgeFade * (1.0 - float(s) / float(ssrSteps + 1));
-                break;
-            }
-        }
-        col = mix(col, max(col, hitColor), clamp(hitAlpha * reflFactor, 0.0, 0.72));
-    }
-
-    int csSteps = (tier == 1u) ? 4 : 8;
-    vec3 L = normalize(scene.lightDir.xyz);
-    float occ = 0.0;
-    for (int c = 1; c <= csSteps; ++c) {
-        vec3 p = worldPos + L * (0.045 * float(c));
-        vec4 clip = scene.viewProj * vec4(p, 1.0);
-        if (clip.w <= 0.05) break;
-        vec2 cuv = (clip.xy / clip.w) * 0.5 + 0.5;
-        if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) break;
-        float pDist = length(p - scene.cameraPos.xyz);
-        float sDist = texture(hdrGBufTex, cuv).w;
-        if (sDist < 400.0 && pDist > sDist + 0.015 && pDist < sDist + 0.28) {
-            occ = 1.0 - float(c - 1) / float(csSteps);
-            break;
-        }
-    }
-    col *= (1.0 - occ * ((tier == 2u) ? 0.36 : 0.22));
 }
 
 float hexShape(vec2 p, float r) {
@@ -618,7 +676,14 @@ void main() {
     // Projected decals and height fog for every surface in front of the sky (the sky is neither
     // decal-receiving nor fogged).
     if (centerDepth > 0.0 && centerDepth < 400.0) {
-        col = applyDecals(col, reconstructWorldPos(inUV, centerDepth));
+        const vec3 worldPosition = reconstructWorldPos(inUV, centerDepth);
+        const mat4 invViewProj = inverse(scene.viewProj);
+        const vec3 worldNormal = worldNormalFromDepth(inUV, centerDepth, invViewProj);
+        const vec3 viewDirection = normalize(scene.cameraPos.xyz - worldPosition);
+        col = applyDecals(col, worldPosition);
+        col *= contactShadowVisibility(worldPosition);
+        // Additive, so a reflection brightens a surface instead of replacing its shading.
+        col += applyScreenSpaceReflections(inUV, worldPosition, worldNormal, viewDirection);
         col = applyHeightFog(col, inUV, centerDepth);
     }
 

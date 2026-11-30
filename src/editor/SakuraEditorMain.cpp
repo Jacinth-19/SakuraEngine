@@ -1313,6 +1313,391 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (std::strcmp(argv[i], "--capture-screenspace") == 0 && i + 1 < argc) {
+            const std::string outDir = argv[i + 1];
+            std::filesystem::create_directories(outDir);
+            using namespace sakura;
+            using namespace sakura::renderer;
+
+            constexpr std::uint32_t W = 1280u;
+            constexpr std::uint32_t H = 720u;
+            ImageRGBA8 image{};
+            image.width = W;
+            image.height = H;
+            image.pixels.assign(static_cast<std::size_t>(W) * H * 4u, 0u);
+            for (std::uint32_t y = 0; y < H; ++y) {
+                const float v = static_cast<float>(y) / static_cast<float>(H);
+                for (std::uint32_t x = 0; x < W; ++x) {
+                    const std::size_t index = (static_cast<std::size_t>(y) * W + x) * 4u;
+                    image.pixels[index + 0u] = static_cast<std::uint8_t>(14.0f + 20.0f * (1.0f - v));
+                    image.pixels[index + 1u] = static_cast<std::uint8_t>(13.0f + 18.0f * (1.0f - v));
+                    image.pixels[index + 2u] = static_cast<std::uint8_t>(27.0f + 32.0f * (1.0f - v));
+                    image.pixels[index + 3u] = 255u;
+                }
+            }
+
+            // ---- the scene: a glossy floor, two props, a pillar and a wall behind it ----
+            // The wall is only there so the floor and the props have something to reflect.
+            PostCamera camera{};
+            camera.position = {0.0f, 1.42f, -3.55f};
+            const Vec3 lookTarget{0.12f, 0.60f, 2.10f};
+            camera.forward = normalize(lookTarget - camera.position);
+            camera.right = normalize(cross(camera.forward, Vec3{0.0f, 1.0f, 0.0f}));
+            camera.up = cross(camera.right, camera.forward);
+            camera.tanHalfFovY = 0.44f;
+            camera.aspect = 1.0f;
+            camera.nearPlane = 0.05f;
+            camera.farPlane = 120.0f;
+
+            const Vec3 sphereCentre{-0.92f, 0.55f, 1.55f};
+            const float sphereRadius = 0.55f;
+            const Vec3 boxCentre{0.80f, 0.40f, 2.05f};
+            const Vec3 boxHalf{0.40f, 0.40f, 0.40f};
+            const Vec3 pillarCentre{1.92f, 1.10f, 3.45f};
+            const Vec3 pillarHalf{0.26f, 1.10f, 0.26f};
+            const float wallZ = 6.0f;
+            const Vec3 lightDirection = normalize(Vec3{-0.45f, 0.80f, -0.40f});
+
+            const Vec3 floorAlbedo{0.50f, 0.45f, 0.39f};   // the studio's lit floor, kept glossy for SSR
+            const Vec3 sphereAlbedo{0.72f, 0.14f, 0.22f};
+            const Vec3 boxAlbedo{0.14f, 0.55f, 0.52f};
+            const Vec3 wallAlbedo{0.36f, 0.34f, 0.50f};
+
+            struct Hit {
+                float distance = 1.0e30f;
+                Vec3 normal{0.0f, 1.0f, 0.0f};
+                Vec3 albedo{0.0f, 0.0f, 0.0f};
+                bool valid = false;
+            };
+
+            const auto boxHit = [](Vec3 origin, Vec3 dir, Vec3 centre, Vec3 half, Vec3& normal, float& distance) {
+                const Vec3 lo = centre - half;
+                const Vec3 hi = centre + half;
+                float tMin = -1.0e30f;
+                float tMax = 1.0e30f;
+                int axis = -1;
+                for (int a = 0; a < 3; ++a) {
+                    const float o = a == 0 ? origin.x : (a == 1 ? origin.y : origin.z);
+                    const float d = a == 0 ? dir.x : (a == 1 ? dir.y : dir.z);
+                    const float l = a == 0 ? lo.x : (a == 1 ? lo.y : lo.z);
+                    const float h = a == 0 ? hi.x : (a == 1 ? hi.y : hi.z);
+                    if (std::abs(d) < 1.0e-6f) {
+                        if (o < l || o > h) return false;
+                        continue;
+                    }
+                    float t0 = (l - o) / d;
+                    float t1 = (h - o) / d;
+                    if (t0 > t1) std::swap(t0, t1);
+                    if (t0 > tMin) { tMin = t0; axis = a; }
+                    tMax = std::min(tMax, t1);
+                    if (tMin > tMax) return false;
+                }
+                if (axis < 0 || tMin <= 0.0f) return false;
+                normal = axis == 0 ? Vec3{dir.x > 0.0f ? -1.0f : 1.0f, 0.0f, 0.0f}
+                                   : (axis == 1 ? Vec3{0.0f, dir.y > 0.0f ? -1.0f : 1.0f, 0.0f}
+                                                : Vec3{0.0f, 0.0f, dir.z > 0.0f ? -1.0f : 1.0f});
+                distance = tMin;
+                return true;
+            };
+
+            const auto trace = [&](Vec3 dir) {
+                Hit hit{};
+                if (dir.y < -1.0e-4f) {
+                    const float t = -camera.position.y / dir.y;
+                    if (t > 0.0f) { hit.distance = t; hit.normal = {0.0f, 1.0f, 0.0f}; hit.albedo = floorAlbedo; hit.valid = true; }
+                }
+                const Vec3 oc = camera.position - sphereCentre;
+                const float b = dot(oc, dir);
+                const float c = dot(oc, oc) - sphereRadius * sphereRadius;
+                const float disc = b * b - c;
+                if (disc > 0.0f) {
+                    const float t = -b - std::sqrt(disc);
+                    if (t > 0.0f && t < hit.distance) {
+                        hit.distance = t;
+                        hit.normal = normalize(camera.position + dir * t - sphereCentre);
+                        hit.albedo = sphereAlbedo;
+                        hit.valid = true;
+                    }
+                }
+                Vec3 normal{};
+                float distance = 0.0f;
+                if (boxHit(camera.position, dir, boxCentre, boxHalf, normal, distance) && distance < hit.distance) {
+                    hit.distance = distance; hit.normal = normal; hit.albedo = boxAlbedo; hit.valid = true;
+                }
+                if (boxHit(camera.position, dir, pillarCentre, pillarHalf, normal, distance) && distance < hit.distance) {
+                    hit.distance = distance; hit.normal = normal; hit.albedo = wallAlbedo * 1.15f; hit.valid = true;
+                }
+                if (dir.z > 1.0e-4f) {
+                    const float t = (wallZ - camera.position.z) / dir.z;
+                    if (t > 0.0f && t < hit.distance) {
+                        hit.distance = t; hit.normal = {0.0f, 0.0f, -1.0f}; hit.albedo = wallAlbedo; hit.valid = true;
+                    }
+                }
+                return hit;
+            };
+
+            const auto skyColour = [](Vec3 dir) {
+                const float h = std::clamp(dir.y * 0.5f + 0.5f, 0.0f, 1.0f);
+                const Vec3 horizon{0.52f, 0.40f, 0.42f};
+                const Vec3 zenith{0.06f, 0.08f, 0.16f};
+                return mix(zenith, horizon, std::pow(1.0f - h, 2.2f));
+            };
+
+            const auto shade = [&](const Hit& hit, Vec3 dir) {
+                if (!hit.valid) return skyColour(dir);
+                const Vec3 point = camera.position + dir * hit.distance;
+                const float ndl = std::max(dot(hit.normal, lightDirection), 0.0f);
+                const Vec3 ambient = mix(Vec3{0.16f, 0.17f, 0.26f}, Vec3{0.38f, 0.40f, 0.50f},
+                                         std::clamp(hit.normal.y, 0.0f, 1.0f));
+                Vec3 colour = hit.albedo * (ambient + Vec3{0.92f, 0.86f, 0.72f} * ndl);
+                // One GGX highlight so the materials read as glossy, which is what makes SSR matter.
+                const Vec3 viewDir = normalize(camera.position - point);
+                const float ndv = std::max(dot(hit.normal, viewDir), 1.0e-3f);
+                const Vec3 halfVector = normalize(lightDirection + viewDir);
+                const float ndh = std::max(dot(hit.normal, halfVector), 0.0f);
+                colour = colour + Vec3{1.0f, 0.94f, 0.84f} * (std::pow(ndh, 90.0f) * ndl * 0.85f);
+                return colour;
+            };
+
+            constexpr std::uint32_t kPanel = 380u;
+            const Vec3 inkCream{0.97f, 0.93f, 0.88f};
+            const Vec3 inkTeal{0.18f, 0.84f, 0.76f};
+            const Vec3 inkGold{0.96f, 0.73f, 0.23f};
+            const Vec3 inkCrimson{0.90f, 0.15f, 0.25f};
+            const Vec3 inkLavender{0.66f, 0.62f, 0.96f};
+
+            // Renders one panel and applies the tested CPU references in exactly the order post.frag does:
+            // base shading -> contact shadow multiply -> additive SSR -> (optional) FXAA.
+            struct PanelResult {
+                std::vector<Vec3> colour;
+                int ssrHits = 0;
+                float maxConfidence = 0.0f;
+                float minContact = 1.0f;
+            };
+            const auto renderPanel = [&](std::uint32_t samples) {
+                PanelResult result;
+                result.colour.assign(static_cast<std::size_t>(kPanel) * kPanel, Vec3{0.0f, 0.0f, 0.0f});
+                DepthNormalFrame frame{};
+                frame.width = kPanel;
+                frame.height = kPanel;
+                frame.linearDepth.assign(static_cast<std::size_t>(kPanel) * kPanel, 0.0f);
+                frame.normal.assign(static_cast<std::size_t>(kPanel) * kPanel, Vec3{0.0f, 1.0f, 0.0f});
+
+                const float sampleStep = 1.0f / static_cast<float>(samples);
+                for (std::uint32_t y = 0; y < kPanel; ++y) {
+                    for (std::uint32_t x = 0; x < kPanel; ++x) {
+                        Vec3 accum{0.0f, 0.0f, 0.0f};
+                        for (std::uint32_t sy = 0; sy < samples; ++sy) {
+                            for (std::uint32_t sx = 0; sx < samples; ++sx) {
+                                const float px = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) * sampleStep) /
+                                                 static_cast<float>(kPanel);
+                                const float py = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) * sampleStep) /
+                                                 static_cast<float>(kPanel);
+                                const float ndcX = (px * 2.0f - 1.0f) * camera.tanHalfFovY * camera.aspect;
+                                const float ndcY = (1.0f - py * 2.0f) * camera.tanHalfFovY;
+                                const Vec3 dir = normalize(camera.right * ndcX + camera.up * ndcY + camera.forward);
+                                accum = accum + shade(trace(dir), dir);
+                            }
+                        }
+                        const float inverse = 1.0f / static_cast<float>(samples * samples);
+                        result.colour[static_cast<std::size_t>(y) * kPanel + x] = accum * inverse;
+
+                        // The depth/normal buffer for contact shadows and SSR comes from a single primary
+                        // ray per pixel, the way the g-buffer does.
+                        const float px = (static_cast<float>(x) + 0.5f) / static_cast<float>(kPanel);
+                        const float py = (static_cast<float>(y) + 0.5f) / static_cast<float>(kPanel);
+                        const float ndcX = (px * 2.0f - 1.0f) * camera.tanHalfFovY * camera.aspect;
+                        const float ndcY = (1.0f - py * 2.0f) * camera.tanHalfFovY;
+                        const Vec3 dir = normalize(camera.right * ndcX + camera.up * ndcY + camera.forward);
+                        const Hit hit = trace(dir);
+                        const std::size_t index = static_cast<std::size_t>(y) * kPanel + x;
+                        if (!hit.valid) continue;
+                        const Vec3 point = camera.position + dir * hit.distance;
+                        frame.linearDepth[index] = length(point - camera.position);
+                        frame.normal[index] = hit.normal;
+                    }
+                }
+
+                // Contact shadow + SSR pass, reading the buffer the way post.frag reads hdrSceneTex.
+                std::vector<Vec3> shaded = result.colour;
+                for (std::uint32_t y = 0; y < kPanel; ++y) {
+                    for (std::uint32_t x = 0; x < kPanel; ++x) {
+                        const std::size_t index = static_cast<std::size_t>(y) * kPanel + x;
+                        if (frame.linearDepth[index] <= 0.0f) continue;
+                        const Vec3 normal = frame.normal[index];
+                        const Vec3 point = camera.position + normalize(
+                            camera.right * ((static_cast<float>(x) + 0.5f) / static_cast<float>(kPanel) * 2.0f - 1.0f) *
+                                camera.tanHalfFovY * camera.aspect +
+                            camera.up * (1.0f - (static_cast<float>(y) + 0.5f) / static_cast<float>(kPanel) * 2.0f) *
+                                camera.tanHalfFovY + camera.forward) * frame.linearDepth[index];
+
+                        ContactShadowSettings shadow{};
+                        const float visibility = screenSpaceContactShadows(frame, camera, x, y, point, normal,
+                                                                          lightDirection, shadow);
+                        result.minContact = std::min(result.minContact, visibility);
+                        Vec3 colour = shaded[index] * visibility;
+
+                        ScreenSpaceReflectionSettings reflection{};
+                        const ScreenSpaceReflectionHit hit =
+                            screenSpaceReflection(frame, camera, point, normal, reflection);
+                        if (hit.hit) {
+                            ++result.ssrHits;
+                            result.maxConfidence = std::max(result.maxConfidence, hit.confidence);
+                            const int hx = std::min(static_cast<int>(hit.u * static_cast<float>(kPanel)),
+                                                    static_cast<int>(kPanel) - 1);
+                            const int hy = std::min(static_cast<int>(hit.v * static_cast<float>(kPanel)),
+                                                    static_cast<int>(kPanel) - 1);
+                            const Vec3 reflected = shaded[static_cast<std::size_t>(hy) * kPanel + hx];
+                            const float viewCos = std::max(dot(normal, normalize(camera.position - point)), 0.0f);
+                            const float fresnel = std::pow(1.0f - viewCos, 5.0f);
+                            colour = colour + reflected * ((0.05f + fresnel * 0.95f) * 0.55f * hit.confidence);
+                        }
+                        shaded[index] = colour;
+                    }
+                }
+                result.colour = shaded;
+                return result;
+            };
+
+            const PanelResult aliased = renderPanel(1u);
+            const PanelResult supersampled = renderPanel(4u);
+            const std::vector<Vec3> fxaa = fxaaFilter(aliased.colour, kPanel, kPanel, FxaaSettings{});
+
+            int fxaaChanged = 0;
+            for (std::size_t i = 0; i < fxaa.size(); ++i) {
+                if (length(fxaa[i] - aliased.colour[i]) > 1.0e-4f) ++fxaaChanged;
+            }
+            // Hard steps: neighbouring pixels whose luma jumps by more than 0.18. A supersampled frame
+            // has few, an aliased one has many, and FXAA should pull the aliased count down.
+            const auto hardSteps = [](const std::vector<Vec3>& pixels) {
+                const auto luma = [](const Vec3& c) { return dot(c, Vec3{0.2126f, 0.7152f, 0.0722f}); };
+                int count = 0;
+                for (std::uint32_t y = 0; y < kPanel; ++y) {
+                    for (std::uint32_t x = 0; x + 1u < kPanel; ++x) {
+                        const std::size_t index = static_cast<std::size_t>(y) * kPanel + x;
+                        if (std::abs(luma(pixels[index + 1u]) - luma(pixels[index])) > 0.18f) ++count;
+                    }
+                }
+                for (std::uint32_t y = 0; y + 1u < kPanel; ++y) {
+                    for (std::uint32_t x = 0; x < kPanel; ++x) {
+                        const std::size_t index = static_cast<std::size_t>(y) * kPanel + x;
+                        if (std::abs(luma(pixels[index + kPanel]) - luma(pixels[index])) > 0.18f) ++count;
+                    }
+                }
+                return count;
+            };
+
+            // Projected point on the sphere's silhouette; the inset crops here.
+            float silhouetteU = 0.5f;
+            float silhouetteV = 0.5f;
+            float silhouetteDepth = 0.0f;
+            if (!projectToScreen(camera, sphereCentre + Vec3{sphereRadius * 0.80f, -sphereRadius * 0.62f, 0.0f},
+                                 silhouetteU, silhouetteV, silhouetteDepth)) {
+                silhouetteU = 0.5f;
+                silhouetteV = 0.5f;
+            }
+
+            const auto blit = [&](const std::vector<Vec3>& pixels, std::uint32_t originX, std::uint32_t originY) {
+                for (std::uint32_t y = 0; y < kPanel; ++y) {
+                    for (std::uint32_t x = 0; x < kPanel; ++x) {
+                        const Vec3 c = pixels[static_cast<std::size_t>(y) * kPanel + x];
+                        const std::size_t index = (static_cast<std::size_t>(originY + y) * W + originX + x) * 4u;
+                        image.pixels[index + 0u] = static_cast<std::uint8_t>(std::clamp(c.x, 0.0f, 1.0f) * 255.0f);
+                        image.pixels[index + 1u] = static_cast<std::uint8_t>(std::clamp(c.y, 0.0f, 1.0f) * 255.0f);
+                        image.pixels[index + 2u] = static_cast<std::uint8_t>(std::clamp(c.z, 0.0f, 1.0f) * 255.0f);
+                        image.pixels[index + 3u] = 255u;
+                    }
+                }
+
+                // 112x112 inset, the 14x14 crop around the silhouette blown up 8x -- at this scale the
+                // stair-steps and what FXAA does to them are visible without a magnifying glass.
+                const int cx = std::clamp(static_cast<int>(silhouetteU * static_cast<float>(kPanel)), 8,
+                                          static_cast<int>(kPanel) - 8);
+                const int cy = std::clamp(static_cast<int>(silhouetteV * static_cast<float>(kPanel)), 8,
+                                          static_cast<int>(kPanel) - 8);
+                constexpr int kCrop = 14;
+                constexpr int kZoom = 8;
+                const std::uint32_t insetX = originX + 12u;
+                const std::uint32_t insetY = originY + kPanel - 12u - static_cast<std::uint32_t>(kCrop * kZoom);
+                for (int y = 0; y < kCrop * kZoom; ++y) {
+                    for (int x = 0; x < kCrop * kZoom; ++x) {
+                        const int sx = std::clamp(cx - kCrop / 2 + x / kZoom, 0, static_cast<int>(kPanel) - 1);
+                        const int sy = std::clamp(cy - kCrop / 2 + y / kZoom, 0, static_cast<int>(kPanel) - 1);
+                        const Vec3 c = pixels[static_cast<std::size_t>(sy) * kPanel + sx];
+                        const std::size_t index = (static_cast<std::size_t>(insetY + y) * W + insetX + x) * 4u;
+                        image.pixels[index + 0u] = static_cast<std::uint8_t>(std::clamp(c.x, 0.0f, 1.0f) * 255.0f);
+                        image.pixels[index + 1u] = static_cast<std::uint8_t>(std::clamp(c.y, 0.0f, 1.0f) * 255.0f);
+                        image.pixels[index + 2u] = static_cast<std::uint8_t>(std::clamp(c.z, 0.0f, 1.0f) * 255.0f);
+                        image.pixels[index + 3u] = 255u;
+                    }
+                }
+                for (int y = 0; y < kCrop * kZoom; ++y) {
+                    for (int edge = 0; edge < 2; ++edge) {
+                        const std::size_t a = (static_cast<std::size_t>(insetY + y) * W + insetX +
+                                               static_cast<std::uint32_t>(edge == 0 ? 0 : kCrop * kZoom - 1)) * 4u;
+                        image.pixels[a + 0u] = 235u; image.pixels[a + 1u] = 180u; image.pixels[a + 2u] = 60u;
+                        const std::size_t b = (static_cast<std::size_t>(insetY + static_cast<std::uint32_t>(edge == 0 ? 0 : kCrop * kZoom - 1)) * W +
+                                               insetX + static_cast<std::uint32_t>(y)) * 4u;
+                        image.pixels[b + 0u] = 235u; image.pixels[b + 1u] = 180u; image.pixels[b + 2u] = 60u;
+                    }
+                }
+            };
+
+            constexpr std::uint32_t kPanelY = 112u;
+            const std::uint32_t panelX[3] = {26u, 450u, 874u};
+            blit(aliased.colour, panelX[0], kPanelY);
+            blit(supersampled.colour, panelX[1], kPanelY);
+            blit(fxaa, panelX[2], kPanelY);
+
+            // Panel frames.
+            for (int p = 0; p < 3; ++p) {
+                for (std::uint32_t x = 0; x < kPanel; ++x) {
+                    for (std::uint32_t edge : {0u, 1u}) {
+                        const std::uint32_t y = edge == 0u ? kPanelY : kPanelY + kPanel - 1u;
+                        const std::size_t index = (static_cast<std::size_t>(y) * W + panelX[p] + x) * 4u;
+                        image.pixels[index + 0u] = 46u; image.pixels[index + 1u] = 46u; image.pixels[index + 2u] = 62u;
+                    }
+                }
+                for (std::uint32_t y = 0; y < kPanel; ++y) {
+                    for (std::uint32_t edge : {0u, 1u}) {
+                        const std::uint32_t x = panelX[p] + (edge == 0u ? 0u : kPanel - 1u);
+                        const std::size_t index = (static_cast<std::size_t>(kPanelY + y) * W + x) * 4u;
+                        image.pixels[index + 0u] = 46u; image.pixels[index + 1u] = 46u; image.pixels[index + 2u] = 62u;
+                    }
+                }
+            }
+
+            const std::string stepsAliased = std::to_string(hardSteps(aliased.colour));
+            const std::string stepsTruth = std::to_string(hardSteps(supersampled.colour));
+            const std::string stepsFxaa = std::to_string(hardSteps(fxaa));
+            const std::string contactText = std::to_string(static_cast<int>((1.0f - aliased.minContact) * 100.0f));
+            const std::string ssrText = std::to_string(aliased.ssrHits);
+            const std::string confText = std::to_string(static_cast<int>(aliased.maxConfidence * 100.0f));
+
+            paintText(image, 40.0f, 40.0f, "SCREEN-SPACE EFFECTS V0.10.5", inkCream, 4.0f, 0.95f);
+            paintText(image, 40.0f, 74.0f, "FXAA FROM DEPTH + CONTACT SHADOWS + SSR ON EVERY SURFACE", inkLavender, 2.0f, 0.85f);
+            paintText(image, 26.0f, 530.0f, "1 SPP", inkCream, 3.0f, 0.95f);
+            paintText(image, 26.0f, 558.0f, "STAIRS + CRAWL", inkCrimson, 2.0f, 0.9f);
+            paintText(image, 450.0f, 530.0f, "4X4 SUPERSAMPLED", inkCream, 3.0f, 0.95f);
+            paintText(image, 450.0f, 558.0f, "GEOMETRY TRUTH", inkTeal, 2.0f, 0.9f);
+            paintText(image, 874.0f, 530.0f, "FXAA 8 TAP", inkCream, 3.0f, 0.95f);
+            paintText(image, 874.0f, 558.0f, "CHANGED " + std::to_string(fxaaChanged) + " PX", inkGold, 2.0f, 0.9f);
+            paintText(image, 26.0f, 600.0f, "HARD STEPS " + stepsAliased + " TRUTH " + stepsTruth, inkCream, 2.0f, 0.9f);
+            paintText(image, 26.0f, 628.0f, "FXAA " + stepsFxaa + " STEPS / CONTACT " + contactText + " PCT", inkTeal, 2.0f, 0.9f);
+            paintText(image, 26.0f, 656.0f, "SSR " + ssrText + " HITS CONF " + confText + " PCT", inkGold, 2.0f, 0.9f);
+            paintText(image, 600.0f, 600.0f, "NO MSAA: OUTLINE IS A POST PASS", inkCream, 2.0f, 0.9f);
+            paintText(image, 600.0f, 628.0f, "FXAA PLUS DERIVATIVE WIDTH", Vec3{0.72f, 0.70f, 0.66f}, 2.0f, 0.85f);
+            paintText(image, 600.0f, 656.0f, "SSR ENV FALLBACK OFF SCREEN", Vec3{0.72f, 0.70f, 0.66f}, 2.0f, 0.85f);
+
+            const std::string path = outDir + "/42_screen_space_effects.png";
+            renderer::SoftwareRenderer::savePng(path, image);
+            std::cout << "[SakuraEngine v0.10.5] Captured " << path << " -- FXAA changed " << fxaaChanged
+                      << " px (hard steps " << stepsAliased << " -> " << stepsFxaa << ", ground truth " << stepsTruth
+                      << "), contact shadow max occlusion " << (1.0f - aliased.minContact) << ", SSR "
+                      << aliased.ssrHits << " hits (max confidence " << aliased.maxConfidence << ")" << std::endl;
+            return 0;
+        }
+
         if (std::strcmp(argv[i], "--capture-pbr") == 0 && i + 1 < argc) {
             const std::string outDir = argv[i + 1];
             std::filesystem::create_directories(outDir);

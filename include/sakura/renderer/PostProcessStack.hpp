@@ -367,6 +367,59 @@ std::vector<std::uint8_t> encodeLightmapRgba8(const std::vector<Vec3>& irradianc
 // Ray/AABB slab test used by the bake and the placement checks. `tMin` < 0 on a miss.
 bool rayIntersectsAabb(Vec3 origin, Vec3 direction, const BakeOccluder& box, float& tMin);
 
+// ---------------------------------------------------------------------------
+// 9. Screen-space effects: FXAA, contact shadows and reflections
+// ---------------------------------------------------------------------------
+// Edge-direction FXAA operating on the linear-HDR colour buffer, which is what `post.frag` does before
+// its tonemap. A flat region must come back unchanged; a hard step must be blended along its edge.
+struct FxaaSettings {
+    float edgeThreshold = 0.0312f;    // absolute luma contrast that counts as an edge
+    float relativeThreshold = 0.125f; // contrast relative to the neighbourhood's luma range
+    float blendStrength = 0.85f;
+};
+
+std::vector<Vec3> fxaaFilter(const std::vector<Vec3>& color, std::uint32_t width, std::uint32_t height,
+                             const FxaaSettings& settings = {});
+
+// Short ray toward the light in screen space: the shadow an occluder casts where the sun map is too
+// coarse to resolve it. Returns visibility in [0, 1] (1 = lit).
+struct ContactShadowSettings {
+    int steps = 12;
+    float rayLengthMeters = 1.25f;
+    float thicknessMeters = 0.4f;
+    float strength = 0.65f;
+    float normalBias = 0.015f;
+};
+
+float screenSpaceContactShadows(const DepthNormalFrame& frame, const PostCamera& camera, std::uint32_t pixelX,
+                                std::uint32_t pixelY, Vec3 worldPosition, Vec3 worldNormal, Vec3 lightDirection,
+                                const ContactShadowSettings& settings = {});
+
+// Ray-marched reflection against `frame`'s linear depth. The caller samples its colour buffer at the
+// returned uv and falls back to the environment map when `hit` is false.
+struct ScreenSpaceReflectionSettings {
+    int steps = 28;
+    float stepMeters = 0.22f;
+    float thicknessMeters = 0.6f;
+    float edgeFade = 0.12f;
+    float roughness = 0.25f; // widens the search start; 0 is a mirror
+};
+
+struct ScreenSpaceReflectionHit {
+    bool hit = false;
+    float u = 0.0f;
+    float v = 0.0f;
+    float distanceMeters = 0.0f;
+    float confidence = 0.0f; // 1 in the middle of the screen, falling to 0 at the border
+};
+
+ScreenSpaceReflectionHit screenSpaceReflection(const DepthNormalFrame& frame, const PostCamera& camera,
+                                               Vec3 worldPosition, Vec3 worldNormal,
+                                               const ScreenSpaceReflectionSettings& settings = {});
+
+// World -> screen for the same projection the shaders use. Returns false when behind the camera.
+bool projectToScreen(const PostCamera& camera, Vec3 worldPosition, float& u, float& v, float& viewDepth) noexcept;
+
 // Soft-particle depth fade: 0 at/behind geometry, 1 once `softRange` in front of it.
 float softParticleFade(float sceneDepth, float particleDepth, float softRange);
 // Push a particle out of geometry it has already entered (depth-buffer collision response).

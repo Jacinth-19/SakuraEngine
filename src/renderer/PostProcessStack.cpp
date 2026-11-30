@@ -752,6 +752,200 @@ std::vector<Vec3> bakeLightmapIrradiance(const std::vector<Vec3>& positions, con
     return irradiance;
 }
 
+// ---------------------------------------------------------------------------
+// Screen-space effects
+// ---------------------------------------------------------------------------
+bool projectToScreen(const PostCamera& camera, Vec3 worldPosition, float& u, float& v, float& viewDepth) noexcept {
+    const Vec3 relative = worldPosition - camera.position;
+    const float depth = dot(relative, camera.forward);
+    if (depth <= camera.nearPlane) return false;
+    const float tanY = std::max(camera.tanHalfFovY, 1.0e-4f);
+    const float ndcX = dot(relative, camera.right) / (depth * tanY * std::max(camera.aspect, 1.0e-4f));
+    const float ndcY = dot(relative, camera.up) / (depth * tanY);
+    u = ndcX * 0.5f + 0.5f;
+    v = 0.5f - ndcY * 0.5f;
+    viewDepth = depth;
+    return true;
+}
+
+namespace {
+
+float lumaOf(Vec3 c) noexcept { return dot(c, Vec3{0.2126f, 0.7152f, 0.0722f}); }
+
+Vec3 fetchClamped(const std::vector<Vec3>& color, std::uint32_t width, std::uint32_t height, int x, int y) {
+    const int cx = std::clamp(x, 0, static_cast<int>(width) - 1);
+    const int cy = std::clamp(y, 0, static_cast<int>(height) - 1);
+    return color[static_cast<std::size_t>(cy) * width + static_cast<std::size_t>(cx)];
+}
+
+// Depth of the pixel under a uv in `frame`, or a large value (sky) when the uv is out of range.
+float depthAt(const DepthNormalFrame& frame, std::uint32_t width, std::uint32_t height, float u, float v) {
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 1.0e30f;
+    const int x = std::min(static_cast<int>(u * static_cast<float>(width)), static_cast<int>(width) - 1);
+    const int y = std::min(static_cast<int>(v * static_cast<float>(height)), static_cast<int>(height) - 1);
+    const float depth = frame.linearDepth[static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)];
+    return depth > 0.0f ? depth : 1.0e30f;
+}
+
+} // namespace
+
+std::vector<Vec3> fxaaFilter(const std::vector<Vec3>& color, std::uint32_t width, std::uint32_t height,
+                             const FxaaSettings& settings) {
+    std::vector<Vec3> out = color;
+    if (color.empty() || width < 3u || height < 3u) return out;
+
+    // Bilinear fetch in pixel space (the shader gets this from the sampler).
+    const auto fetch = [&](float px, float py) {
+        const float x = std::clamp(px, 0.0f, static_cast<float>(width) - 1.0f);
+        const float y = std::clamp(py, 0.0f, static_cast<float>(height) - 1.0f);
+        const int x0 = static_cast<int>(x);
+        const int y0 = static_cast<int>(y);
+        const float tx = x - static_cast<float>(x0);
+        const float ty = y - static_cast<float>(y0);
+        const Vec3 a = color[static_cast<std::size_t>(y0) * width + static_cast<std::size_t>(x0)];
+        const Vec3 b = color[static_cast<std::size_t>(y0) * width + static_cast<std::size_t>(std::min(x0 + 1, static_cast<int>(width) - 1))];
+        const Vec3 c = color[static_cast<std::size_t>(std::min(y0 + 1, static_cast<int>(height) - 1)) * width + static_cast<std::size_t>(x0)];
+        const Vec3 d = color[static_cast<std::size_t>(std::min(y0 + 1, static_cast<int>(height) - 1)) * width +
+                             static_cast<std::size_t>(std::min(x0 + 1, static_cast<int>(width) - 1))];
+        return mix(mix(a, b, tx), mix(c, d, tx), ty);
+    };
+
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const float px = static_cast<float>(x);
+            const float py = static_cast<float>(y);
+            const Vec3 centre = fetch(px, py);
+            const Vec3 north = fetch(px, py - 1.0f);
+            const Vec3 south = fetch(px, py + 1.0f);
+            const Vec3 west = fetch(px - 1.0f, py);
+            const Vec3 east = fetch(px + 1.0f, py);
+            const Vec3 northWest = fetch(px - 1.0f, py - 1.0f);
+            const Vec3 northEast = fetch(px + 1.0f, py - 1.0f);
+            const Vec3 southWest = fetch(px - 1.0f, py + 1.0f);
+            const Vec3 southEast = fetch(px + 1.0f, py + 1.0f);
+
+            const float lCentre = lumaOf(centre);
+            const float lNorth = lumaOf(north);
+            const float lSouth = lumaOf(south);
+            const float lWest = lumaOf(west);
+            const float lEast = lumaOf(east);
+            const float lNorthWest = lumaOf(northWest);
+            const float lNorthEast = lumaOf(northEast);
+            const float lSouthWest = lumaOf(southWest);
+            const float lSouthEast = lumaOf(southEast);
+
+            const float lMin = std::min({lCentre, lNorth, lSouth, lWest, lEast});
+            const float lMax = std::max({lCentre, lNorth, lSouth, lWest, lEast});
+            if (lMax - lMin < std::max(settings.edgeThreshold, lMax * settings.relativeThreshold)) continue;
+
+            // Same edge-direction formulation as `sampleHybridAA8` in post.frag.
+            float dirX = -((lNorthWest + lNorthEast) - (lSouthWest + lSouthEast));
+            float dirY = ((lNorthWest + lSouthWest) - (lNorthEast + lSouthEast));
+            const float dirReduce = std::max((lNorthWest + lNorthEast + lSouthWest + lSouthEast) * 0.03125f, 1.0f / 128.0f);
+            const float rcpDirMin = 1.0f / (std::min(std::abs(dirX), std::abs(dirY)) + dirReduce);
+            dirX = std::clamp(dirX * rcpDirMin, -8.0f, 8.0f);
+            dirY = std::clamp(dirY * rcpDirMin, -8.0f, 8.0f);
+
+            const Vec3 rgbA = (fetch(px + dirX * (1.0f / 3.0f - 0.5f), py + dirY * (1.0f / 3.0f - 0.5f)) +
+                               fetch(px + dirX * (2.0f / 3.0f - 0.5f), py + dirY * (2.0f / 3.0f - 0.5f))) * 0.5f;
+            const Vec3 rgbB = rgbA * 0.5f + (fetch(px - dirX * 0.5f, py - dirY * 0.5f) +
+                                             fetch(px + dirX * 0.5f, py + dirY * 0.5f)) * 0.25f;
+            const Vec3 average8 = (north + south + west + east) * 0.15f +
+                                  (northWest + northEast + southWest + southEast) * 0.10f;
+            const float lumaB = lumaOf(rgbB);
+            const Vec3 aa = (lumaB < lMin || lumaB > lMax) ? rgbA : rgbB;
+            out[static_cast<std::size_t>(y) * width + x] = mix(aa, average8, settings.blendStrength * 0.1412f);
+        }
+    }
+    return out;
+}
+
+float screenSpaceContactShadows(const DepthNormalFrame& frame, const PostCamera& camera, std::uint32_t pixelX,
+                                std::uint32_t pixelY, Vec3 worldPosition, Vec3 worldNormal, Vec3 lightDirection,
+                                const ContactShadowSettings& settings) {
+    if (!frame.valid()) return 1.0f;
+    const Vec3 light = normalize(lightDirection);
+    if (length(light) < 1.0e-4f) return 1.0f;
+    // Jitter the start per pixel so a low step count does not produce banding.
+    const std::uint32_t hash = pixelX * 1973u + pixelY * 9277u;
+    const float jitter = static_cast<float>(hash % 997u) / 997.0f;
+
+    const Vec3 origin = worldPosition + normalize(worldNormal) * settings.normalBias;
+    const int steps = std::max(2, settings.steps);
+    float occlusion = 0.0f;
+    float weight = 0.0f;
+    for (int step = 1; step <= steps; ++step) {
+        const float t = (static_cast<float>(step) + jitter) / static_cast<float>(steps);
+        const Vec3 samplePoint = origin + light * (t * settings.rayLengthMeters);
+        float u = 0.0f;
+        float v = 0.0f;
+        float viewDepth = 0.0f;
+        if (!projectToScreen(camera, samplePoint, u, v, viewDepth)) break;
+        if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) break;
+
+        // DepthNormalFrame stores the distance from the camera (the g-buffer alpha convention), not the
+        // view-space depth, so compare distances.
+        const float marchedDepth = length(samplePoint - camera.position);
+        const float storedDepth = depthAt(frame, frame.width, frame.height, u, v);
+        const float delta = marchedDepth - storedDepth;
+        // Occluded when the depth buffer is in front of the ray by less than the occluder thickness.
+        if (delta > settings.normalBias && delta < settings.thicknessMeters) {
+            occlusion += (1.0f - t) * 0.5f + 0.5f;
+        }
+        weight += 1.0f;
+    }
+    if (weight < 0.5f) return 1.0f;
+    const float amount = std::clamp(occlusion / weight, 0.0f, 1.0f);
+    return std::clamp(1.0f - amount * settings.strength, 0.0f, 1.0f);
+}
+
+ScreenSpaceReflectionHit screenSpaceReflection(const DepthNormalFrame& frame, const PostCamera& camera,
+                                               Vec3 worldPosition, Vec3 worldNormal,
+                                               const ScreenSpaceReflectionSettings& settings) {
+    ScreenSpaceReflectionHit result;
+    if (!frame.valid()) return result;
+
+    const Vec3 viewDirection = normalize(worldPosition - camera.position);
+    const Vec3 normal = normalize(worldNormal);
+    Vec3 ray = reflect(viewDirection, normal);
+    // Roughness fans the ray slightly along a deterministic spiral, so a rough surface does not mirror.
+    if (settings.roughness > 1.0e-3f) {
+        const Vec3 tangent = normalize(cross(normal, std::abs(normal.y) > 0.9f ? Vec3{1.0f, 0.0f, 0.0f}
+                                                                              : Vec3{0.0f, 1.0f, 0.0f}));
+        const Vec3 bitangent = cross(normal, tangent);
+        const float angle = (static_cast<float>(frame.width) * 0.37f + static_cast<float>(frame.height) * 0.91f);
+        ray = normalize(ray + (tangent * std::cos(angle) + bitangent * std::sin(angle)) * settings.roughness * 0.35f);
+    }
+
+    float previousT = 0.0f;
+    const int steps = std::max(2, settings.steps);
+    for (int step = 1; step <= steps; ++step) {
+        const float t = settings.stepMeters * static_cast<float>(step);
+        const Vec3 point = worldPosition + ray * t;
+        float u = 0.0f;
+        float v = 0.0f;
+        float viewDepth = 0.0f;
+        if (!projectToScreen(camera, point, u, v, viewDepth)) break;
+        if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) break;
+
+        const float marchedDepth = length(point - camera.position);
+        const float storedDepth = depthAt(frame, frame.width, frame.height, u, v);
+        if (storedDepth > 1.0e29f) continue;
+        // The ray went behind the surface it is in front of: refine between this and the last step.
+        if (marchedDepth > storedDepth && marchedDepth - storedDepth < settings.thicknessMeters) {
+            const float edge = std::min(std::min(u, 1.0f - u), std::min(v, 1.0f - v));
+            result.hit = true;
+            result.u = u;
+            result.v = v;
+            result.distanceMeters = mix(previousT, t, 0.5f);
+            result.confidence = std::clamp(edge / std::max(settings.edgeFade, 1.0e-3f), 0.0f, 1.0f);
+            return result;
+        }
+        previousT = t;
+    }
+    return result;
+}
+
 float softParticleFade(float sceneDepth, float particleDepth, float softRange) {
     if (softRange <= 1.0e-5f) return (particleDepth < sceneDepth) ? 1.0f : 0.0f;
     return clamp01((sceneDepth - particleDepth) / softRange);

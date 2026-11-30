@@ -290,3 +290,66 @@ vehicle chassis with four suspension/steer/spin wheels, and 700 particles emitte
   sampled). Fixing that needs a second colour-only pass that samples the g-buffer depth — the next
   round's job, and it is stated here rather than implied by the function's existence.
 - Emission is CPU-side; there is no GPU particle update, and no impostor path.
+
+## v0.10.5 — the aliasing, the seam and the reflection that was only on the floor
+
+The flatness critique had three names in it: stair-stepped silhouettes, props that float because nothing
+darkens the floor under them, and reflections that existed on exactly one horizontal plane. All three are
+implemented in the CPU reference (`renderer::fxaaFilter`, `renderer::screenSpaceContactShadows`,
+`renderer::screenSpaceReflection`, `renderer::projectToScreen` in `src/renderer/PostProcessStack.cpp`),
+ported to `shaders/post.frag`, and pinned by `testV0105ScreenSpaceEffects`.
+
+**Why there is no MSAA.** This was the first question the critique implied, and the answer is structural:
+
+1. The cartoon outline is not geometry. `computeWickedCartoonOutline()` runs in `post.frag` as a 3×3
+   Sobel over the g-buffer's depth and normals, after the scene has already been resolved. MSAA cannot
+   soften a mask that is computed from a resolved depth buffer — and it does not need to: the outline's
+   width is already `thickness` in *pixels*, and its transition is an analytic `smoothstep`.
+2. The outer silhouette is an inverted hull (`outline.frag`) drawn over the scene. What aliases there is
+   the HDR colour buffer, which is exactly what FXAA filters.
+3. The frame owns roughly seventeen attachments (HDR scene, g-buffer, velocity, TAA history, VT atlas,
+   shadow map, radiance, irradiance, decals, …). Multisampling them all and resolving them all costs
+   bandwidth, not samples, and this renderer is already bandwidth-bound at 1080p.
+
+So the AA of record is **FXAA** (the existing 8-tap `sampleHybridAA8`, now mirrored *exactly* by the CPU
+reference so a test can pin its behaviour), applied to the linear HDR buffer before the tonemap.
+
+**Contact shadows.** A jittered march toward `scene.lightDir`: 12 steps over 1.25 m, a 0.40 m occluder
+thickness, 0.015 m bias, multiplying the surface colour before the fog. It replaces the old 4/8-step
+0.045 m march buried in `applyAnimeRtx`, which could not reach past a prop's own silhouette. In the
+capture it reaches **41% occlusion** at a prop's base and returns 1.0 on open floor.
+
+**SSR on every surface.** Fresnel-weighted (`0.05 + 0.95·F`), 28 steps × 0.20 m at tier 2 and 14 steps at
+tier 1, with confidence = screen-edge fade × step falloff, and the environment radiance map as the
+fallback on a miss (the post descriptor set grew to six bindings, 0–5, for it). The old gate
+(`N.y > 0.88 && skyGroundColor.a > 0.02`) is deleted: a sphere reflects now, not just the studio floor.
+Tested: a floor with a wall in front of it produces a hit inside the view; the same floor with no wall
+reports a miss so the fallback runs; `projectToScreen` puts the view axis at (0.5, 0.5) and refuses
+points behind the camera.
+
+`--capture-screenspace docs/renders/42_screen_space_effects.png` renders one raytraced scene three ways —
+1 spp, 4×4 spp, and 1 spp + FXAA — with an 8× inset on the sphere's silhouette against the lit floor, and
+with the contact-shadow and SSR terms applied by the tested CPU functions in the same order `post.frag`
+applies them. Hard steps (neighbouring-luma jumps over 0.18): **776** at 1 spp, **542** after FXAA. The
+4×4 reference shows 689, which is not a contradiction: supersampling keeps a crisp edge inside each
+pixel, while FXAA deliberately blurs along it.
+
+**What is still not true**
+
+- **TAA does not antialias.** The resolve pass (`taa_resolve.comp`) is real and runs when AA is enabled,
+  but the Vulkan path never jitters the projection — `haltonJitter()` is only called by the editor capture.
+  A temporal pass without jitter stabilises an image; it does not add samples. That is the second reason
+  FXAA is the AA of record, and the reason TAA is not claimed as fixed here.
+- FXAA is a filter, not a renderer: it cannot invent detail the g-buffer never had, and because it runs on
+  linear HDR a 40:1 specular edge gets a wider blend than a tonemapped edge would.
+- SSR is screen-space. Anything off-screen, behind a backface or occluded past the thickness test falls
+  back to a **single static environment map** — there is no probe capture, no ray-traced reflection.
+- Roughness for SSR is a **constant 0.25** in the CPU reference; the shader gates on `scene.lightCounts.z`
+  and jitters the ray. The g-buffer carries no roughness channel, so there is no prefiltered roughness
+  cone, only a fuzz.
+- Contact shadows fade out past their 1.25 m ray. They are the seam under a prop, not a shadow solution.
+- Soft particles are still deferred again: `softParticleFade()` is tested, but billboards draw inside the
+  scene pass where the depth attachment cannot be sampled. A second colour-only pass is the fix.
+- No GPU execution in this image: the `post.frag` claims are compile-verified
+  (`tools/validate_shaders.cjs`, 27 compiled / 4 skipped / 0 failed) and mirrored by a unit-tested CPU
+  port — not run on a device.

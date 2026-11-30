@@ -4576,6 +4576,191 @@ void testV0104SimulationBindings() {
               << " particles emitted (area ratio " << ratio << ")" << std::endl;
 }
 
+// ---------------------------------------------------------------------------
+// v0.10.5 -- screen-space FXAA, contact shadows and reflections. The CPU reference here is the same
+// algorithm post.frag runs, so these checks pin behaviour rather than taste.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Ray-casts a floor plane and a sphere into a DepthNormalFrame, so the screen-space tests have a depth
+// buffer with a real occluder in it.
+sakura::renderer::DepthNormalFrame makeTestDepthFrame(const sakura::renderer::PostCamera& camera,
+                                                      std::uint32_t width, std::uint32_t height,
+                                                      sakura::Vec3 sphereCentre, float sphereRadius,
+                                                      float wallZ = 0.0f) {
+    using namespace sakura;
+    renderer::DepthNormalFrame frame{};
+    frame.width = width;
+    frame.height = height;
+    frame.linearDepth.assign(static_cast<std::size_t>(width) * height, 0.0f);
+    frame.normal.assign(static_cast<std::size_t>(width) * height, Vec3{0.0f, 0.0f, -1.0f});
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) * width + x;
+            const float ndcX = (2.0f * (static_cast<float>(x) + 0.5f) / static_cast<float>(width) - 1.0f) *
+                               camera.tanHalfFovY * camera.aspect;
+            const float ndcY = (1.0f - 2.0f * (static_cast<float>(y) + 0.5f) / static_cast<float>(height)) *
+                               camera.tanHalfFovY;
+            const Vec3 dir = normalize(camera.right * ndcX + camera.up * ndcY + camera.forward);
+
+            float bestT = 1.0e30f;
+            Vec3 normal{0.0f, 1.0f, 0.0f};
+            if (dir.y < -1.0e-5f) {
+                const float t = (0.0f - camera.position.y) / dir.y;
+                if (t > 0.0f) bestT = t;
+            }
+            const Vec3 oc = camera.position - sphereCentre;
+            const float b = dot(oc, dir);
+            const float c = dot(oc, oc) - sphereRadius * sphereRadius;
+            const float disc = b * b - c;
+            if (disc > 0.0f) {
+                const float t = -b - std::sqrt(disc);
+                if (t > 0.0f && t < bestT) {
+                    bestT = t;
+                    normal = normalize(camera.position + dir * t - sphereCentre);
+                }
+            }
+            if (wallZ != 0.0f && dir.z > 1.0e-5f) {
+                const float t = (wallZ - camera.position.z) / dir.z;
+                if (t > 0.0f && t < bestT) {
+                    bestT = t;
+                    normal = Vec3{0.0f, 0.0f, -1.0f};
+                }
+            }
+            if (bestT > 1.0e29f) continue;
+            const Vec3 point = camera.position + dir * bestT;
+            // Distance from the camera, matching the g-buffer alpha that post.frag marches against.
+            frame.linearDepth[index] = length(point - camera.position);
+            frame.normal[index] = Vec3{dot(normal, camera.right), dot(normal, camera.up), dot(normal, camera.forward)};
+        }
+    }
+    return frame;
+}
+
+} // namespace
+
+void testV0105ScreenSpaceEffects() {
+    using namespace sakura;
+    using namespace sakura::renderer;
+
+    // ---- FXAA ----
+    // FXAA smooths *along* edges, so a perfectly vertical step stays a step (by design); the case it
+    // exists for is the staircase a diagonal produces. The checks: flat regions are untouched, a
+    // staircase is changed, and the total variation across the image does not increase.
+    constexpr std::uint32_t kW = 48u;
+    constexpr std::uint32_t kH = 32u;
+    std::vector<Vec3> staircase(static_cast<std::size_t>(kW) * kH, Vec3{0.05f, 0.05f, 0.06f});
+    for (std::uint32_t y = 0; y < kH; ++y) {
+        for (std::uint32_t x = 0; x < kW; ++x) {
+            const float diagonal = static_cast<float>(x) + static_cast<float>(y) * 0.6f;
+            if (diagonal > static_cast<float>(kW) * 0.55f) {
+                staircase[static_cast<std::size_t>(y) * kW + x] = Vec3{0.85f, 0.80f, 0.75f};
+            }
+        }
+    }
+    const std::vector<Vec3> filtered = fxaaFilter(staircase, kW, kH);
+    require(filtered.size() == staircase.size(), "FXAA must return the whole frame");
+
+    const auto totalVariation = [](const std::vector<Vec3>& image, std::uint32_t w, std::uint32_t h) {
+        double sum = 0.0;
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x + 1u < w; ++x) {
+                sum += std::abs(image[static_cast<std::size_t>(y) * w + x + 1u].x -
+                                image[static_cast<std::size_t>(y) * w + x].x);
+            }
+        }
+        for (std::uint32_t y = 0; y + 1u < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                sum += std::abs(image[static_cast<std::size_t>(y + 1u) * w + x].x -
+                                image[static_cast<std::size_t>(y) * w + x].x);
+            }
+        }
+        return sum;
+    };
+    int changed = 0;
+    for (std::size_t i = 0; i < staircase.size(); ++i) {
+        if (length(filtered[i] - staircase[i]) > 1.0e-5f) ++changed;
+    }
+    require(changed > 0, "FXAA must alter a staircase edge");
+    require(totalVariation(filtered, kW, kH) <= totalVariation(staircase, kW, kH) * 1.001,
+            "FXAA must not add high-frequency energy to an edge");
+
+    // The corner of the frame is flat: it must come back bit-identical.
+    require(length(filtered[3] - staircase[3]) < 1.0e-6f, "FXAA must leave a flat region exactly as it was");
+
+    // A shallow gradient is below the edge threshold and must survive untouched.
+    std::vector<Vec3> smooth(static_cast<std::size_t>(kW) * kH);
+    for (std::uint32_t y = 0; y < kH; ++y) {
+        for (std::uint32_t x = 0; x < kW; ++x) {
+            smooth[static_cast<std::size_t>(y) * kW + x] = Vec3{0.4f + 0.002f * static_cast<float>(x), 0.4f, 0.4f};
+        }
+    }
+    const std::vector<Vec3> smoothFiltered = fxaaFilter(smooth, kW, kH);
+    float maxSmoothDelta = 0.0f;
+    for (std::size_t i = 0; i < smooth.size(); ++i) maxSmoothDelta = std::max(maxSmoothDelta, length(smoothFiltered[i] - smooth[i]));
+    require(maxSmoothDelta < 0.01f, "a gradient below the edge threshold must survive FXAA");
+
+    // ---- contact shadows ----
+    PostCamera camera{};
+    camera.position = {0.0f, 1.7f, -3.0f};
+    camera.forward = normalize(Vec3{0.0f, -0.22f, 1.0f});
+    camera.right = normalize(cross(camera.forward, Vec3{0.0f, 1.0f, 0.0f}));
+    camera.up = cross(camera.right, camera.forward);
+    camera.tanHalfFovY = 0.40f;
+    camera.aspect = 2.0f;
+
+    const Vec3 lightDirection = normalize(Vec3{-0.35f, 0.85f, 0.20f});
+    // A ball resting on the floor at the origin: it must darken the floor next to it, not far away.
+    const DepthNormalFrame withBall = makeTestDepthFrame(camera, 480u, 240u, Vec3{0.0f, 0.35f, 1.2f}, 0.35f);
+    require(withBall.valid(), "the synthetic depth frame must be valid");
+
+    const float nearBall = screenSpaceContactShadows(withBall, camera, 240u, 200u, Vec3{0.35f, 0.0f, 1.25f},
+                                                     Vec3{0.0f, 1.0f, 0.0f}, lightDirection, {});
+    const float farAway = screenSpaceContactShadows(withBall, camera, 240u, 200u, Vec3{6.0f, 0.0f, 6.0f},
+                                                    Vec3{0.0f, 1.0f, 0.0f}, lightDirection, {});
+    require(nearBall < 0.95f, "a floor point beside an occluder must receive contact shadow");
+    require(farAway > 0.999f, "open floor must stay fully lit");
+    require(nearBall < farAway, "contact shadow must be directional, not a global darkening");
+
+    // ---- screen-space reflections ----
+    // A wall at z = 6: the floor in front of it must reflect it, and the reflection must land on the wall.
+    const DepthNormalFrame withWall = makeTestDepthFrame(camera, 480u, 240u, Vec3{0.0f, -50.0f, 0.0f}, 0.001f, 6.0f);
+    require(withWall.valid(), "the wall depth frame must be valid");
+
+    const Vec3 floorPoint{0.0f, 0.0f, 2.0f};
+    ScreenSpaceReflectionSettings reflection{};
+    reflection.stepMeters = 0.18f;
+    reflection.steps = 40;
+    const ScreenSpaceReflectionHit hit =
+        screenSpaceReflection(withWall, camera, floorPoint, Vec3{0.0f, 1.0f, 0.0f}, reflection);
+    require(hit.hit, "a floor with a wall in front of it must produce a screen-space reflection hit");
+    require(hit.u > 0.2f && hit.u < 0.8f, "the reflection must land inside the view");
+    require(hit.v >= 0.0f && hit.v <= 1.0f, "the reflection uv must be on screen");
+    require(hit.confidence > 0.0f, "a hit away from the border must carry confidence");
+
+    // No wall: the same floor ray exits the screen and must report a miss so the caller falls back to
+    // the environment map.
+    const DepthNormalFrame floorOnly = makeTestDepthFrame(camera, 480u, 240u, Vec3{0.0f, -50.0f, 0.0f}, 0.001f);
+    const ScreenSpaceReflectionHit miss =
+        screenSpaceReflection(floorOnly, camera, floorPoint, Vec3{0.0f, 1.0f, 0.0f}, reflection);
+    require(!miss.hit, "a ray that leaves the screen must miss so the environment fallback runs");
+
+    float projU = 0.0f;
+    float projV = 0.0f;
+    float projDepth = 0.0f;
+    require(projectToScreen(camera, camera.position + camera.forward * 5.0f, projU, projV, projDepth),
+            "a point in front of the camera must project");
+    require(std::abs(projU - 0.5f) < 1.0e-3f && std::abs(projV - 0.5f) < 1.0e-3f,
+            "the view axis must project to the centre of the screen");
+    require(!projectToScreen(camera, camera.position - camera.forward * 2.0f, projU, projV, projDepth),
+            "a point behind the camera must not project");
+
+    std::cout << "Screen-space effects: FXAA changed " << changed << " px"
+              << ", contact shadow near/far " << nearBall << "/" << farAway << ", SSR hit at ("
+              << hit.u << ", " << hit.v << ") confidence " << hit.confidence << ", miss without a wall "
+              << (miss.hit ? "FAILED" : "ok") << std::endl;
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -4607,7 +4792,8 @@ int main() {
         testV0103SurfaceLibraryContract();
         testV0103ContentLayerShaderContract();
         testV0104SimulationBindings();
-        std::cout << "SakuraEngine v0.10.4 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
+        testV0105ScreenSpaceEffects();
+        std::cout << "SakuraEngine v0.10.5 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "SakuraEngine test failure: " << error.what() << '\n';

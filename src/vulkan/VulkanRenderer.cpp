@@ -1347,7 +1347,7 @@ private:
         materialInfo.pBindings = materialBindings.data();
         checkVk(vkCreateDescriptorSetLayout(device_, &materialInfo, nullptr, &materialSetLayout_), "vkCreateDescriptorSetLayout(material)");
 
-        std::array<VkDescriptorSetLayoutBinding, 5> postBindings{};
+        std::array<VkDescriptorSetLayoutBinding, 6> postBindings{};
         postBindings[0].binding = 0;
         postBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         postBindings[0].descriptorCount = 1;
@@ -1364,6 +1364,10 @@ private:
         postBindings[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         postBindings[4].descriptorCount = 1;
         postBindings[4].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;   // projected decals
+        postBindings[5].binding = 5;
+        postBindings[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        postBindings[5].descriptorCount = 1;
+        postBindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;   // environment radiance (SSR fallback)
         VkDescriptorSetLayoutCreateInfo postInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         postInfo.bindingCount = static_cast<std::uint32_t>(postBindings.size());
         postInfo.pBindings = postBindings.data();
@@ -1823,7 +1827,7 @@ private:
             shadowInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
             VkDescriptorBufferInfo decalInfo{postDecalBuffer_[static_cast<std::size_t>(&frame - frames_.data())].buffer, 0,
                 sizeof(PostDecalHeader) + kMaxPostDecals * sizeof(PostDecalGpu)};
-            std::array<VkWriteDescriptorSet, 5> postWrites{};
+            std::array<VkWriteDescriptorSet, 6> postWrites{};
             postWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             postWrites[0].dstSet = frame.postSet;
             postWrites[0].dstBinding = 0;
@@ -1854,6 +1858,16 @@ private:
             postWrites[4].descriptorCount = 1;
             postWrites[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             postWrites[4].pBufferInfo = &decalInfo;
+            // 5: environment radiance, the fallback a screen-space reflection falls back to when its ray
+            // leaves the screen.
+            const VkDescriptorImageInfo postEnvInfo = envRadiance_.image.image != VK_NULL_HANDLE
+                ? textureDescriptor(envRadiance_) : baseInfo;
+            postWrites[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            postWrites[5].dstSet = frame.postSet;
+            postWrites[5].dstBinding = 5;
+            postWrites[5].descriptorCount = 1;
+            postWrites[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            postWrites[5].pImageInfo = &postEnvInfo;
             vkUpdateDescriptorSets(device_, static_cast<std::uint32_t>(postWrites.size()), postWrites.data(), 0, nullptr);
         }
 
