@@ -467,6 +467,9 @@ struct DefoldBundleConfig {
     bool stripDebugSymbols = true;
     bool compressTexturesAstcOrBc7 = true;
     bool enableLiveUpdateSplitArchive = true; // Defold LiveUpdate streaming pack!
+    // Root scanned for content. Relative paths keep their prefix in the resource graph, so a
+    // test can point this at a scratch directory instead of the repository's assets/.
+    std::string assetSourceRoot = "assets";
     std::vector<std::string> liveUpdateExcludedPrefixes = {"assets/dialogue/", "assets/textures/vfx/"};
     // Mobile packaging inputs. Signing material is optional: without it the APK is
     // produced unsigned and the report says so instead of pretending it installs.
@@ -511,6 +514,14 @@ struct DefoldBundleReport {
     std::string gameProjectManifestPath;
     std::string coreArchivePath;
     std::string liveUpdateArchivePath;
+    // Defold-parity content addressing: `game.graph.json` lists every resource with its
+    // SHA-1 hex digest, and `liveupdate.game.dmanifest` carries the excluded-resource
+    // list that the published (downloadable) archive ships.
+    std::string resourceGraphPath;
+    std::string liveUpdateManifestPath;
+    std::size_t graphResourceCount = 0u;
+    std::string mountName;   // liveupdate.add_mount(name, uri, priority)
+    int mountPriority = 0;
     std::size_t coreAssetCount = 0;
     std::size_t liveUpdateAssetCount = 0;
     std::uint64_t totalBytesWritten = 0;

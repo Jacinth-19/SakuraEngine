@@ -31,6 +31,7 @@
 #include "sakura/engine/BinaryContainerWriter.hpp"
 #include "sakura/engine/SmtpMailTransport.hpp"
 #include "sakura/engine/TextureImport.hpp"
+#include "sakura/engine/Sha1.hpp"
 #include "sakura/vulkan/GpuMemoryModel.hpp"
 #include "sakura/engine/WorldTerrainStreaming.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
@@ -2660,6 +2661,85 @@ void testV010UiArtDirection() {
     require(goldAfter > goldBefore + 2000u, "the toast banner did not appear after a notification");
 }
 
+// v0.10 -- SHA-1 content addressing + Defold-parity LiveUpdate manifests.
+void testV010DefoldContentAddressing() {
+    using namespace sakura;
+
+    // FIPS 180-1 published vectors.
+    require(sha1Hex(std::string("abc")) == "a9993e364706816aba3e25717850c26c9cd0d89d",
+            "SHA-1('abc') does not match the FIPS 180-1 vector");
+    require(sha1Hex(std::string("")) == "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            "SHA-1 of the empty string is wrong");
+    require(sha1Hex(std::string("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) ==
+                "84983e441c3bd26ebaae4aa1f95129e5e54670f1",
+            "SHA-1 of the 56-byte two-block vector is wrong");
+    {
+        const std::string million(1000000u, 'a');
+        require(sha1Hex(million) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f",
+                "SHA-1 of 1e6 'a' characters is wrong");
+    }
+
+    // Defold-parity bundle: resource graph + published liveupdate manifest.
+    const std::string root = "build/test_out/defold_content";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root + "/src/assets_core");
+    std::filesystem::create_directories(root + "/src/assets/dialogue");
+    {
+        std::ofstream core(root + "/src/assets_core/ui.rml");
+        core << "<rml><head><title>probe</title></head><body></body></rml>\n";
+        std::ofstream live(root + "/src/assets/dialogue/act1.yaml");
+        live << "nodes:\n  - id: open\n    text: \"The torii answers.\"\n";
+    }
+
+    DefoldBundleConfig cfg{};
+    cfg.projectTitle = "SakuraProbe";
+    cfg.version = "0.10.0";
+    cfg.platform = TargetBuildPlatform::Linux_x86_64;
+    cfg.assetSourceRoot = root + "/src";
+    cfg.liveUpdateExcludedPrefixes = {root + "/src/assets/dialogue/"};
+    const DefoldBundleReport rep = DefoldPlatformBundler::buildPlatformBundle(cfg, root + "/out");
+    require(rep.succeeded, "Defold-parity Linux bundle failed");
+    require(rep.graphResourceCount == 2u, "game.graph.json did not list both probe resources");
+    require(!rep.resourceGraphPath.empty() && std::filesystem::exists(rep.resourceGraphPath),
+            "game.graph.json was not written");
+    require(!rep.liveUpdateManifestPath.empty() && std::filesystem::exists(rep.liveUpdateManifestPath),
+            "liveupdate.game.dmanifest was not written for a bundle with excluded content");
+
+    // Every digest in the graph must be the SHA-1 of the file on disk (Defold's contract).
+    {
+        std::ifstream graph(rep.resourceGraphPath);
+        std::string json((std::istreambuf_iterator<char>(graph)), std::istreambuf_iterator<char>());
+        require(json.find("\"hexDigest\"") != std::string::npos, "resource graph has no hexDigest fields");
+        const std::string liveDigest = sha1Hex("nodes:\n  - id: open\n    text: \"The torii answers.\"\n");
+        require(json.find(liveDigest) != std::string::npos,
+                "the dialogue resource digest is not the SHA-1 of its bytes");
+        require(json.find("assets_core/ui.rml") != std::string::npos,
+                "the core resource is missing from the graph");
+    }
+    // The published manifest lists excluded resources only, with a mount descriptor.
+    {
+        std::ifstream manifest(rep.liveUpdateManifestPath);
+        std::string json((std::istreambuf_iterator<char>(manifest)), std::istreambuf_iterator<char>());
+        require(json.find("assets/dialogue/act1.yaml") != std::string::npos,
+                "the published manifest does not list the excluded dialogue resource");
+        require(json.find("ui.rml") == std::string::npos,
+                "the published manifest must not list core resources");
+        require(json.find("\"verifyEngineVersion\": true") != std::string::npos,
+                "the mount descriptor lost the engine-version verification flag");
+        require(rep.mountName == "SakuraProbe_liveupdate" && rep.mountPriority == 5,
+                "the mount name/priority do not match game.project");
+    }
+    // game.project must carry the mount triple the runtime mounts with.
+    {
+        std::ifstream project(rep.gameProjectManifestPath);
+        std::string text((std::istreambuf_iterator<char>(project)), std::istreambuf_iterator<char>());
+        require(text.find("mount_name = SakuraProbe_liveupdate") != std::string::npos,
+                "game.project has no liveupdate mount_name");
+        require(text.find("verify_engine_version = 1") != std::string::npos,
+                "game.project has no verify_engine_version flag");
+    }
+}
+
 int main() {
     try {
         testMatrixAndQuatConventions();
@@ -2678,6 +2758,7 @@ int main() {
         testV091CjkSurveillanceSmtpTlsAndMobilePackaging();
         testV092TextureImportAndGpuMemoryModel();
         testV010UiArtDirection();
+        testV010DefoldContentAddressing();
         std::cout << "SakuraEngine v0.10.0 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction)!\n";
         return 0;
     } catch (const std::exception& error) {

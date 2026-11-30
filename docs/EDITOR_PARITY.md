@@ -214,3 +214,6 @@ Everything above is exercised by `testV091CjkSurveillanceSmtpTlsAndMobilePackagi
 | Localised labels survive the restyle | `flex-shrink: 0` on nav tabs; CJK renders 28–30 regenerated | **Added** |
 | Dependency surface shrinks | `third_party/` contains no Slang, SPIRV-Cross, EnTT, ImGuizmo, Aftermath, GLM, spdlog, assimp or nlohmann/json — nothing in the tree references them | **Verified** (audit only; nothing to delete) |
 | Editor UI matches the new game art direction | ImGui chrome is still its own palette | **Open** |
+| Phosphor icons across the editor | every dock panel title now carries its Phosphor glyph (`ImGui::Begin(ICON_PH_… " Scene")`), including the dock-builder ids and `SetWindowFocus` calls | **Added** |
+| Defold-parity deployment descriptors | `game.graph.json` (SHA-1 hexDigest), `liveupdate.game.dmanifest`, `[liveupdate]` mount keys | **Added** + tested (`docs/DEFLOLD_DEPLOYMENT.md`) |
+| Runtime LiveUpdate mounts | no mount table in the asset loader | **Open** |

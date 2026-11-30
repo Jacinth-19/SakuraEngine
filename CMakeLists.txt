@@ -119,6 +119,7 @@ add_library(sakura_core
     src/engine/BinaryContainerWriter.cpp
     src/engine/SmtpMailTransport.cpp
     src/engine/TextureImport.cpp
+    src/engine/Sha1.cpp
     src/engine/AdaptiveQuality.cpp
     src/editor/ViewportGizmoUndo.cpp
     src/renderer/SoftwareRenderer.cpp

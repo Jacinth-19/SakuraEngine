@@ -1,4 +1,6 @@
 #include "sakura/engine/GtaNpcCrashAndPlatform.hpp"
+
+#include "sakura/engine/Sha1.hpp"
 #include "sakura/engine/LuaScripting.hpp"
 
 #include "yaml-cpp/yaml.h"
@@ -1309,6 +1311,11 @@ DefoldBundleReport DefoldPlatformBundler::buildPlatformBundle(
         pf << "[liveupdate]\n";
         pf << "enabled = " << (cfg.enableLiveUpdateSplitArchive ? 1 : 0) << "\n";
         pf << "archive = game.liveupdate.livepak\n";
+        // Defold mounts content with (name, uri, priority); the highest priority wins when
+        // two archives hold the same resource path.
+        pf << "mount_name = " << cfg.projectTitle << "_liveupdate\n";
+        pf << "mount_priority = 5\n";
+        pf << "verify_engine_version = 1\n";
     }
     rep.gameProjectManifestPath = projFile.string();
 
@@ -1334,8 +1341,16 @@ DefoldBundleReport DefoldPlatformBundler::buildPlatformBundle(
         return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     };
 
-    if (std::filesystem::exists("assets")) {
-        for (const auto& entry : std::filesystem::recursive_directory_iterator("assets")) {
+    struct GraphNode {
+        std::string path;
+        std::string hexDigest;
+        std::size_t bytes = 0u;
+        bool liveUpdate = false;
+    };
+    std::vector<GraphNode> graphNodes;
+
+    if (!cfg.assetSourceRoot.empty() && std::filesystem::exists(cfg.assetSourceRoot)) {
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(cfg.assetSourceRoot)) {
             if (!entry.is_regular_file()) continue;
             // Keep test bundles fast & compact (< 2 MB per asset)
             const auto sz = entry.file_size();
@@ -1343,6 +1358,9 @@ DefoldBundleReport DefoldPlatformBundler::buildPlatformBundle(
             const std::string rel = entry.path().generic_string();
             const std::string fname = entry.path().filename().string();
             auto bytes = readFileBytes(entry.path());
+            // Defold addresses archived resources by their SHA-1 digest (game.graph.json).
+            graphNodes.push_back(GraphNode{rel, sha1Hex(bytes.data(), bytes.size()), bytes.size(),
+                                           isLiveUpdateExcluded(rel)});
             if (isLiveUpdateExcluded(rel)) {
                 livePak.addAsset(fname, rel, AssetKind::Material, std::move(bytes));
                 rep.liveUpdateAssetCount++;
@@ -1370,6 +1388,55 @@ DefoldBundleReport DefoldPlatformBundler::buildPlatformBundle(
         rep.succeeded = livePak.buildPackage(projSettings, livePath.string(), &liveBytes) && rep.succeeded;
         rep.liveUpdateArchivePath = livePath.string();
         rep.totalBytesWritten += liveBytes;
+    }
+
+    // 2b. Defold-parity content addressing. `game.graph.json` records every resource with
+    //     its SHA-1 hex digest (Defold uses the digest as the archive file name and as the
+    //     dependency key), and the published LiveUpdate archive carries
+    //     `liveupdate.game.dmanifest` with the excluded-resource list only -- the bundled
+    //     `game.dmanifest` never mentions those paths.
+    rep.mountName = cfg.projectTitle + "_liveupdate";
+    rep.mountPriority = 5;
+    rep.graphResourceCount = graphNodes.size();
+    if (!graphNodes.empty()) {
+        const std::filesystem::path graphPath = outDir / "game.graph.json";
+        {
+            std::ofstream graph(graphPath);
+            graph << "{\n  \"resources\": [\n";
+            for (std::size_t i = 0; i < graphNodes.size(); ++i) {
+                const GraphNode& node = graphNodes[i];
+                graph << "    { \"path\": \"" << node.path << "\", \"hexDigest\": \"" << node.hexDigest
+                      << "\", \"size\": " << node.bytes << ", \"liveUpdate\": "
+                      << (node.liveUpdate ? "true" : "false") << ", \"children\": [] }"
+                      << (i + 1 < graphNodes.size() ? "," : "") << "\n";
+            }
+            graph << "  ]\n}\n";
+        }
+        rep.resourceGraphPath = graphPath.string();
+
+        if (cfg.enableLiveUpdateSplitArchive && rep.liveUpdateAssetCount > 0u) {
+            const std::filesystem::path manifestPath = outDir / "liveupdate.game.dmanifest";
+            {
+                std::ofstream manifest(manifestPath);
+                manifest << "{\n  \"engine\": \"SakuraEngine " << cfg.version << "\",\n"
+                         << "  \"mount\": { \"name\": \"" << rep.mountName << "\", \"priority\": "
+                         << rep.mountPriority << ", \"verifyEngineVersion\": true },\n"
+                         << "  \"archive\": \"game.liveupdate.livepak\",\n"
+                         << "  \"resources\": [\n";
+                std::size_t emitted = 0u;
+                for (const GraphNode& node : graphNodes) {
+                    if (!node.liveUpdate) continue;
+                    manifest << "    { \"path\": \"" << node.path << "\", \"hexDigest\": \""
+                             << node.hexDigest << "\", \"size\": " << node.bytes << " }"
+                             << (++emitted < rep.liveUpdateAssetCount ? "," : "") << "\n";
+                }
+                manifest << "  ]\n}\n";
+            }
+            rep.liveUpdateManifestPath = manifestPath.string();
+            rep.summaryLog += "liveupdate manifest: " + std::to_string(rep.liveUpdateAssetCount) +
+                              " excluded resources, mount '" + rep.mountName + "' priority " +
+                              std::to_string(rep.mountPriority) + "\n";
+        }
     }
 
     // 3a. Mobile targets get a real container: APK (AXML manifest + assets + v1

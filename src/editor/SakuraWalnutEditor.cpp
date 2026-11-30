@@ -1206,39 +1206,39 @@ void SakuraEditorLayer::BuildDockLayout() {
         ImGuiID dockBottomRight = 0;
         ImGui::DockBuilderSplitNode(dockBottom, ImGuiDir_Right, 0.40f, &dockBottomRight, &dockBottom);
 
-        ImGui::DockBuilderDockWindow("Hierarchy", dockLeft);
-        ImGui::DockBuilderDockWindow("Scene", dockMain);
-        ImGui::DockBuilderDockWindow("Inspector", dockRight);
-        ImGui::DockBuilderDockWindow("Assets", dockBottom);
-        ImGui::DockBuilderDockWindow("Console", dockBottomRight);
-        ImGui::DockBuilderDockWindow("Timeline", dockBottomRight);
-        ImGui::DockBuilderDockWindow("Performance", dockBottomRight);
-        ImGui::DockBuilderDockWindow("Project & Build", dockBottomRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_LIST_BULLETS " Hierarchy", dockLeft);
+        ImGui::DockBuilderDockWindow(ICON_PH_CUBE " Scene", dockMain);
+        ImGui::DockBuilderDockWindow(ICON_PH_SLIDERS_HORIZONTAL " Inspector", dockRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_FOLDERS " Assets", dockBottom);
+        ImGui::DockBuilderDockWindow(ICON_PH_TERMINAL_WINDOW " Console", dockBottomRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_FILM_STRIP " Timeline", dockBottomRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_GAUGE " Profiler", dockBottomRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_PACKAGE " Build", dockBottomRight);
     } else if (layoutMode_ == EditorWorkspaceLayout::ShaderGraphAndSequencer) {
         ImGuiID dockMain = dockspaceId;
         ImGuiID dockBottom = 0, dockRight = 0;
         ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.28f, &dockBottom, &dockMain);
         ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.35f, &dockRight, &dockMain);
 
-        ImGui::DockBuilderDockWindow("URP Shader Graph", dockMain);
-        ImGui::DockBuilderDockWindow("Scene", dockRight);
-        ImGui::DockBuilderDockWindow("Timeline", dockBottom);
-        ImGui::DockBuilderDockWindow("Console", dockBottom);
+        ImGui::DockBuilderDockWindow(ICON_PH_GRAPH " URP Shader Graph", dockMain);
+        ImGui::DockBuilderDockWindow(ICON_PH_CUBE " Scene", dockRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_FILM_STRIP " Timeline", dockBottom);
+        ImGui::DockBuilderDockWindow(ICON_PH_TERMINAL_WINDOW " Console", dockBottom);
     } else if (layoutMode_ == EditorWorkspaceLayout::DialogueAndUiSuite) {
         ImGuiID dockMain = dockspaceId;
         ImGuiID dockBottom = 0, dockRight = 0;
         ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.26f, &dockBottom, &dockMain);
         ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.42f, &dockRight, &dockMain);
 
-        ImGui::DockBuilderDockWindow("Dialogue Graph", dockMain);
-        ImGui::DockBuilderDockWindow("Scene", dockRight);
-        ImGui::DockBuilderDockWindow("Console", dockBottom);
+        ImGui::DockBuilderDockWindow(ICON_PH_CHAT_CIRCLE_DOTS " Dialogue Graph", dockMain);
+        ImGui::DockBuilderDockWindow(ICON_PH_CUBE " Scene", dockRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_TERMINAL_WINDOW " Console", dockBottom);
     } else if (layoutMode_ == EditorWorkspaceLayout::HairAndAdaptiveQuality) {
         ImGuiID dockMain = dockspaceId;
         ImGuiID dockRight = 0;
         ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.44f, &dockRight, &dockMain);
 
-        ImGui::DockBuilderDockWindow("Hair Cards & Jiggle", dockMain);
+        ImGui::DockBuilderDockWindow(ICON_PH_WIND " Hair Cards & Jiggle", dockMain);
         ImGui::DockBuilderDockWindow(ICON_PH_GAUGE " Adaptive Quality", dockRight);
     } else {
         ImGuiID dockMain = dockspaceId;
@@ -1246,9 +1246,9 @@ void SakuraEditorLayer::BuildDockLayout() {
         ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.25f, &dockBottom, &dockMain);
         ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.32f, &dockRight, &dockMain);
 
-        ImGui::DockBuilderDockWindow("Game", dockMain);
-        ImGui::DockBuilderDockWindow("Game Controls & AI", dockRight);
-        ImGui::DockBuilderDockWindow("Console", dockBottom);
+        ImGui::DockBuilderDockWindow(ICON_PH_GAME_CONTROLLER " Game", dockMain);
+        ImGui::DockBuilderDockWindow(ICON_PH_ROBOT " Game Controls & AI", dockRight);
+        ImGui::DockBuilderDockWindow(ICON_PH_TERMINAL_WINDOW " Console", dockBottom);
     }
 
     ImGui::DockBuilderFinish(dockspaceId);
@@ -1274,8 +1274,8 @@ void SakuraEditorLayer::OnUIRender() {
         DrawTracyProfilerPanel();
         DrawProjectAndNetworkPanel();
         if (justBuiltDock) {
-            ImGui::SetWindowFocus("Console");
-            ImGui::SetWindowFocus("Scene");
+            ImGui::SetWindowFocus(ICON_PH_TERMINAL_WINDOW " Console");
+            ImGui::SetWindowFocus(ICON_PH_CUBE " Scene");
         }
     } else if (layoutMode_ == EditorWorkspaceLayout::ShaderGraphAndSequencer) {
         DrawShaderGraphPanel();
@@ -1283,8 +1283,8 @@ void SakuraEditorLayer::OnUIRender() {
         DrawTimelineAndAudioPanel();
         DrawConsoleAndLuaPanel();
         if (justBuiltDock) {
-            ImGui::SetWindowFocus("Timeline");
-            ImGui::SetWindowFocus("URP Shader Graph");
+            ImGui::SetWindowFocus(ICON_PH_FILM_STRIP " Timeline");
+            ImGui::SetWindowFocus(ICON_PH_GRAPH " URP Shader Graph");
         }
     } else if (layoutMode_ == EditorWorkspaceLayout::DialogueAndUiSuite) {
         DrawDialogueGraphPanel();
@@ -1309,7 +1309,7 @@ void SakuraEditorLayer::OnUIRender() {
 // 1. Complete Hierarchy Panel (Scenes, Presets, Search, Add, Duplicate, Delete, Focus [F])
 // ============================================================================
 void SakuraEditorLayer::DrawHierarchyPanel() {
-    ImGui::Begin("Hierarchy");
+    ImGui::Begin(ICON_PH_LIST_BULLETS " Hierarchy");
 
     // Clean Scene Selector + Preset Create / Delete Row
     const auto& scenes = scenePresets_.scenes();
@@ -1458,7 +1458,7 @@ void SakuraEditorLayer::DrawHierarchyPanel() {
 // ============================================================================
 void SakuraEditorLayer::DrawViewportPanel() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
-    ImGui::Begin("Scene");
+    ImGui::Begin(ICON_PH_CUBE " Scene");
 
     // Clean, Human-Readable Godot-Minimal Pill Bar (Zero Jargon!)
     if (ImGui::Button(isPlaying_ ? (ICON_PH_PAUSE " Pause") : (ICON_PH_PLAY " Play"), ImVec2(72.0f, 0.0f))) {
@@ -1567,7 +1567,7 @@ void SakuraEditorLayer::DrawViewportPanel() {
 //    VFX & Sun Flare + Anim Retargeting + GTA-AI NPCs + External IDE Script)
 // ============================================================================
 void SakuraEditorLayer::DrawInspectorPanel() {
-    ImGui::Begin("Inspector");
+    ImGui::Begin(ICON_PH_SLIDERS_HORIZONTAL " Inspector");
 
     if (NameComponent* nm = ecs_.names.get(selectedEntity_)) {
         char nameBuf[96]{};
@@ -1773,7 +1773,7 @@ void SakuraEditorLayer::DrawInspectorPanel() {
 //    Mouse Scroll-Wheel Zoom, Asset Details/UID Bar, Double-Click -> External IDE!)
 // ============================================================================
 void SakuraEditorLayer::DrawAssetBrowserPanel() {
-    ImGui::Begin("Assets");
+    ImGui::Begin(ICON_PH_FOLDERS " Assets");
 
     // Top Folder Filter Pills + Mouse Scroll-Wheel Thumbnail Scale Slider
     auto catBtn = [&](const char* lbl, int catVal) {
@@ -1917,7 +1917,7 @@ void SakuraEditorLayer::DrawAssetBrowserPanel() {
 // 5. Complete Console & Lua REPL Panel
 // ============================================================================
 void SakuraEditorLayer::DrawConsoleAndLuaPanel() {
-    ImGui::Begin("Console");
+    ImGui::Begin(ICON_PH_TERMINAL_WINDOW " Console");
 
     if (ImGui::SmallButton("All")) consoleFilterLevel_ = -1;
     ImGui::SameLine();
@@ -1962,7 +1962,7 @@ void SakuraEditorLayer::DrawConsoleAndLuaPanel() {
 // 6. Full Unity URP ImNodes Shader Graph (Blackboard + 72 URP Nodes + Material Binding!)
 // ============================================================================
 void SakuraEditorLayer::DrawShaderGraphPanel() {
-    ImGui::Begin("URP Shader Graph");
+    ImGui::Begin(ICON_PH_GRAPH " URP Shader Graph");
 
     // Top Toolbar: Preset Dropdown + Searchable 72-Node `+ Add Node` + `Apply to Selected Object`!
     ImGui::SetNextItemWidth(225.0f);
@@ -2281,7 +2281,7 @@ void SakuraEditorLayer::DrawShaderGraphPanel() {
 // 7. Dialogue Graph, Multi-Track Timeline Sequencer, Performance & Modals
 // ============================================================================
 void SakuraEditorLayer::DrawDialogueGraphPanel() {
-    ImGui::Begin("Dialogue Graph");
+    ImGui::Begin(ICON_PH_CHAT_CIRCLE_DOTS " Dialogue Graph");
 
     const ActiveDialogueView view = dialogueGraph_.currentView();
     if (ImGui::SmallButton(ICON_PH_PLAY " Restart")) {
@@ -2366,7 +2366,7 @@ void SakuraEditorLayer::DrawDialogueGraphPanel() {
 }
 
 void SakuraEditorLayer::DrawTimelineAndAudioPanel() {
-    ImGui::Begin("Timeline");
+    ImGui::Begin(ICON_PH_FILM_STRIP " Timeline");
 
     if (ImGui::SmallButton(timelineSeq_.playing ? (ICON_PH_PAUSE " Pause") : (ICON_PH_PLAY " Play Sequence"))) {
         timelineSeq_.playing = !timelineSeq_.playing;
@@ -2418,7 +2418,7 @@ void SakuraEditorLayer::DrawTimelineAndAudioPanel() {
 }
 
 void SakuraEditorLayer::DrawTracyProfilerPanel() {
-    ImGui::Begin("Performance");
+    ImGui::Begin(ICON_PH_GAUGE " Profiler");
     auto& prof = SakuraFrameProfiler::instance();
     const auto snap = prof.latestCompletedFrame();
     std::size_t cursor = 0u;
@@ -2438,7 +2438,7 @@ void SakuraEditorLayer::DrawTracyProfilerPanel() {
 }
 
 void SakuraEditorLayer::DrawProjectAndNetworkPanel() {
-    ImGui::Begin("Project & Build");
+    ImGui::Begin(ICON_PH_PACKAGE " Build");
     ImGui::Text("Project: %s v%s", projectSettings_.projectName.c_str(), projectSettings_.version.c_str());
     if (ImGui::Button(ICON_PH_PACKAGE " Export Platform Bundle (Defold)...", ImVec2(-1.0f, 0.0f))) {
         showProjectSettingsWindow_ = true;
@@ -2453,7 +2453,7 @@ void SakuraEditorLayer::DrawProjectAndNetworkPanel() {
 }
 
 void SakuraEditorLayer::DrawGame1ArenaViewportPanel() {
-    ImGui::Begin("Game");
+    ImGui::Begin(ICON_PH_GAME_CONTROLLER " Game");
     if (!game1Initialized_) RefreshGame1ViewportRender();
 
     if (ImGui::SmallButton(ICON_PH_PLAY " Step Combat")) {
@@ -2511,7 +2511,7 @@ void SakuraEditorLayer::DrawGame1ArenaViewportPanel() {
 }
 
 void SakuraEditorLayer::DrawGame1SystemsInspectorPanel() {
-    ImGui::Begin("Game Controls & AI");
+    ImGui::Begin(ICON_PH_ROBOT " Game Controls & AI");
     ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f), "Game Flow & Input Retargeting");
 
     int profIdx = static_cast<int>(inputRetargeter_.activeProfile);
@@ -2648,7 +2648,7 @@ void SakuraEditorLayer::DrawGame1SystemsInspectorPanel() {
 void SakuraEditorLayer::DrawModalsAndSettingsWindows() {
     if (showProjectSettingsWindow_) {
         ImGui::SetNextWindowSize(ImVec2(620.0f, 460.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Project Settings & Defold Multi-Platform Export", &showProjectSettingsWindow_)) {
+        if (ImGui::Begin(ICON_PH_GEAR " Project Settings & Defold Multi-Platform Export", &showProjectSettingsWindow_)) {
             if (ImGui::BeginTabBar("ProjSettingsTabs")) {
                 if (ImGui::BeginTabItem("Defold Platform Bundler")) {
                     ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.24f, 1.0f),
@@ -2705,7 +2705,7 @@ void SakuraEditorLayer::DrawModalsAndSettingsWindows() {
 
     if (showPreferencesWindow_) {
         ImGui::SetNextWindowSize(ImVec2(520.0f, 360.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Editor Preferences", &showPreferencesWindow_)) {
+        if (ImGui::Begin(ICON_PH_WRENCH " Editor Preferences", &showPreferencesWindow_)) {
             const char* kThemes[3] = {"Sakura Minimal Slate (Default)", "Unity Pro Charcoal", "Clean Daylight"};
             if (ImGui::Combo("Editor Theme", &editorPrefs_.uiThemeIndex, kThemes, 3)) {
                 ApplyMinimalStudioTheme(editorPrefs_.uiThemeIndex);
@@ -2743,7 +2743,7 @@ void SakuraEditorLayer::DrawModalsAndSettingsWindows() {
 
     if (showCrashReporterWindow_) {
         ImGui::SetNextWindowSize(ImVec2(580.0f, 380.0f), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Crash Diagnostics & Email Crash Reporter", &showCrashReporterWindow_)) {
+        if (ImGui::Begin(ICON_PH_WARNING " Crash Diagnostics & Email Crash Reporter", &showCrashReporterWindow_)) {
             ImGui::TextColored(ImVec4(1.0f, 0.56f, 0.34f, 1.0f),
                                "POSIX Signal Guard + Watchdog + Diagnostic Email Dispatcher");
             ImGui::InputText("Support Email", crashEmailBuf_, sizeof(crashEmailBuf_));

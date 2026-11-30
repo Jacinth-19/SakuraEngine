@@ -279,7 +279,7 @@ void SakuraEditorLayer::AdvanceAdaptiveQualityDemo(float simulatedSeconds, doubl
 // Panels
 // ---------------------------------------------------------------------------
 void SakuraEditorLayer::DrawHairCardsLabPanel() {
-    ImGui::Begin("Hair Cards & Jiggle");
+    ImGui::Begin(ICON_PH_WIND " Hair Cards & Jiggle");
     RefreshHairLabRender();
 
     const float availW = ImGui::GetContentRegionAvail().x;
