@@ -169,6 +169,11 @@ jobs:
     name: Publish GitHub Release
     needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
+    env:
+      # `gh` resolves the repository from the git remote, and this job never checks the tree out, so
+      # without this every gh command fails with "not a git repository".
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -187,6 +192,8 @@ jobs:
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
+          exec > >(tee release.log) 2>&1
+          set -x
           # Release notes are generated from the commit list; the artefacts are the archives CPack
           # produced on each runner, byte-for-byte, plus the checksum file.
           if gh release view "$TAG" >/dev/null 2>&1; then

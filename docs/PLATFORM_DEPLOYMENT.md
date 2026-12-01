@@ -1,6 +1,6 @@
-# Platform deployment — Windows, Linux and macOS
+# Platform deployment — Linux, Windows, macOS and Android
 
-How this engine ships on the three desktop targets, what each one needs, and how that compares with how
+How this engine ships on four targets, what each one needs, and how that compares with how
 Wicked Engine does it. The code half of this document lives in `cmake/SakuraPlatform.cmake`,
 `CMakePresets.json`, `src/platform/Platform.cpp` and `src/vulkan/VulkanRenderer.cpp`; the checklist that
 ships (`platform::deploymentChecklist()`) is unit-tested, so this page and the build cannot drift apart
@@ -136,6 +136,48 @@ xcrun stapler staple SakuraEngine.app
 Without the hardened runtime plus notarisation, Gatekeeper blocks the app on any other Mac — which is
 listed as a required item in `platform::deploymentChecklist()` on Apple builds.
 
+
+## Android (APK built in CI, never launched on a device)
+
+Android is not a desktop build with a flag: there is no editor, no CLI, no ctest and no installer. The
+deliverable is one shared library inside an APK, and `CMakeLists.txt` says so explicitly — when
+`CMAKE_SYSTEM_NAME` is `Android` it turns those targets off and builds `sakura_android` instead.
+
+```bash
+# What CI does (the NDK and SDK are preinstalled on the ubuntu runner):
+cd android && gradle assembleDebug
+# -> android/app/build/outputs/apk/debug/app-debug.apk
+
+# Or without Gradle at all, straight from the NDK toolchain file:
+cmake -B build/android-arm64 -S . \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-android.cmake \
+      -DSAKURA_ANDROID_ABI=arm64-v8a
+cmake --build build/android-arm64
+```
+
+What is in the APK: `lib/arm64-v8a/libsakura_android.so` (plus `x86_64`), the whole `assets/` tree, and a
+manifest naming `android.app.NativeActivity` with `android:hasCode="false"` — no DEX, no Java. On first
+launch the native activity extracts `assets/` into `internalDataPath` and points `SAKURA_ASSET_DIR` at it,
+because the engine's asset discovery is filesystem-based and an APK is not a filesystem.
+
+What the app does: runs `android_main` from `src/android/AndroidApp.cpp`, which renders the showcase rig
+with the **CPU reference renderer** at a reduced resolution, scales it into the `ANativeWindow` buffer and
+logs frame time to logcat, dropping the render scale when a frame costs more than 50 ms.
+
+What is honestly not there:
+
+- **No Vulkan surface.** There is no swapchain, no `VkSurfaceKHR` for `ANativeWindow`, no `VK_KHR_android_surface`
+  instance setup. The phone shows the software renderer. That is deliberate — a phone frame cannot look
+  better than the captures, and the captures come from the same code.
+- **No device has run it.** CI builds the APK and verifies it with `aapt2 dump badging` and `unzip -l`
+  (the manifest parses, the library the manifest names is inside, the assets are packed). There is no
+  emulator in the workflow and no phone attached to this sandbox, so "it installs and draws" is **not**
+  a verified claim.
+- **No store distribution.** A release APK needs a signing config; CI produces a debug-signed APK only.
+- **No iOS.** The IPA writer in `BinaryContainerWriter` is a container writer, not an Xcode build. iOS
+  needs `CMAKE_SYSTEM_NAME=iOS`, a bundle, provisioning profiles and a Mac with Xcode — none of which
+  exist here.
+
 ## Verification matrix
 
 Status of the three desktop targets plus the GPU path, as of `v0.10.9`. "CI" means the job in
@@ -147,6 +189,7 @@ done interactively on Linux.
 | Linux x86_64 (GCC 13) | **yes** (CI + local) | **yes** (CI + local) | **yes**, 33/33 (CI + local) | **yes** (local, GLFW demo) | **yes**, 44 frames (local, software renderer) | the development target |
 | Windows x64 (MSVC 2022) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | no GPU on the runner: builds the headless object-library path |
 | macOS arm64 (AppleClang, Xcode 26) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | MoltenVK instance flags and the Apple loader list are unit-tested; no Metal device available |
+| Android arm64 + x86_64 (NDK 26) | **yes** (CI, via Gradle) | **yes** (CI) | not run | **no device or emulator** | n/a | the APK is built and its structure verified with `aapt2`; nobody has launched it |
 | GPU (any platform) | — | — | — | — | — | there is no Vulkan ICD in this environment: every GPU pass is compile-verified, not executed |
 
 What CI does **not** prove, stated plainly: the runners have no GPU, and the Linux runner has no
@@ -186,5 +229,24 @@ can be read.
   the editor there, so interaction, frame pacing and driver behaviour on those platforms are unknown.
 - **The interactive demo in CI.** Neither runner has `glslc`/GLFW in the workflow's install step, so the
   GLFW demo target and the shader compile are still developer-machine-only.
-- **iOS/Android packaging** is a separate path (`DefoldPlatformBundler`, APK/IPA writers) and is not the
-  desktop story described here.
+- **A signed or store-ready mobile build.** Android is debug-signed and unpackaged for Play; iOS does not
+  build at all (no Xcode project, no provisioning).
+- **Launching the Android APK.** The workflow proves the package is well-formed, not that it runs.
+
+## Shipping: what a tag produces
+
+```bash
+git tag v0.10.9 && git push origin v0.10.9     # -> .github/workflows/release.yml
+```
+
+| Artifact | Built by | Contents |
+| --- | --- | --- |
+| `SakuraEngine-<ver>-Linux.tar.gz` | `cpack` (TGZ) on the Linux job | studio, CLI, `assets/`, `shaders/` when glslc ran, `$ORIGIN` RPATH |
+| `SakuraEngine-<ver>-win64.zip` | `cpack` (ZIP) on the Windows job | studio, CLI, `assets/`, the C++ runtime DLLs (`InstallRequiredSystemLibraries`) |
+| `SakuraEngine-<ver>-Darwin.zip` | `cpack` (ZIP) on the macOS job | `Sakura Studio.app`, CLI, `assets/` — **unsigned**, Gatekeeper will warn |
+| `app-debug.apk` | Gradle + NDK on the Android job | native activity library, assets, debug signature |
+| `SHA256SUMS.txt` | the `publish` job | checksums of everything above |
+
+Every push to a branch also uploads the same archives as workflow artifacts with 7-day retention, so a
+build can be downloaded without cutting a release. The Linux job unpacks its own archive elsewhere and
+runs `--platform-report` from it, which is the only way "the package works" stops being an assumption.

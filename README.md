@@ -11,10 +11,25 @@ without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 | | |
 | --- | --- |
 | **Version** | `0.10.9` |
-| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — all three configured, built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) |
-| **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.9 ALL tests passed` on all three platforms |
+| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) · Android arm64 APK built there too (never launched) |
+| **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.9 ALL tests passed` on all three desktop platforms |
 | **GPU** | No Vulkan ICD in the build environment: every shader is *compile-verified* (glslang) and mirrored by a tested CPU implementation. Nothing here has run on a device. |
 | **Code** | 56 headers · 61 implementation files · ~57 000 lines · 33 shaders · 44 rendered captures + a showcase GIF |
+
+## Get a build
+
+Every push publishes installable archives as workflow artifacts; a tag publishes a GitHub Release:
+
+| Platform | Artifact | Notes |
+| --- | --- | --- |
+| Linux x86_64 | `.tar.gz` | unpack anywhere, run `SakuraWalnutEditor`; assets travel with the binary |
+| Windows x64 | `.zip` | includes the C++ runtime DLLs; no installer, no registry keys |
+| macOS arm64 | `.zip` | `Sakura Studio.app`, unsigned — Gatekeeper warns until you codesign it |
+| Android | `.apk` (debug-signed) | installs, runs the CPU reference renderer; no Vulkan surface, and nobody has launched it on a device |
+
+```bash
+git tag v0.10.9 && git push origin v0.10.9   # rebuilds all four and attaches them to a release
+```
 
 ## What it is
 
@@ -107,6 +122,10 @@ The full, unflattering version — including what is only *tested* and what is n
 - **CI reaches the headless build, not the interactive demo.** The runners have no GPU, and the Linux
   runner has no `glslc`, so CI builds the object-library path and runs the full suite; the GLFW demo
   window and the SPIR-V shader compile are exercised only on a developer machine with the Vulkan SDK.
+- **Android is a build, not a verified app.** CI compiles the APK with the NDK, checks the manifest with
+  `aapt2` and confirms the native library and assets are inside. There is no emulator in the workflow and
+  no phone here, so nobody has watched it draw a frame. It is also the CPU renderer only: there is no
+  `VK_KHR_android_surface` path.
 - **The Windows and macOS rows are build-and-test facts, not play-tests.** Both platforms compile the
   engine, link the binaries and pass all 33 suites in CI. Nobody has launched the editor on either,
   because there is no GPU behind those runners.
@@ -171,7 +190,7 @@ Every frame ever rendered by this repository (44 captures): [`docs/GALLERY.md`](
 
 | Version | What landed |
 | --- | --- |
-| `0.10.9` | CI on three real platforms: GitHub Actions builds and tests Linux, Windows (MSVC) and macOS (AppleClang), and the portability work that made the Windows and macOS rows true |
+| `0.10.9` | Three platforms built and tested in CI, a first Android APK, and a release pipeline: CPack archives for Linux/Windows/macOS on every push, a GitHub Release on a `v*` tag, checksums included |
 | `0.10.8` | Platform layer: Windows/Linux/macOS presets, asset discovery, loader probing, deployment checklist, MoltenVK portability instance flags, bundles and packaging |
 | `0.10.7` | Volumetric clouds as a height-field march, caustics centred on their own mean, exact planar reflections |
 | `0.10.6` | Soft-particle second pass, a clocked anime sky (`animeSky`), a watertight 840-vertex sports car |
