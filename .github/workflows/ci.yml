@@ -55,7 +55,7 @@ jobs:
           set -o pipefail
           cmake --build --preset linux-release -j"$(nproc)" 2>&1 | tee build.log
 
-      - name: Test
+      - name: Test (bisect on failure)
         shell: bash
         run: ctest --preset linux-release --output-on-failure 2>&1 | tee test.log
 
@@ -90,9 +90,22 @@ jobs:
           set -o pipefail
           cmake --build --preset windows-msvc-release --parallel 2>&1 | tee build.log
 
-      - name: Test
+      - name: Test (bisect on failure)
         shell: bash
-        run: ctest --test-dir build/windows-msvc -C Release --output-on-failure 2>&1 | tee test.log
+        # The suite has been dying in process teardown on Windows: every test prints, then the process
+        # exits with 0xC0000409 and no message. Run it as a series of prefixes so the log itself says
+        # which test the crash belongs to (SAKURA_TEST_LIMIT stops the run after N tests).
+        run: |
+          exe=./build/windows-msvc/Release/sakura_core_tests.exe
+          {
+            echo "=== full run ==="
+            "$exe"; echo "full run exit: $?"
+            for n in 1 4 8 12 16 20 24 28 30 31 32 33; do
+              echo "=== prefix $n ==="
+              SAKURA_TEST_LIMIT=$n "$exe"; echo "prefix $n exit: $?"
+            done
+          } 2>&1 | tee test.log
+          grep -q "full run exit: 0" test.log
 
       - name: Platform report
         shell: bash
@@ -127,7 +140,7 @@ jobs:
           set -o pipefail
           cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)" 2>&1 | tee build.log
 
-      - name: Test
+      - name: Test (bisect on failure)
         shell: bash
         run: ctest --preset macos-arm64 --output-on-failure 2>&1 | tee test.log
 

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -353,7 +354,13 @@ void testVfxShaderGraphAudioLuaNetAndPackager() {
     snap.happyWeight = 0.88f;
     net.broadcastAvatarState(snap);
     net.sendRpcEvent("HelloFromClient");
-    net.pumpNetwork(1.0f / 60.0f);
+    // Loopback delivery is asynchronous. send() returning does not mean the datagram is in the peer's
+    // receive buffer yet -- macOS is happy to deliver a moment later -- so poll for it instead of
+    // assuming one pump is enough.
+    for (int attempt = 0; attempt < 200 && net.telemetry().packetsReceived < 2u; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        net.pumpNetwork(1.0f / 60.0f);
+    }
     require(net.telemetry().packetsReceived >= 2u, "UDP snapshot/RPC packet delivery failed");
     require(near(net.latestReplicatedState().happyWeight, 0.88f * 0.85f, 0.05f), "Avatar snapshot replication mismatch");
     net.stop();
@@ -5335,39 +5342,62 @@ int main() {
                 if (!ec) std::cout << "asset root: " << assets.string() << std::endl;
             }
         }
-        testMatrixAndQuatConventions();
-        testGeneratedSphereAndAnimeMeshes();
-        testDemoSceneAndGpuContracts();
-        testWickedAnimeSystems();
-        testECSAnimationAndRetargeting();
-        testVfxShaderGraphAudioLuaNetAndPackager();
-        testPhase3AdvancedVrmAndAnimeSuite();
-        testPhase4ProductionEngineSuite();
-        testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10();
-        testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline();
-        testV070PlayableGame1VerticalSliceAndDualBackendRmlUi();
-        testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio();
-        testV090HairCardsJiggleAndAdaptiveQuality();
-        testV091CjkSurveillanceSmtpTlsAndMobilePackaging();
-        testV092TextureImportAndGpuMemoryModel();
-        testV010UiArtDirection();
-        testV010DefoldContentAddressing();
-        testV010TextureUploadAndLiveUpdateMounts();
-        testV010ReliableUdpAndSnapshots();
-        testV010DeepeningSystems();
-        testV010PostProcessStack();
-        testV010SimulationAndEditorParity();
-        testV0102VulkanPostFxChainContract();
-        testV0102EnvironmentPassesContract();
-        testV0102VirtualTextureGpuSampling();
-        testV0102LightmapBakeUploadContract();
-        testV0103SurfaceLibraryContract();
-        testV0103ContentLayerShaderContract();
-        testV0104SimulationBindings();
-        testV0105ScreenSpaceEffects();
-        testV0106SkyAndCar();
-        testV0107Volumetrics();
-        testV0108Platforms();
+        // One table, so the suite can be run as a prefix. `SAKURA_TEST_LIMIT=n` stops after test n,
+        // which is how a crash during process teardown -- where no test name is printed and no
+        // handler fires -- gets pinned to the test that caused it.
+        struct Entry {
+            const char* name;
+            void (*fn)();
+        };
+        const Entry tests[] = {
+            {"MatrixAndQuatConventions", testMatrixAndQuatConventions},
+            {"GeneratedSphereAndAnimeMeshes", testGeneratedSphereAndAnimeMeshes},
+            {"DemoSceneAndGpuContracts", testDemoSceneAndGpuContracts},
+            {"WickedAnimeSystems", testWickedAnimeSystems},
+            {"ECSAnimationAndRetargeting", testECSAnimationAndRetargeting},
+            {"VfxShaderGraphAudioLuaNetAndPackager", testVfxShaderGraphAudioLuaNetAndPackager},
+            {"Phase3AdvancedVrmAndAnimeSuite", testPhase3AdvancedVrmAndAnimeSuite},
+            {"Phase4ProductionEngineSuite", testPhase4ProductionEngineSuite},
+            {"Part1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10", testPart1Vulkan13RhiDdgiPathTracerMeshletsCsmVrsHdr10},
+            {"Part2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline", testPart2StudioNodeGraphsRmlSuiteAndDeepAnimePipeline},
+            {"v070PlayableGame1VerticalSliceAndDualBackendRmlUi", testV070PlayableGame1VerticalSliceAndDualBackendRmlUi},
+            {"v080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio", testV080UrpShaderGraphSpriteVfxSunFlareGtaNpcCrashAndStudio},
+            {"v090HairCardsJiggleAndAdaptiveQuality", testV090HairCardsJiggleAndAdaptiveQuality},
+            {"v091CjkSurveillanceSmtpTlsAndMobilePackaging", testV091CjkSurveillanceSmtpTlsAndMobilePackaging},
+            {"v092TextureImportAndGpuMemoryModel", testV092TextureImportAndGpuMemoryModel},
+            {"v010UiArtDirection", testV010UiArtDirection},
+            {"v010DefoldContentAddressing", testV010DefoldContentAddressing},
+            {"v010TextureUploadAndLiveUpdateMounts", testV010TextureUploadAndLiveUpdateMounts},
+            {"v010ReliableUdpAndSnapshots", testV010ReliableUdpAndSnapshots},
+            {"v010DeepeningSystems", testV010DeepeningSystems},
+            {"v010PostProcessStack", testV010PostProcessStack},
+            {"v010SimulationAndEditorParity", testV010SimulationAndEditorParity},
+            {"v0102VulkanPostFxChainContract", testV0102VulkanPostFxChainContract},
+            {"v0102EnvironmentPassesContract", testV0102EnvironmentPassesContract},
+            {"v0102VirtualTextureGpuSampling", testV0102VirtualTextureGpuSampling},
+            {"v0102LightmapBakeUploadContract", testV0102LightmapBakeUploadContract},
+            {"v0103SurfaceLibraryContract", testV0103SurfaceLibraryContract},
+            {"v0103ContentLayerShaderContract", testV0103ContentLayerShaderContract},
+            {"v0104SimulationBindings", testV0104SimulationBindings},
+            {"v0105ScreenSpaceEffects", testV0105ScreenSpaceEffects},
+            {"v0106SkyAndCar", testV0106SkyAndCar},
+            {"v0107Volumetrics", testV0107Volumetrics},
+            {"v0108Platforms", testV0108Platforms}
+        };
+        std::size_t limit = sizeof(tests) / sizeof(tests[0]);
+        if (const char* limitEnv = std::getenv("SAKURA_TEST_LIMIT")) {
+            try {
+                limit = std::min<std::size_t>(limit, static_cast<std::size_t>(std::stoul(limitEnv)));
+            } catch (...) {
+                std::fputs("SAKURA_TEST_LIMIT is not a number; running everything\n", stderr);
+            }
+            std::cout << "SAKURA_TEST_LIMIT=" << limit << " of " << (sizeof(tests) / sizeof(tests[0]))
+                      << ": running a prefix" << std::endl;
+        }
+        for (std::size_t i = 0; i < limit; ++i) {
+            std::cout << "[" << (i + 1u) << "/" << limit << "] " << tests[i].name << std::endl;
+            tests[i].fn();
+        }
         std::atexit([] { std::fputs("all tests completed; running static destructors\n", stderr); std::fflush(stderr); });
         std::cout << "SakuraEngine v0.10.8 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
