@@ -329,6 +329,11 @@ jobs:
           exit 1
 
       - name: Boot, install, run, and read the log back
+        id: smoke
+        # The action runs the script and reports its own exit status, which has twice come back non-zero
+        # on a run whose script printed "=== smoke test passed ===". The next step decides from the
+        # evidence instead: a pass requires the marker the script writes only after its own assertions.
+        continue-on-error: true
         timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -343,6 +348,18 @@ jobs:
           # default image, and an lmkd kill is indistinguishable from a crash without the memory.
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 2048
           script: bash .github/scripts/android-smoke.sh
+
+      - name: Decide from the evidence, not the action's exit code
+        shell: bash
+        run: |
+          if grep -q "=== smoke test passed ===" emulator.log 2>/dev/null; then
+            echo "the smoke test reached its own pass marker"
+            grep -E "present path|survived|presenting through Vulkan" emulator.log || true
+            exit 0
+          fi
+          echo "the smoke test did not reach a pass"
+          tail -40 emulator.log 2>/dev/null || echo "(no emulator.log)"
+          exit 1
 
       - name: Publish what the emulator observed
         if: always()
