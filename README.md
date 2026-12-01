@@ -221,6 +221,7 @@ Every frame ever rendered by this repository (44 captures): [`docs/GALLERY.md`](
 
 | Version | What landed |
 | --- | --- |
+| `0.10.10` | A **game template** that is built, run and packaged on Linux, Windows and macOS in CI and shipped in the release; the APK installed and launched on an emulator (window-buffer default, opt-in Vulkan swapchain); desktop archives and checksums attached to the release |
 | `0.10.9` | Three platforms built and tested in CI, a first Android APK, and a release pipeline: CPack archives for Linux/Windows/macOS on every push, a GitHub Release on a `v*` tag, checksums included |
 | `0.10.8` | Platform layer: Windows/Linux/macOS presets, asset discovery, loader probing, deployment checklist, MoltenVK portability instance flags, bundles and packaging |
 | `0.10.7` | Volumetric clouds as a height-field march, caustics centred on their own mean, exact planar reflections |
