@@ -164,6 +164,12 @@ target_link_libraries(sakura_core PUBLIC
 if(UNIX)
     target_link_libraries(sakura_core PUBLIC m dl)
 endif()
+if(WIN32)
+    # Winsock2 is an imported library on Windows; the UDP transport (Networking / NetworkSession)
+    # will not link without it.
+    target_link_libraries(sakura_core PUBLIC ws2_32)
+    target_compile_definitions(sakura_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 target_compile_features(sakura_core PUBLIC cxx_std_20)
 sakura_apply_platform(sakura_core)
 if(SAKURA_STATIC_RUNTIME)

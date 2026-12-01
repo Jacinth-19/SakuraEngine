@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Post the tail of whatever log exists to the commit as a comment.
+#
+# Why: the run log lives behind results-receiver.actions.githubusercontent.com, which some
+# environments cannot reach at all. The commit comment comes from api.github.com and is readable
+# anywhere `gh` is, so a red run still tells you *why* it is red instead of just that it is.
+#
+# Usage: report-failure.sh <job-name>
+set -u
+
+job="${1:-ci}"
+repo="${GITHUB_REPOSITORY:?}"
+sha="${GITHUB_SHA:?}"
+token="${GITHUB_TOKEN:?}"
+
+log=""
+for candidate in build.log configure.log test.log shaders.log; do
+    if [ -f "$candidate" ]; then
+        log+=$'\n'"### $candidate"$'\n\n```\n'
+        log+="$(grep -E -i 'error|warning C|undefined reference|cannot find|FAILED|fatal' "$candidate" | tail -n 60)"
+        log+=$'\n```\n'
+    fi
+done
+
+if [ -z "${log//[$'\n' ]/}" ]; then
+    log=$'\nNo log files were produced — the failure happened before the first build command.\n'
+fi
+
+body=$(printf 'CI failure on **%s** for %s\n%s' "$job" "$sha" "$log" | head -c 60000)
+
+curl -sS -X POST \
+    -H "Authorization: Bearer ${token}" \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/${repo}/commits/${sha}/comments" \
+    -d "$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.dumps({"body": sys.stdin.read()}))')" \
+    > /dev/null || echo "could not post failure report"

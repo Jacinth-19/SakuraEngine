@@ -11,7 +11,7 @@
 
 #if defined(_WIN32)
 #include <winsock2.h>
-#include <ws2bth.h>
+#include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -22,6 +22,16 @@
 
 namespace sakura {
 namespace {
+
+#if defined(_WIN32)
+using SockLen = int;
+using NativeSocket = SOCKET;
+constexpr NativeSocket kInvalidNativeSocket = INVALID_SOCKET;
+#else
+using SockLen = socklen_t;
+using NativeSocket = int;
+constexpr NativeSocket kInvalidNativeSocket = -1;
+#endif
 
 constexpr std::uint8_t kMagic[4] = {'S', 'K', 'N', '1'};
 constexpr std::size_t kHeaderBytes = 22u;
@@ -137,13 +147,17 @@ bool RudpSession::open(std::uint16_t port) {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
 #endif
-    impl_->socket = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (impl_->socket == Impl::kInvalidSocket) return false;
+    impl_->socket = static_cast<NativeSocket>(::socket(AF_INET, SOCK_DGRAM, 0));
+    if (impl_->socket == kInvalidNativeSocket) return false;
     int reuse = 1;
+#if defined(_WIN32)
     ::setsockopt(impl_->socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-#if !defined(_WIN32)
+    u_long nonBlocking = 1;
+    ::ioctlsocket(impl_->socket, FIONBIO, &nonBlocking);
+#else
+    ::setsockopt(impl_->socket, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
     const int flags = ::fcntl(impl_->socket, F_GETFL, 0);
-    ::fcntl(impl_->socket, F_SETFL, flags | O_NONBLOCK);
+    if (flags >= 0) ::fcntl(impl_->socket, F_SETFL, flags | O_NONBLOCK);
 #endif
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -157,13 +171,13 @@ bool RudpSession::open(std::uint16_t port) {
 }
 
 void RudpSession::close() {
-    if (impl_->socket != Impl::kInvalidSocket) {
+    if (impl_->socket != kInvalidNativeSocket) {
 #if defined(_WIN32)
         ::closesocket(impl_->socket);
 #else
         ::close(impl_->socket);
 #endif
-        impl_->socket = Impl::kInvalidSocket;
+        impl_->socket = kInvalidNativeSocket;
     }
     impl_->outgoing.clear();
     impl_->assemblies.clear();
@@ -171,12 +185,12 @@ void RudpSession::close() {
     impl_->reliablePending.clear();
 }
 
-bool RudpSession::isOpen() const noexcept { return impl_->socket != Impl::kInvalidSocket; }
+bool RudpSession::isOpen() const noexcept { return impl_->socket != kInvalidNativeSocket; }
 
 std::uint16_t RudpSession::localPort() const noexcept {
-    if (impl_->socket == Impl::kInvalidSocket) return 0u;
+    if (impl_->socket == kInvalidNativeSocket) return 0u;
     sockaddr_in addr{};
-    socklen_t len = sizeof(addr);
+    SockLen len = sizeof(addr);
     if (::getsockname(impl_->socket, reinterpret_cast<sockaddr*>(&addr), &len) != 0) return 0u;
     return ntohs(addr.sin_port);
 }
@@ -283,7 +297,7 @@ void RudpSession::update(float deltaSeconds) {
     std::array<std::uint8_t, 2048> buffer{};
     while (true) {
         sockaddr_in from{};
-        socklen_t fromLen = sizeof(from);
+        SockLen fromLen = sizeof(from);
         const int received = static_cast<int>(::recvfrom(
             impl_->socket, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0,
             reinterpret_cast<sockaddr*>(&from), &fromLen));

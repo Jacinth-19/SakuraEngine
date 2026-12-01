@@ -1,16 +1,65 @@
 #include "sakura/engine/Networking.hpp"
 
 #include <algorithm>
-#include <arpa/inet.h>
 #include <cmath>
 #include <cstring>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <unistd.h>
+
+#if defined(_WIN32)
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    include <winsock2.h>
+#    include <ws2tcpip.h>
+using SocketLength = int;
+#else
+#    include <arpa/inet.h>
+#    include <fcntl.h>
+#    include <netinet/in.h>
+#    include <sys/select.h>
+#    include <sys/socket.h>
+#    include <unistd.h>
+using SocketLength = socklen_t;
+#endif
 
 namespace sakura {
+
+namespace {
+
+// Winsock needs a process-wide init before the first socket call and a matching cleanup; POSIX needs
+// nothing. Doing it once here keeps the rest of the file free of #ifdefs.
+bool ensureSocketRuntime() {
+#if defined(_WIN32)
+    static const bool initialised = [] {
+        WSADATA wsa{};
+        return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    }();
+    return initialised;
+#else
+    return true;
+#endif
+}
+
+#if defined(_WIN32)
+using NativeSocket = SOCKET;
+constexpr NativeSocket kNativeInvalid = INVALID_SOCKET;
+// Also winsock's socklen_t is `int`, POSIX's is its own type; SocketLength is picked above.
+#else
+using NativeSocket = int;
+constexpr NativeSocket kNativeInvalid = -1;
+#endif
+
+NativeSocket toNative(sakura::SocketHandle handle) { return static_cast<NativeSocket>(handle); }
+sakura::SocketHandle fromNative(NativeSocket handle) { return static_cast<sakura::SocketHandle>(handle); }
+
+void closeHandle(sakura::SocketHandle handle) {
+#if defined(_WIN32)
+    ::closesocket(static_cast<SOCKET>(handle));
+#else
+    ::close(handle);
+#endif
+}
+
+} // namespace
 
 NetworkSocket::~NetworkSocket() {
     close();
@@ -18,7 +67,7 @@ NetworkSocket::~NetworkSocket() {
 
 NetworkSocket::NetworkSocket(NetworkSocket&& other) noexcept
     : fd_(other.fd_), boundPort_(other.boundPort_) {
-    other.fd_ = -1;
+    other.fd_ = kInvalidHandle;
     other.boundPort_ = 0u;
 }
 
@@ -27,7 +76,7 @@ NetworkSocket& NetworkSocket::operator=(NetworkSocket&& other) noexcept {
         close();
         fd_ = other.fd_;
         boundPort_ = other.boundPort_;
-        other.fd_ = -1;
+        other.fd_ = kInvalidHandle;
         other.boundPort_ = 0u;
     }
     return *this;
@@ -35,33 +84,34 @@ NetworkSocket& NetworkSocket::operator=(NetworkSocket&& other) noexcept {
 
 bool NetworkSocket::create() {
     close();
-    fd_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (fd_ < 0) {
-        return false;
-    }
+    if (!ensureSocketRuntime()) return false;
+    const auto handle = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (handle == kNativeInvalid) return false;
+    fd_ = fromNative(handle);
+#if defined(_WIN32)
+    u_long nonBlocking = 1;
+    ::ioctlsocket(handle, FIONBIO, &nonBlocking);
+    int reuse = 1;
+    ::setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#else
     const int flags = ::fcntl(fd_, F_GETFL, 0);
-    if (flags >= 0) {
-        ::fcntl(fd_, F_SETFL, flags | O_NONBLOCK);
-    }
+    if (flags >= 0) ::fcntl(fd_, F_SETFL, flags | O_NONBLOCK);
     int reuse = 1;
     ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+#endif
     return true;
 }
 
 bool NetworkSocket::listenPort(std::uint16_t port) {
-    if (fd_ < 0 && !create()) {
-        return false;
-    }
+    if (!isValid() && !create()) return false;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(port);
-    if (::bind(fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
-        return false;
-    }
+    if (::bind(toNative(fd_), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) return false;
     sockaddr_in actual{};
-    socklen_t len = sizeof(actual);
-    if (::getsockname(fd_, reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
+    SocketLength len = sizeof(actual);
+    if (::getsockname(toNative(fd_), reinterpret_cast<sockaddr*>(&actual), &len) == 0) {
         boundPort_ = ntohs(actual.sin_port);
     } else {
         boundPort_ = port;
@@ -70,19 +120,24 @@ bool NetworkSocket::listenPort(std::uint16_t port) {
 }
 
 bool NetworkSocket::canReceive(long timeoutMicroseconds) const {
-    if (fd_ < 0) return false;
+    if (!isValid()) return false;
     fd_set readSet;
     FD_ZERO(&readSet);
-    FD_SET(fd_, &readSet);
+    FD_SET(toNative(fd_), &readSet);
     timeval tv{};
-    tv.tv_sec = timeoutMicroseconds / 1000000L;
-    tv.tv_usec = timeoutMicroseconds % 1000000L;
-    const int r = ::select(fd_ + 1, &readSet, nullptr, nullptr, &tv);
-    return r > 0 && FD_ISSET(fd_, &readSet);
+    tv.tv_sec = static_cast<long>(timeoutMicroseconds / 1000000L);
+    tv.tv_usec = static_cast<long>(timeoutMicroseconds % 1000000L);
+    // Winsock ignores the first argument of select(); POSIX needs the highest descriptor + 1.
+#if defined(_WIN32)
+    const int ready = ::select(0, &readSet, nullptr, nullptr, &tv);
+#else
+    const int ready = ::select(fd_ + 1, &readSet, nullptr, nullptr, &tv);
+#endif
+    return ready > 0 && FD_ISSET(toNative(fd_), &readSet) != 0;
 }
 
 bool NetworkSocket::send(const NetworkConnection& dest, const void* data, std::size_t size) const {
-    if (fd_ < 0 || data == nullptr || size == 0u) return false;
+    if (!isValid() || data == nullptr || size == 0u) return false;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(dest.port);
@@ -91,18 +146,19 @@ bool NetworkSocket::send(const NetworkConnection& dest, const void* data, std::s
                                  (static_cast<std::uint32_t>(dest.ipAddress[2]) << 8u) |
                                  static_cast<std::uint32_t>(dest.ipAddress[3]);
     addr.sin_addr.s_addr = htonl(ipHost);
-    const ssize_t sent = ::sendto(fd_, data, size, 0, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
-    return sent == static_cast<ssize_t>(size);
+    const auto buffer = static_cast<const char*>(data);
+    const auto sent = ::sendto(toNative(fd_), buffer, static_cast<int>(size), 0,
+                               reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+    return sent == static_cast<decltype(sent)>(size);
 }
 
 int NetworkSocket::receive(NetworkConnection& outSender, void* buffer, std::size_t maxBytes) const {
-    if (fd_ < 0 || buffer == nullptr || maxBytes == 0u) return -1;
+    if (!isValid() || buffer == nullptr || maxBytes == 0u) return -1;
     sockaddr_in sender{};
-    socklen_t slen = sizeof(sender);
-    const ssize_t got = ::recvfrom(fd_, buffer, maxBytes, 0, reinterpret_cast<sockaddr*>(&sender), &slen);
-    if (got <= 0) {
-        return 0;
-    }
+    SocketLength slen = sizeof(sender);
+    const auto got = ::recvfrom(toNative(fd_), static_cast<char*>(buffer), static_cast<int>(maxBytes), 0,
+                                reinterpret_cast<sockaddr*>(&sender), &slen);
+    if (got <= 0) return 0;
     const std::uint32_t ip = ntohl(sender.sin_addr.s_addr);
     outSender.ipAddress = {{
         static_cast<std::uint8_t>((ip >> 24u) & 0xFFu),
@@ -114,11 +170,10 @@ int NetworkSocket::receive(NetworkConnection& outSender, void* buffer, std::size
 }
 
 void NetworkSocket::close() {
-    if (fd_ >= 0) {
-        ::close(fd_);
-        fd_ = -1;
+    if (isValid()) {
+        closeHandle(fd_);
+        fd_ = kInvalidHandle;
     }
-    boundPort_ = 0u;
 }
 
 void PacketWriter::writeU8(std::uint8_t v) { buf_.push_back(v); }

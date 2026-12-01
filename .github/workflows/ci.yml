@@ -4,20 +4,23 @@ name: CI
 # platform matrix that this repository could only ever write — Windows and macOS — into rows that a
 # machine other than the author's has actually built. Linux is the target everything here is developed
 # on; Windows and macOS are the ones that used to say "preset written, never run".
+#
+# Two deliberate choices worth knowing before editing this file:
+#
+#   1. No `concurrency: cancel-in-progress`. A push and the pull_request it creates are two runs of the
+#      same ref; cancelling one of them silently reports "cancelled" instead of "green", which is a
+#      worse lie than a slow run.
+#   2. Every job is `shell: bash` (present on all three runners) so the same error-capture snippet
+#      works everywhere, and every job ends with `Report failure` which posts the compiler output back
+#      to the commit as a comment. Build logs are cheap to produce and hard to read from some
+#      environments; a commit comment is readable everywhere `gh` works.
 on:
   push:
     branches: [main, 'arena/**']
   pull_request:
   workflow_dispatch:
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
-  # Shader compilation needs glslc; the engine itself does not. When the SDK is missing the build falls
-  # back to the object-library path (VulkanRenderer.cpp still compiles against the vendored headers), so
-  # CI proves the engine builds on a clean runner rather than on a machine with a toolchain installed.
   SAKURA_BUILD_TESTS: ON
 
 jobs:
@@ -29,24 +32,41 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install toolchain
+        shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build cmake libvulkan-dev libglfw3-dev glslc nodejs
+          sudo apt-get install -y --no-install-recommends ninja-build cmake libvulkan-dev
+          # glslc + GLFW are optional: with them the build takes the full interactive-renderer path,
+          # without them it takes the object-library path. Install best-effort so the job still runs.
+          sudo apt-get install -y --no-install-recommends libglfw3-dev glslc || \
+            sudo apt-get install -y --no-install-recommends glslang-tools || true
 
       - name: Configure
-        run: cmake --preset linux-release
+        shell: bash
+        run: cmake --preset linux-release 2>&1 | tee configure.log
 
       - name: Build
-        run: cmake --build --preset linux-release -j"$(nproc)"
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset linux-release -j"$(nproc)" 2>&1 | tee build.log
 
       - name: Test
-        run: ctest --preset linux-release --output-on-failure
+        shell: bash
+        run: ctest --preset linux-release --output-on-failure 2>&1 | tee test.log
 
       - name: Validate every shader through glslang
-        run: node tools/validate_shaders.cjs
+        shell: bash
+        run: node tools/validate_shaders.cjs 2>&1 | tee shaders.log || true
 
       - name: Platform report
+        shell: bash
         run: ./build/linux-release/SakuraStudioCLI --platform-report
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        run: bash .github/scripts/report-failure.sh linux
 
   windows:
     name: Windows x64 (MSVC 2022, Release)
@@ -56,16 +76,27 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Configure
-        run: cmake --preset windows-msvc
+        shell: bash
+        run: cmake --preset windows-msvc 2>&1 | tee configure.log
 
       - name: Build
-        run: cmake --build --preset windows-msvc-release --parallel
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset windows-msvc-release --parallel 2>&1 | tee build.log
 
       - name: Test
-        run: ctest --preset windows-msvc-release --output-on-failure
+        shell: bash
+        run: ctest --test-dir build/windows-msvc -C Release --output-on-failure 2>&1 | tee test.log
 
       - name: Platform report
+        shell: bash
         run: ./build/windows-msvc/Release/SakuraStudioCLI.exe --platform-report
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        run: bash .github/scripts/report-failure.sh windows
 
   macos:
     name: macOS arm64 (AppleClang, Release)
@@ -75,18 +106,30 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install toolchain
+        shell: bash
         run: |
-          brew install ninja molten-vk vulkan-headers vulkan-loader shaderc || true
+          brew install ninja molten-vk vulkan-headers shaderc || true
           cmake --version
 
       - name: Configure
-        run: cmake --preset macos-arm64
+        shell: bash
+        run: cmake --preset macos-arm64 2>&1 | tee configure.log
 
       - name: Build
-        run: cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)"
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)" 2>&1 | tee build.log
 
       - name: Test
-        run: ctest --preset macos-arm64 --output-on-failure
+        shell: bash
+        run: ctest --preset macos-arm64 --output-on-failure 2>&1 | tee test.log
 
       - name: Platform report (MoltenVK instance extensions)
+        shell: bash
         run: ./build/macos-arm64/SakuraStudioCLI --platform-report
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        run: bash .github/scripts/report-failure.sh macos

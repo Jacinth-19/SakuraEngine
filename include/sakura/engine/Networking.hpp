@@ -10,6 +10,15 @@
 
 namespace sakura {
 
+#if defined(_WIN32)
+using SocketHandle = std::uintptr_t;
+inline constexpr SocketHandle kInvalidHandle = ~static_cast<SocketHandle>(0);
+#else
+using SocketHandle = int;
+inline constexpr SocketHandle kInvalidHandle = -1;
+#endif
+
+
 // Port of Wicked Engine's wi::network::Socket & Connection (real POSIX non-blocking UDP)
 struct NetworkConnection {
     std::array<std::uint8_t, 4> ipAddress{{127u, 0u, 0u, 1u}};
@@ -33,11 +42,13 @@ public:
     int receive(NetworkConnection& outSender, void* buffer, std::size_t maxBytes) const;
     void close();
 
-    bool isValid() const noexcept { return fd_ >= 0; }
+    bool isValid() const noexcept { return fd_ != kInvalidHandle; }
     std::uint16_t boundPort() const noexcept { return boundPort_; }
 
 private:
-    int fd_ = -1;
+    // A socket is an int on POSIX and a pointer-sized SOCKET on Windows, so the member cannot be an
+    // int: truncating a 64-bit handle is the classic way a Windows port "works" for four connections.
+    SocketHandle fd_ = kInvalidHandle;
     std::uint16_t boundPort_ = 0u;
 };
 
