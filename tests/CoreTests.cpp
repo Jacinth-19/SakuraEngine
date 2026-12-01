@@ -1,6 +1,11 @@
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#if defined(_MSC_VER)
+#include <crtdbg.h>
+#include <stdlib.h>
+#endif
 #include <unordered_map>
 
 #include "sakura/anime/AnimeDeepPipeline.hpp"
@@ -5295,6 +5300,20 @@ int main() {
     // A hard crash leaves no message at all -- the process just dies with a status code. These two
     // hooks make the difference between "terminate() was reached" and "the static destructors fell
     // over after the last test" visible in a CI log that cannot be attached to a debugger.
+#if defined(_MSC_VER)
+    // 0xC0000409 with no message is what the CRT produces when its *invalid parameter handler* fires
+    // (fclose on a dead FILE*, a bad locale, a secure-CRT range error). Unlike abort() or a failed
+    // assert, the default handler prints nothing at all, which makes the failure undiagnosable from a
+    // log. Name the function, file and line before killing the process.
+    _set_invalid_parameter_handler([](const wchar_t* expression, const wchar_t* function,
+                                      const wchar_t* file, unsigned int line, std::uintptr_t /*reserved*/) {
+        std::fprintf(stderr, "invalid parameter handler: function=%ls file=%ls line=%u expression=%ls\n",
+                     function != nullptr ? function : L"?", file != nullptr ? file : L"?", line,
+                     expression != nullptr ? expression : L"?");
+        std::fflush(stderr);
+        std::abort();
+    });
+#endif
     std::set_terminate([] {
         std::fputs("terminate handler reached\n", stderr);
         std::fflush(stderr);
