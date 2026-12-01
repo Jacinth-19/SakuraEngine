@@ -3616,13 +3616,24 @@ void testV010SimulationAndEditorParity() {
     require(water.centroid().y < startCentroid.y, "the fluid must fall under gravity");
     require(water.centroid().y > fluid.floorY, "the fluid must not sink through the floor");
 
-    SphFluid twin(216);
+    // Determinism: two instances built from the same seed and stepped the same number of times must
+    // agree exactly. The previous version compared `water` (which had already run 240 steps) against a
+    // fresh `twin`, so it was only ever passing because the settled particle happened to move less
+    // than the tolerance -- arm64 answered differently and said so.
+    SphFluid twinA(216);
+    SphFluid twinB(216);
     for (int i = 0; i < 60; ++i) {
-        water.step(1.0f / 60.0f, fluid);
-        twin.step(1.0f / 60.0f, fluid);
+        twinA.step(1.0f / 60.0f, fluid);
+        twinB.step(1.0f / 60.0f, fluid);
     }
-    require(near(water.positions().front().x, twin.positions().front().x, 1.0e-4f),
-            "the same seed must produce the same simulation (deterministic)");
+    require(twinA.positions().size() == twinB.positions().size(), "determinism: particle count drifted");
+    bool identical = true;
+    for (std::size_t i = 0; i < twinA.positions().size(); ++i) {
+        const Vec3& pa = twinA.positions()[i];
+        const Vec3& pb = twinB.positions()[i];
+        identical = identical && pa.x == pb.x && pa.y == pb.y && pa.z == pb.z;
+    }
+    require(identical, "the same seed must produce the same simulation (deterministic)");
 
     // ---------------- Vehicle ----------------
     VehicleDynamics car;
