@@ -162,10 +162,10 @@ jobs:
 
   macos:
     name: macOS arm64 (AppleClang, Release)
-    # Pinned, not `macos-latest`. The floating label was cancelled with zero steps on four consecutive
-    # pushes (GitHub never allocated a runner), and a pinned image is what the row is really about: one
-    # known Xcode, not whatever is newest this week.
-    runs-on: macos-14
+    # `macos-latest`, not a pinned `macos-14`: with the pin this job was cancelled with zero steps on
+    # every run (no runner allocated), while the release workflow -- which uses `macos-latest` -- ran the
+    # same build green. The floating label is what this repository actually gets.
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -404,7 +404,7 @@ jobs:
             binary: build/windows/Release/MinimalGame.exe
             package: build/windows/package/*.zip
           - name: macOS
-            os: macos-14
+            os: macos-latest
             preset: macos
             binary: build/macos/MinimalGame.app/Contents/MacOS/MinimalGame
             package: build/macos/package/*.zip
