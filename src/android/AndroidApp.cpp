@@ -153,7 +153,12 @@ void handleCommand(android_app* app, int32_t command) {
 
 } // namespace
 
-void android_main(android_app* app) {
+// extern "C" is load-bearing: this function is called by android_native_app_glue.c, which is C. Without
+// it the symbol is mangled, the shared library links anyway (undefined symbols are permitted in a
+// shared object), and at run time the glue's call has nothing to bind to -- the process starts, the
+// activity resumes, and android_main is never entered, with no crash and no log line. That is exactly
+// what the emulator did.
+extern "C" void android_main(android_app* app) {
     app_dummy();
     // First line out, before anything that can fail: if this never appears in logcat, the fault is in
     // loading the library or creating the activity, not in the engine.

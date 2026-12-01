@@ -63,7 +63,43 @@ run_once() {
     # No -W: a native activity that draws continuously does not always report "idle" to the launcher,
     # and waiting for that is how this step hung for an hour.
     timeout 40 adb shell am start -n "$PACKAGE/$ACTIVITY" 2>&1 | tee -a "$SUMMARY" || fail "$label: activity did not start"
-    sleep 20
+    # Liveness over time: "alive" at the end says nothing if it died and was restarted in between.
+    for t in 2 5 10 20; do
+        sleep $((t == 2 ? 2 : t == 5 ? 3 : t == 10 ? 5 : 10))
+        alive=$(timeout 20 adb shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r')
+        say "$label at ${t}s: ${alive:-dead}"
+    done
+    # A screenshot is the only unambiguous answer to "did it draw": 25 s of an engine meant to render at
+    # 30 fps looks different from an empty window.
+    timeout 40 adb exec-out screencap -p > "/tmp/${label}-screen.png" 2>/dev/null || true
+    say "$label screenshot bytes: $(wc -c < "/tmp/${label}-screen.png" 2>/dev/null || echo 0)"
+    if command -v python3 >/dev/null 2>&1 && [ -s "/tmp/${label}-screen.png" ]; then
+        python3 - "/tmp/${label}-screen.png" <<'PY' | tee -a "$SUMMARY"
+import sys, zlib, struct
+data = open(sys.argv[1], 'rb').read()
+if data[:8] != b'\x89PNG\r\n\x1a\n':
+    print('  screenshot: not a PNG')
+    raise SystemExit
+pos, idat, w, h = 8, b'', 0, 0
+while pos < len(data):
+    length = struct.unpack('>I', data[pos:pos+4])[0]
+    kind = data[pos+4:pos+8]
+    body = data[pos+8:pos+8+length]
+    if kind == b'IHDR':
+        w, h = struct.unpack('>II', body[:8])
+    elif kind == b'IDAT':
+        idat += body
+    pos += 12 + length
+raw = zlib.decompress(idat)
+stride = w * 4 + 1
+# Count distinct bytes in the first 200 rows: a uniform (blank) screen compresses to very few.
+sample = raw[:stride * min(h, 200)]
+print(f'  screenshot: {w}x{h}, {len(set(sample))} distinct byte values in the first rows, '
+      f'{len(data)} bytes on disk')
+PY
+    fi
+    echo "--- $label: any crash record for this package ---"
+    timeout 40 adb shell "dumpsys dropbox --print 2>/dev/null | grep -B3 -A20 'dev.sakura.engine' | head -40" || echo "(none)"
     # One capture, then filter locally: logcat's own -s filter was not applied by this image, and
     # taking only the first N matching lines threw the app's lines away behind boot noise.
     kill "$capture" 2>/dev/null || true

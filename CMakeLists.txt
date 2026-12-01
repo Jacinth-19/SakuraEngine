@@ -399,7 +399,10 @@ if(SAKURA_ANDROID_BUILD)
     # set before <vulkan/vulkan.h>/<volk.h>. Without it the surface path silently has no entry point.
     target_compile_definitions(sakura_android PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1)
     # The platform constructs the activity, so the entry point has to survive --gc-sections.
-    target_link_options(sakura_android PRIVATE "-u ANativeActivity_onCreate")
+    # Both of these are looked up by the platform/glue rather than referenced from here. Naming them as
+    # undefined makes the link fail if they are missing, instead of producing a library that only fails
+    # on a device.
+    target_link_options(sakura_android PRIVATE "-u ANativeActivity_onCreate" "-u android_main")
     message(STATUS "SakuraEngine: Android target sakura_android (ABI ${CMAKE_ANDROID_ARCH_ABI})")
 endif()
 

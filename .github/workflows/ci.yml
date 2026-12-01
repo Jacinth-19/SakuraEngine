@@ -265,6 +265,12 @@ jobs:
           echo "--- the library the manifest names is present ---"
           unzip -l "$apk" | grep -q "lib/arm64-v8a/libsakura_android.so"
           unzip -l "$apk" | grep -q "lib/x86_64/libsakura_android.so"
+          echo "--- un-callable entry points must not be exported ---"
+          # A mangled android_main links fine (shared objects may have undefined symbols) and then does
+          # nothing on a device. The build asserts the C names are exported, with debug symbols kept.
+          rm -rf /tmp/apkx && mkdir -p /tmp/apkx && unzip -q "$apk" "lib/arm64-v8a/*" -d /tmp/apkx
+          nm_bin=$(ls "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1)
+          "$nm_bin" -D --defined-only /tmp/apkx/lib/arm64-v8a/libsakura_android.so | grep -E " T (ANativeActivity_onCreate|android_main)$"
 
       - uses: actions/upload-artifact@v4
         with:
