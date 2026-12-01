@@ -45,15 +45,19 @@ run_once() {
     # and waiting for that is how this step hung for an hour.
     ADB shell am start -n "$PACKAGE/$ACTIVITY" || fail "$label: activity did not start"
     sleep 20
-    echo "--- $label: SakuraEngine log ---"
-    ADB logcat -d -s SakuraEngine:V | tail -60
-    echo "--- $label: full buffer, filtered for anything about this app ---"
-    ADB logcat -d 2>/dev/null | grep -E "sakura|AndroidRuntime|dlopen|UnsatisfiedLink|nativeLibrary|FATAL" | tail -60
+    echo "--- $label: SakuraEngine-tagged log ---"
+    ADB logcat -d -s SakuraEngine:V | grep -v "adb logcat" | tail -40
+    echo "--- $label: why did it die (AndroidRuntime / linker / crash) ---"
+    ADB logcat -d | grep -viE "ActivityManager|Late-enabling|Unquickening|Unexpected CPU variant|chatty" \
+        | grep -iE "androidruntime|fatal exception|dlopen|unsatisfiedlink|library|signal|abort|sakura" | head -60
     echo "--- $label: crash buffer ---"
-    ADB logcat -d -b crash | tail -80
+    ADB logcat -d -b crash | tail -40
+    echo "--- $label: dropbox (last app crash the system recorded) ---"
+    timeout 40 adb shell "dumpsys dropbox --print 2>/dev/null | tail -60" || true
+    echo "--- $label: which native library did the system pick ---"
+    timeout 30 adb shell "pm dump $PACKAGE 2>/dev/null | grep -iE 'primaryCpuAbi|nativeLibraryDir|codePath'" || true
     echo "--- $label: tombstones ---"
-    timeout 30 adb shell ls -t /data/tombstones 2>/dev/null | head -3
-    if timeout 30 adb shell "cat /data/tombstones/tombstone_00 2>/dev/null | head -40"; then :; fi
+    timeout 30 adb shell "ls -t /data/tombstones 2>/dev/null | head -3; cat /data/tombstones/tombstone_00 2>/dev/null | head -30" || true
     if timeout 20 adb shell pidof "$PACKAGE" >/dev/null 2>&1; then
         echo "$label: alive"
     else
