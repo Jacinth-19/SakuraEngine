@@ -1,0 +1,92 @@
+name: CI
+
+# The point of this workflow is not "does it compile on my machine": it is to turn the two rows of the
+# platform matrix that this repository could only ever write — Windows and macOS — into rows that a
+# machine other than the author's has actually built. Linux is the target everything here is developed
+# on; Windows and macOS are the ones that used to say "preset written, never run".
+on:
+  push:
+    branches: [main, 'arena/**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Shader compilation needs glslc; the engine itself does not. When the SDK is missing the build falls
+  # back to the object-library path (VulkanRenderer.cpp still compiles against the vendored headers), so
+  # CI proves the engine builds on a clean runner rather than on a machine with a toolchain installed.
+  SAKURA_BUILD_TESTS: ON
+
+jobs:
+  linux:
+    name: Linux x86_64 (GCC, Release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build cmake libvulkan-dev libglfw3-dev glslc nodejs
+
+      - name: Configure
+        run: cmake --preset linux-release
+
+      - name: Build
+        run: cmake --build --preset linux-release -j"$(nproc)"
+
+      - name: Test
+        run: ctest --preset linux-release --output-on-failure
+
+      - name: Validate every shader through glslang
+        run: node tools/validate_shaders.cjs
+
+      - name: Platform report
+        run: ./build/linux-release/SakuraStudioCLI --platform-report
+
+  windows:
+    name: Windows x64 (MSVC 2022, Release)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake --preset windows-msvc
+
+      - name: Build
+        run: cmake --build --preset windows-msvc-release --parallel
+
+      - name: Test
+        run: ctest --preset windows-msvc-release --output-on-failure
+
+      - name: Platform report
+        run: ./build/windows-msvc/Release/SakuraStudioCLI.exe --platform-report
+
+  macos:
+    name: macOS arm64 (AppleClang, Release)
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          brew install ninja molten-vk vulkan-headers vulkan-loader shaderc || true
+          cmake --version
+
+      - name: Configure
+        run: cmake --preset macos-arm64
+
+      - name: Build
+        run: cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)"
+
+      - name: Test
+        run: ctest --preset macos-arm64 --output-on-failure
+
+      - name: Platform report (MoltenVK instance extensions)
+        run: ./build/macos-arm64/SakuraStudioCLI --platform-report
