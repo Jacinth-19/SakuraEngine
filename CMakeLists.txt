@@ -19,6 +19,18 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Threads REQUIRED)
 
+# One C++ runtime for the whole tree. Vendored projects (Jolt in particular) default to the static
+# MSVC runtime, which produces objects that demand libcpmt.lib; linking those next to our /MD
+# objects is LNK2038 "RuntimeLibrary mismatch" at the very end of the build. Fix it before any
+# add_subdirectory so every target inherits the same choice.
+if(MSVC)
+    if(SAKURA_STATIC_RUNTIME)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    else()
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    endif()
+endif()
+
 # 1. Embedded Lua 5.4.7 VM (mirrors Wicked Engine's WickedEngine/LUA)
 file(GLOB SAKURA_LUA_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lua/*.c")
 add_library(sakura_lua STATIC ${SAKURA_LUA_SOURCES})
@@ -38,6 +50,12 @@ set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
 set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
 set(CPP_EXCEPTIONS_ENABLED ON CACHE BOOL "" FORCE)
 set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
+# Jolt's own Vulkan compute pipeline compiles HLSL with `dxc`, which only ships with the Vulkan SDK
+# (or a Windows DXC install). The engine never drives Jolt's GPU compute — physics here is CPU-side —
+# so requesting it only adds a build dependency that fails on any machine without dxc. CPU compute
+# stays available.
+set(JPH_USE_VK OFF CACHE BOOL "Jolt's Vulkan compute needs dxc; the engine uses CPU physics" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
 set_target_properties(Jolt PROPERTIES UNITY_BUILD ON)
 
