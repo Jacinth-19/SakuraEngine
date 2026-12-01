@@ -196,8 +196,12 @@ What CI now does, and what it still does not prove:
   every row if the device handed back a 16-bit `RGB_565` buffer. It now calls
   `ANativeWindow_setBuffersGeometry(..., WINDOW_FORMAT_RGBA_8888)`, converts to 565 when the locked buffer
   still reports that format, refuses formats it does not understand rather than writing into them, and logs
-  `window buffer WxH format= stride=` once per run. **Unverified**: the fix needs that logcat line back from
-  a device, and nobody here has one.
+  `window buffer WxH format= stride=` once per run, into logcat and into `sakura-boot.log`.
+  The CI emulator answers `window buffer 1920x1080 format=1 stride=1920` — `format=1` is `WINDOW_FORMAT_RGBA_8888`
+  with `stride == width`, the one case the old unconditional four-byte copy was right for, which is why the
+  emulator never showed the fault. **Unverified on hardware**: the fix needs the same line from the handset
+  (`adb shell run-as dev.sakura.engine cat files/sakura-boot.log | grep "window buffer"`), and nobody here
+  has a device.
 - **Not a store build, and not distributed through one.** A release APK needs a signing config; CI
   produces a debug-signed APK only.
 - **No iOS.** The IPA writer in `BinaryContainerWriter` is a container writer, not an Xcode build. iOS

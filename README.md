@@ -32,8 +32,19 @@ the window presents — the torii posts are there as vertical strips. The frame 
 shifted hues, a picture that reads as garbage. The renderer is not the suspect, because every capture above
 comes from the same code and is correct; the suspect is the window-buffer blit, which assumed a 32-bit
 surface. It now asks for `RGBA_8888`, converts when a device hands back `RGB_565` anyway, refuses formats it
-does not understand, and logs `window buffer WxH format= stride=` once per run. Until that line comes back
-from a device, the honest Android row is *launches and presents, does not draw correctly on this handset*.
+does not understand, and logs `window buffer WxH format= stride=` once per run, into logcat *and* into the
+app's own `sakura-boot.log`.
+
+The emulator answers `window buffer 1920x1080 format=1 stride=1920` — format 1 is `RGBA_8888`, the one case a
+four-byte copy was always right for, which is why this only ever broke on hardware. Waiting on a phone to
+answer the same question:
+
+```sh
+adb shell run-as dev.sakura.engine cat files/sakura-boot.log | grep "window buffer"
+```
+
+Until that line comes back, the honest Android row is *launches and presents, does not draw correctly on this
+handset*.
 
 ## Get a build
 
