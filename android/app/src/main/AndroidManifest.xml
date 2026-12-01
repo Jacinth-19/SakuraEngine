@@ -8,17 +8,17 @@
 
     <uses-feature android:glEsVersion="0x00030000" android:required="false" />
 
+    <!--
+      hardwareAccelerated is off on purpose. This app draws to the ANativeWindow itself (Vulkan
+      swapchain, or a locked buffer when there is no Vulkan driver); it never uses the
+      hardware-accelerated canvas. Leaving HWUI on makes the platform spin up a RenderThread with an
+      EGL context against the emulator's software GPU, which aborts the process before android_main is
+      ever entered (seen as FORTIFY: pthread_mutex_lock called on a destroyed mutex).
+    -->
     <application
         android:label="SakuraEngine"
         android:hasCode="false"
         android:allowBackup="false"
-        <!--
-          Off on purpose. This app draws to the ANativeWindow itself (Vulkan swapchain, or a locked
-          buffer when there is no Vulkan driver); it never uses the hardware-accelerated canvas.
-          Leaving HWUI on makes the platform spin up a RenderThread with an EGL context against the
-          emulator's software GPU, which aborts the process before android_main is ever entered --
-          observed as FORTIFY: pthread_mutex_lock called on a destroyed mutex in RenderThread.
-        -->
         android:hardwareAccelerated="false">
 
         <activity
