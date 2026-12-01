@@ -2710,9 +2710,12 @@ void testV010DefoldContentAddressing() {
     std::filesystem::create_directories(root + "/src/assets_core");
     std::filesystem::create_directories(root + "/src/assets/dialogue");
     {
-        std::ofstream core(root + "/src/assets_core/ui.rml");
+        // Binary mode matters: the bundler hashes the bytes on disk, and a text-mode ofstream on
+        // Windows rewrites "\n" to "\r\n", which makes the digest below mismatch for a reason that
+        // has nothing to do with the bundler.
+        std::ofstream core(root + "/src/assets_core/ui.rml", std::ios::binary);
         core << "<rml><head><title>probe</title></head><body></body></rml>\n";
-        std::ofstream live(root + "/src/assets/dialogue/act1.yaml");
+        std::ofstream live(root + "/src/assets/dialogue/act1.yaml", std::ios::binary);
         live << "nodes:\n  - id: open\n    text: \"The torii answers.\"\n";
     }
 
