@@ -54,13 +54,20 @@ run_once() {
     ADB logcat -b crash -c
     ADB shell am force-stop "$PACKAGE"
     sleep 2
+    # Capture from before the start, continuously. Dumping "the last 4000 lines" 20 s later caught only
+    # the ActivityManager restart flood on this image -- roughly one second of it -- and threw away the
+    # seconds that mattered.
+    timeout 45 adb logcat -v threadtime > "/tmp/${label}-live.txt" 2>&1 &
+    local capture=$!
+    sleep 1
     # No -W: a native activity that draws continuously does not always report "idle" to the launcher,
     # and waiting for that is how this step hung for an hour.
     timeout 40 adb shell am start -n "$PACKAGE/$ACTIVITY" 2>&1 | tee -a "$SUMMARY" || fail "$label: activity did not start"
     sleep 20
     # One capture, then filter locally: logcat's own -s filter was not applied by this image, and
     # taking only the first N matching lines threw the app's lines away behind boot noise.
-    ADB logcat -d -t 4000 > "/tmp/${label}-main.txt" 2>/dev/null || true
+    kill "$capture" 2>/dev/null || true
+    cp "/tmp/${label}-live.txt" "/tmp/${label}-main.txt" 2>/dev/null || : > "/tmp/${label}-main.txt"
     ADB logcat -d -b crash -t 200 > "/tmp/${label}-crash.txt" 2>/dev/null || true
 
     echo "--- $label: lines from this app ---"
@@ -76,8 +83,16 @@ run_once() {
     timeout 40 adb shell "dumpsys dropbox --print data_app_native_crash 2>/dev/null | tail -50" || true
     echo "--- $label: which native library did the system pick ---"
     timeout 30 adb shell "pm dump $PACKAGE 2>/dev/null | grep -iE 'primaryCpuAbi|nativeLibraryDir'" || true
+    pid=$(timeout 20 adb shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')
+    say "$label pid: ${pid:-none}"
+    say "$label adb uid: $(timeout 30 adb shell id 2>/dev/null | tr -d '\r')"
+    if [ -n "$pid" ]; then
+        say "$label libs mapped into the process: $(timeout 30 adb shell "grep -c sakura /proc/$pid/maps 2>/dev/null" | tr -d '\r')"
+        say "$label threads: $(timeout 30 adb shell "ls /proc/$pid/task 2>/dev/null | wc -l" | tr -d '\r')"
+    fi
+    say "$label device lib dir: $(timeout 30 adb shell "ls -l /data/app/*/*sakura*/lib/x86_64/ 2>&1 | head -3" | tr '\n' ' ')"
     echo "--- $label: the app's own boot log (drawn from its data dir, not logcat) ---"
-    bootlog=$(timeout 30 adb shell "run-as $PACKAGE cat files/sakura-boot.log 2>/dev/null")
+    bootlog=$(timeout 30 adb shell "cat /data/data/$PACKAGE/files/sakura-boot.log 2>/dev/null" | tr -d '\r')
     if [ -n "$bootlog" ]; then echo "$bootlog"; say "$label boot log: $(echo "$bootlog" | tr '\n' ' | ')";
     else echo "(no boot log)"; say "$label boot log: MISSING -- android_main did not run"; fi
     say "$label activity: $(timeout 30 adb shell "dumpsys activity activities 2>/dev/null | grep -i sakura | head -3" | tr '\n' ' ')"
