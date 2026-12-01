@@ -137,7 +137,7 @@ Without the hardened runtime plus notarisation, Gatekeeper blocks the app on any
 listed as a required item in `platform::deploymentChecklist()` on Apple builds.
 
 
-## Android (APK built in CI, never launched on a device)
+## Android (APK built in CI, installed and launched on an emulator in CI)
 
 Android is not a desktop build with a flag: there is no editor, no CLI, no ctest and no installer. The
 deliverable is one shared library inside an APK, and `CMakeLists.txt` says so explicitly — when
@@ -161,18 +161,34 @@ launch the native activity extracts `assets/` into `internalDataPath` and points
 because the engine's asset discovery is filesystem-based and an APK is not a filesystem.
 
 What the app does: runs `android_main` from `src/android/AndroidApp.cpp`, which renders the showcase rig
-with the **CPU reference renderer** at a reduced resolution, scales it into the `ANativeWindow` buffer and
-logs frame time to logcat, dropping the render scale when a frame costs more than 50 ms.
+with the **CPU reference renderer** at a reduced resolution and presents the frame. There are two present
+paths:
 
-What is honestly not there:
+| Path | What it is | Status |
+| --- | --- | --- |
+| Window buffer (**default**) | `ANativeWindow_lock` on the native window, rows copied in, scaled by a hand-written resample | runs; alive for the whole 25 s smoke run on the emulator |
+| Vulkan swapchain (`debug.sakura.present=vulkan`) | `VkSurfaceKHR` from the `ANativeWindow` via `VK_KHR_android_surface`, device chosen by present support, swapchain in the surface's own format, per-frame acquire → staging upload → `vkCmdCopyBufferToImage` → present, recreate on resize (`src/android/AndroidVulkanPresenter.cpp`) | surface and swapchain are created and frames are presented — the emulator logs `presenting through Vulkan: SwiftShader Device (Subzero)` — then the process dies with a SIGSEGV inside the upload after a few frames |
 
-- **No Vulkan surface.** There is no swapchain, no `VkSurfaceKHR` for `ANativeWindow`, no `VK_KHR_android_surface`
-  instance setup. The phone shows the software renderer. That is deliberate — a phone frame cannot look
-  better than the captures, and the captures come from the same code.
-- **No device has run it.** CI builds the APK and verifies it with `aapt2 dump badging` and `unzip -l`
-  (the manifest parses, the library the manifest names is inside, the assets are packed). There is no
-  emulator in the workflow and no phone attached to this sandbox, so "it installs and draws" is **not**
-  a verified claim.
+The Vulkan path is therefore **opt-in**, and this document does not claim it is stable. The crash is
+recorded in CI on every run (fault address, symbolized frame, tombstone) rather than hidden or retried
+away; it faults at `VulkanPresenter::present` in a four-byte `memmove`, at the same address every time,
+and it is a defect in that presenter — not a missing driver. What the Vulkan work does prove is the part
+that had never existed here: a real `VkSurfaceKHR` from an `ANativeWindow`, a device selected by present
+support, and a swapchain whose images are written from the renderer's output.
+
+Either way the pixels come from the CPU reference renderer: **the GPU/GLSL pipeline is not ported to
+Android**, so a phone frame cannot look better than the captures, and the captures come from the same code.
+
+What CI now does, and what it still does not prove:
+
+- **The APK is installed and launched.** The `android-emulator` job boots an API 30 x86_64 AVD with KVM and
+  SwiftShader, installs `app-debug.apk`, starts the native activity twice (default, then Vulkan) and
+  asserts three things: `android_main` was entered, the engine logged its platform line, and a present path
+  was recorded. The evidence — the app's own boot log, logcat, ActivityManager's exit reason for any dead
+  process, and both screenshots — is posted as a commit comment and uploaded as an artifact on every run.
+- **Not a physical device.** SwiftShader is a software Vulkan implementation; the default path is what runs
+  on a phone, and the Vulkan path is unproven on real drivers.
+- **Not a store build.** A release APK needs a signing config; CI produces a debug-signed APK only.
 - **No store distribution.** A release APK needs a signing config; CI produces a debug-signed APK only.
 - **No iOS.** The IPA writer in `BinaryContainerWriter` is a container writer, not an Xcode build. iOS
   needs `CMAKE_SYSTEM_NAME=iOS`, a bundle, provisioning profiles and a Mac with Xcode — none of which
@@ -189,7 +205,7 @@ done interactively on Linux.
 | Linux x86_64 (GCC 13) | **yes** (CI + local) | **yes** (CI + local) | **yes**, 33/33 (CI + local) | **yes** (local, GLFW demo) | **yes**, 44 frames (local, software renderer) | the development target |
 | Windows x64 (MSVC 2022) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | no GPU on the runner: builds the headless object-library path |
 | macOS arm64 (AppleClang, Xcode 26) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | MoltenVK instance flags and the Apple loader list are unit-tested; no Metal device available |
-| Android arm64 + x86_64 (NDK 26) | **yes** (CI, via Gradle) | **yes** (CI) | not run | **no device or emulator** | n/a | the APK is built and its structure verified with `aapt2`; nobody has launched it |
+| Android arm64 + x86_64 (NDK 26) | **yes** (CI, via Gradle) | **yes** (CI) | not run | **yes**, emulator (CI) | **yes**, screenshot artifact | the APK installs, launches and presents through the window buffer for 25 s; the opt-in Vulkan swapchain presents too, then crashes — recorded each run |
 | GPU (any platform) | — | — | — | — | — | there is no Vulkan ICD in this environment: every GPU pass is compile-verified, not executed |
 
 What CI does **not** prove, stated plainly: the runners have no GPU, and the Linux runner has no
@@ -231,7 +247,8 @@ can be read.
   GLFW demo target and the shader compile are still developer-machine-only.
 - **A signed or store-ready mobile build.** Android is debug-signed and unpackaged for Play; iOS does not
   build at all (no Xcode project, no provisioning).
-- **Launching the Android APK.** The workflow proves the package is well-formed, not that it runs.
+- **A stable Vulkan path on Android.** The swapchain presents and then crashes inside its upload; the
+  shipped default is the window-buffer blit. See the Android section above.
 
 ## Shipping: what a tag produces
 

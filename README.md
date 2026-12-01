@@ -11,7 +11,7 @@ without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 | | |
 | --- | --- |
 | **Version** | `0.10.9` |
-| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) · Android arm64 APK built there too (never launched) |
+| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) · Android APK built, installed and launched on an emulator there too |
 | **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.9 ALL tests passed` on all three desktop platforms |
 | **GPU** | No Vulkan ICD in the build environment: every shader is *compile-verified* (glslang) and mirrored by a tested CPU implementation. Nothing here has run on a device. |
 | **Code** | 56 headers · 61 implementation files · ~57 000 lines · 33 shaders · 44 rendered captures + a showcase GIF |
@@ -27,7 +27,7 @@ archives as workflow artifacts (7-day retention):
 | Linux x86_64 | `.tar.gz` | unpack anywhere, run `SakuraWalnutEditor`; assets travel with the binary |
 | Windows x64 | `.zip` | includes the C++ runtime DLLs; no installer, no registry keys |
 | macOS arm64 | `.zip` | `Sakura Studio.app`, unsigned — Gatekeeper warns until you codesign it |
-| Android | `.apk` (debug-signed) | installs, runs the CPU reference renderer; no Vulkan surface, and nobody has launched it on a device |
+| Android | `.apk` (debug-signed) | installs and runs on an emulator in CI: CPU reference renderer presented through the native window; the opt-in Vulkan swapchain creates a real `VkSurfaceKHR` and presents, then crashes (see below) |
 
 ```bash
 git tag v0.10.9 && git push origin v0.10.9   # rebuilds all four and attaches them to a release
@@ -124,10 +124,17 @@ The full, unflattering version — including what is only *tested* and what is n
 - **CI reaches the headless build, not the interactive demo.** The runners have no GPU, and the Linux
   runner has no `glslc`, so CI builds the object-library path and runs the full suite; the GLFW demo
   window and the SPIR-V shader compile are exercised only on a developer machine with the Vulkan SDK.
-- **Android is a build, not a verified app.** CI compiles the APK with the NDK, checks the manifest with
-  `aapt2` and confirms the native library and assets are inside. There is no emulator in the workflow and
-  no phone here, so nobody has watched it draw a frame. It is also the CPU renderer only: there is no
-  `VK_KHR_android_surface` path.
+- **Android runs on an emulator, not a phone.** The `android-emulator` job boots an API 30 x86_64 AVD,
+  installs the APK, starts the native activity and asserts that `android_main` ran, that the engine logged
+  its platform line and that a present path was recorded; it posts the evidence (the app's boot log,
+  logcat, ActivityManager's exit reason and screenshots) as a commit comment. That is a software GPU
+  (SwiftShader), not a handset.
+- **The Android Vulkan path is not stable.** `src/android/AndroidVulkanPresenter.cpp` creates a
+  `VkSurfaceKHR` from the `ANativeWindow`, picks a device by present support and runs a swapchain; on the
+  emulator it logs `presenting through Vulkan: SwiftShader Device (Subzero)` and then dies with a SIGSEGV
+  inside the upload after a few frames. It is therefore opt-in (`adb shell setprop debug.sakura.present
+  vulkan`), the shipped default is the window-buffer blit, and the crash is recorded on every run rather
+  than retried away. The GPU/GLSL renderer is still not ported to Android at all.
 - **The Windows and macOS rows are build-and-test facts, not play-tests.** Both platforms compile the
   engine, link the binaries and pass all 33 suites in CI. Nobody has launched the editor on either,
   because there is no GPU behind those runners.

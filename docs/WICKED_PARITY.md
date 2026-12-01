@@ -695,10 +695,16 @@ handler had to be excluded. The APK then built and packaged on the first try aft
 
 What is not true here:
 
-- **Nobody has launched the APK.** CI has no emulator and no device. The claim is "it builds, the package
-  is well-formed, the library the manifest names is inside" — not "it runs".
-- **There is no Vulkan surface on Android.** No `VK_KHR_android_surface`, no swapchain, no Android
-  swapchain images. The phone would show the CPU reference renderer.
+- **The APK runs on an emulator, not a handset.** CI boots an API 30 x86_64 AVD with KVM and SwiftShader,
+  installs the APK, starts the native activity and asserts that `android_main` ran, the platform line was
+  logged and a present path was recorded; the app's own boot log, logcat, exit reasons and screenshots are
+  posted as a commit comment. A software GPU is not a phone.
+- **The Android Vulkan surface exists but is not stable.** `src/android/AndroidVulkanPresenter.cpp`
+  creates a `VkSurfaceKHR` from the `ANativeWindow` (`VK_KHR_android_surface`), selects a device and queue
+  family by present support, and presents the CPU frame through a swapchain; on the CI emulator it logs
+  `presenting through Vulkan: SwiftShader Device (Subzero)` and then dies with a SIGSEGV inside its upload,
+  so it is opt-in and the window-buffer blit is the default. What has *not* changed: the GPU/GLSL renderer
+  is not ported to Android, so the phone still shows the software frame.
 - **No iOS build at all.** The IPA writer is a container writer; iOS needs `CMAKE_SYSTEM_NAME=iOS`, an
   Xcode toolchain, provisioning profiles and a signing identity.
 - **Nothing is signed for distribution**, on any platform: debug keystore on Android, unsigned `.app` on
