@@ -7,7 +7,16 @@
 #include <string>
 #include <vector>
 
-#include <vulkan/vulkan.h>
+// volk must be the first Vulkan header: it redefines the entry points as function pointers, so a
+// <vulkan/vulkan.h> that came first (with prototypes) makes every one of them a "redefinition as
+// different kind of symbol". This header is included before anything else Vulkan-ish for that reason.
+#ifndef VK_USE_PLATFORM_ANDROID_KHR
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <volk.h>
 
 struct ANativeWindow;
 

@@ -14,15 +14,6 @@
 
 #include "AndroidVulkanPresenter.hpp"
 
-#ifndef VK_USE_PLATFORM_ANDROID_KHR
-#define VK_USE_PLATFORM_ANDROID_KHR
-#endif
-#ifndef VK_NO_PROTOTYPES
-#define VK_NO_PROTOTYPES
-#endif
-
-#include <volk.h>
-
 #include <android/native_window.h>
 
 #include <algorithm>
