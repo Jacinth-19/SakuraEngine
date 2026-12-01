@@ -276,7 +276,7 @@ can be read.
 ## Shipping: what a tag produces
 
 ```bash
-git tag v0.10.9 && git push origin v0.10.9     # -> .github/workflows/release.yml
+git tag v0.10.10 && git push origin v0.10.10   # -> .github/workflows/release.yml
 ```
 
 | Artifact | Built by | Contents |
@@ -284,9 +284,16 @@ git tag v0.10.9 && git push origin v0.10.9     # -> .github/workflows/release.ym
 | `SakuraEngine-<ver>-Linux.tar.gz` | `cpack` (TGZ) on the Linux job | studio, CLI, `assets/`, `shaders/` when glslc ran, `$ORIGIN` RPATH |
 | `SakuraEngine-<ver>-win64.zip` | `cpack` (ZIP) on the Windows job | studio, CLI, `assets/`, the C++ runtime DLLs (`InstallRequiredSystemLibraries`) |
 | `SakuraEngine-<ver>-Darwin.zip` | `cpack` (ZIP) on the macOS job | `Sakura Studio.app`, CLI, `assets/` — **unsigned**, Gatekeeper will warn |
-| `app-debug.apk` | Gradle + NDK on the Android job | native activity library, assets, debug signature |
+| `SakuraEngine-v<ver>-android-debug.apk` | Gradle + NDK on the Android job | native activity library, assets, debug signature |
+| `SakuraEngine-<ver>-template.zip` | the `template` job | the game template source plus `HOW_TO_USE.txt`; no binaries, because the point is `cmake --preset` on your machine |
 | `SHA256SUMS.txt` | the `publish` job | checksums of everything above |
+
+`v0.10.10` published exactly that set:
+`Linux.tar.gz` 53 343 823 B · `win64.zip` 23 738 136 B · `Darwin.zip` 24 292 498 B ·
+`android-debug.apk` 28 351 317 B · `template.zip` 12 122 B · `SHA256SUMS.txt` 501 B.
 
 Every push to a branch also uploads the same archives as workflow artifacts with 7-day retention, so a
 build can be downloaded without cutting a release. The Linux job unpacks its own archive elsewhere and
-runs `--platform-report` from it, which is the only way "the package works" stops being an assumption.
+runs `--platform-report` from it, which is the only way "the package works" stops being an assumption. The
+template job does the same for a game: it packages the template, extracts the archive into `/tmp`, runs the
+extracted binary there, and requires the PNG it writes to exist.
