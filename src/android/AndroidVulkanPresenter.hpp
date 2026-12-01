@@ -67,7 +67,13 @@ private:
     std::vector<VkImageView> imageViews_;
     VkCommandPool commandPool_{VK_NULL_HANDLE};
     VkCommandBuffer commandBuffer_{VK_NULL_HANDLE};
+    // One frame in flight. The fence covers the submitted work; the semaphores carry "image is ready"
+    // from acquire to the copy and "rendering is done" from the submit to the present. Using the fence
+    // for both acquire and submit (as an earlier version did) hands the next frame an already-signalled
+    // fence, which is undefined behaviour and aborts SwiftShader outright.
     VkFence fence_{VK_NULL_HANDLE};
+    VkSemaphore imageAvailable_{VK_NULL_HANDLE};
+    VkSemaphore renderFinished_{VK_NULL_HANDLE};
     VkBuffer stagingBuffer_{VK_NULL_HANDLE};
     VkDeviceMemory stagingMemory_{VK_NULL_HANDLE};
     std::size_t stagingCapacity_{0};

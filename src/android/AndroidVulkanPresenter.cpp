@@ -60,6 +60,8 @@ void VulkanPresenter::shutdown() {
         if (stagingMemory_ != VK_NULL_HANDLE) vkFreeMemory(device_, stagingMemory_, nullptr);
         if (commandPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, commandPool_, nullptr);
         if (fence_ != VK_NULL_HANDLE) vkDestroyFence(device_, fence_, nullptr);
+        if (imageAvailable_ != VK_NULL_HANDLE) vkDestroySemaphore(device_, imageAvailable_, nullptr);
+        if (renderFinished_ != VK_NULL_HANDLE) vkDestroySemaphore(device_, renderFinished_, nullptr);
         vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE;
         physicalDevice_ = VK_NULL_HANDLE;
@@ -68,6 +70,8 @@ void VulkanPresenter::shutdown() {
         stagingBuffer_ = VK_NULL_HANDLE;
         stagingMemory_ = VK_NULL_HANDLE;
         fence_ = VK_NULL_HANDLE;
+        imageAvailable_ = VK_NULL_HANDLE;
+        renderFinished_ = VK_NULL_HANDLE;
         commandPool_ = VK_NULL_HANDLE;
         stagingCapacity_ = 0;
         deviceName_.clear();
@@ -209,10 +213,20 @@ bool VulkanPresenter::init(ANativeWindow* window) {
     result = vkAllocateCommandBuffers(device_, &bufferInfo, &commandBuffer_);
     if (result != VK_SUCCESS) return fail("vkAllocateCommandBuffers: " + describe(result));
 
+    // Signalled, so the first frame's wait returns immediately instead of waiting on work that was
+    // never submitted.
     VkFenceCreateInfo fenceInfo{};
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     result = vkCreateFence(device_, &fenceInfo, nullptr, &fence_);
     if (result != VK_SUCCESS) return fail("vkCreateFence: " + describe(result));
+
+    VkSemaphoreCreateInfo semaphoreInfo{};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    result = vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &imageAvailable_);
+    if (result != VK_SUCCESS) return fail("vkCreateSemaphore: " + describe(result));
+    result = vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &renderFinished_);
+    if (result != VK_SUCCESS) return fail("vkCreateSemaphore: " + describe(result));
 
     if (!createSwapchain()) return false;
     initialized_ = true;
@@ -344,14 +358,18 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
     if (!initialized_ || image.pixels.empty()) return false;
     if (device_ == VK_NULL_HANDLE) return false;
 
+    // Wait for the previous frame before touching anything it might still be using.
+    if (vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
+
     std::uint32_t imageIndex = 0;
-    VkResult result = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, VK_NULL_HANDLE, fence_, &imageIndex);
+    VkResult result = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, imageAvailable_, VK_NULL_HANDLE, &imageIndex);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+        vkDeviceWaitIdle(device_);
         destroySwapchain();
         return createSwapchain();
     }
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return false;
-    vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
+    // The fence is still signalled from the previous frame; only now is it safe to reuse.
     vkResetFences(device_, 1, &fence_);
 
     // Upload the CPU frame, scaled to the swapchain extent, into the staging buffer.
@@ -419,15 +437,22 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
 
     if (vkEndCommandBuffer(commandBuffer_) != VK_SUCCESS) return false;
 
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.waitSemaphoreCount = 1;
+    submitInfo.pWaitSemaphores = &imageAvailable_;
+    submitInfo.pWaitDstStageMask = &waitStage;
+    submitInfo.signalSemaphoreCount = 1;
+    submitInfo.pSignalSemaphores = &renderFinished_;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer_;
     if (vkQueueSubmit(queue_, 1, &submitInfo, fence_) != VK_SUCCESS) return false;
 
     VkPresentInfoKHR presentInfo{};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    presentInfo.waitSemaphoreCount = 0;
+    presentInfo.waitSemaphoreCount = 1;
+    presentInfo.pWaitSemaphores = &renderFinished_;
     presentInfo.swapchainCount = 1;
     presentInfo.pSwapchains = &swapchain_;
     presentInfo.pImageIndices = &imageIndex;
@@ -435,6 +460,22 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
         vkDeviceWaitIdle(device_);
         destroySwapchain();
+        // A present that did not happen leaves renderFinished_ signalled, and signalling an already
+        // signalled semaphore is a validation error (and a hang on some drivers). Recreate the pair.
+        if (renderFinished_ != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device_, renderFinished_, nullptr);
+            renderFinished_ = VK_NULL_HANDLE;
+        }
+        if (imageAvailable_ != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device_, imageAvailable_, nullptr);
+            imageAvailable_ = VK_NULL_HANDLE;
+        }
+        VkSemaphoreCreateInfo semaphoreInfo{};
+        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        if (vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &imageAvailable_) != VK_SUCCESS ||
+            vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &renderFinished_) != VK_SUCCESS) {
+            return fail("recreating the frame semaphores failed");
+        }
         return createSwapchain();
     }
     return result == VK_SUCCESS;
