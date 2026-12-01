@@ -23,6 +23,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Android")
     set(SAKURA_BUILD_TESTS OFF)
     set(SAKURA_ENABLE_PACKAGING OFF)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    # volk defines its Android-surface entry point in the translation unit that carries
+    # VOLK_IMPLEMENTATION, and only when this macro is visible there. Setting it per-target would leave
+    # vkCreateAndroidSurfaceKHR undefined at link time, so it is set for the whole Android build.
+    add_compile_definitions(VK_USE_PLATFORM_ANDROID_KHR=1)
     message(STATUS "SakuraEngine: Android build -- engine core + native activity, desktop apps off")
 endif()
 
@@ -384,12 +388,16 @@ if(SAKURA_ANDROID_BUILD)
     endif()
     add_library(sakura_android SHARED
         src/android/AndroidApp.cpp
+        src/android/AndroidVulkanPresenter.cpp
         "${SAKURA_NDK_ROOT}/sources/android/native_app_glue/android_native_app_glue.c")
     target_include_directories(sakura_android PRIVATE
         "${SAKURA_NDK_ROOT}/sources/android/native_app_glue"
         "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(sakura_android PRIVATE sakura_core android log)
     target_compile_features(sakura_android PRIVATE cxx_std_20)
+    # vkCreateAndroidSurfaceKHR and VkAndroidSurfaceCreateInfoKHR only exist when the platform macro is
+    # set before <vulkan/vulkan.h>/<volk.h>. Without it the surface path silently has no entry point.
+    target_compile_definitions(sakura_android PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1)
     # The platform constructs the activity, so the entry point has to survive --gc-sections.
     target_link_options(sakura_android PRIVATE "-u ANativeActivity_onCreate")
     message(STATUS "SakuraEngine: Android target sakura_android (ABI ${CMAKE_ANDROID_ARCH_ABI})")

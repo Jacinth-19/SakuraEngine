@@ -15,10 +15,14 @@ token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 if [ -z "$token" ]; then echo "no token available for the failure report"; exit 0; fi
 
 log=""
-for candidate in build.log configure.log test.log shaders.log apk-build.log package.log release.log; do
+for candidate in build.log configure.log test.log shaders.log apk-build.log package.log release.log emulator.log; do
     if [ -f "$candidate" ]; then
         log+=$'\n'"### $candidate"$'\n\n```\n'
-        log+="$(grep -E -i 'error|warning C|undefined reference|cannot find|FAILED|fatal' "$candidate" | tail -n 60)"
+        if [ "$candidate" = "emulator.log" ]; then
+            log+="$(grep -E 'SakuraEngine|FATAL|AndroidRuntime' "$candidate" | tail -n 80)"
+        else
+            log+="$(grep -E -i 'error|warning C|undefined reference|cannot find|FAILED|fatal' "$candidate" | tail -n 60)"
+        fi
         log+=$'\n```\n'
         # The grep can miss the interesting line when the compiler words it differently; the raw
         # tail costs nothing and is often the thing that actually explains the failure.

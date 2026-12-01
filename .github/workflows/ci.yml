@@ -269,3 +269,79 @@ jobs:
         shell: bash
         continue-on-error: true
         run: bash .github/scripts/report-failure.sh android
+
+  android-emulator:
+    name: Android emulator smoke test (x86_64, API 30)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        shell: bash
+        run: |
+          # The emulator is unusable without hardware acceleration; the runner exposes /dev/kvm but the
+          # device node is root-only unless this rule is installed.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || echo "no /dev/kvm: the emulator will be software-emulated and slow"
+
+      - name: Install Gradle
+        shell: bash
+        run: |
+          curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          sudo unzip -q /tmp/gradle.zip -d /opt
+          sudo ln -sf /opt/gradle-8.7/bin/gradle /usr/local/bin/gradle
+          gradle --version | head -3
+
+      - name: Build the APK
+        shell: bash
+        run: |
+          set -o pipefail
+          cd android && gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log
+
+      - name: Boot, install, run, and read the log back
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: |
+            set -x
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            adb logcat -c
+            adb shell am start -W -n dev.sakura.engine/android.app.NativeActivity
+            sleep 45
+            adb logcat -d > emulator.log
+            echo "--- SakuraEngine logcat ---"
+            adb logcat -d -s SakuraEngine:I | tail -40
+            echo "--- which present path ---"
+            adb logcat -d -s SakuraEngine:I | grep -E "presenting through Vulkan|falling back to the window buffer" || true
+            echo "--- is it still alive ---"
+            adb shell pidof dev.sakura.engine || echo "process is gone"
+            echo "--- assertions ---"
+            # 1. The engine started on the device, not just in the APK.
+            adb logcat -d -s SakuraEngine:I | grep -q "SakuraEngine on Android"
+            # 2. It picked a presentation path and said which.
+            adb logcat -d -s SakuraEngine:I | grep -qE "presenting through Vulkan|falling back to the window buffer"
+            # 3. It did not crash in the first 45 seconds.
+            test -n "$(adb shell pidof dev.sakura.engine)" || { echo "process died"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-emulator-logcat
+          path: emulator.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh android-emulator

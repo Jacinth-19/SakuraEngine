@@ -24,6 +24,8 @@
 #include <thread>
 #include <vector>
 
+#include "AndroidVulkanPresenter.hpp"
+
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/platform/Platform.hpp"
 #include "sakura/renderer/SoftwareRenderer.hpp"
@@ -152,6 +154,13 @@ void android_main(android_app* app) {
     sakura::anime::WickedAnimeRig rig = sakura::anime::WickedAnimeRig::createShowcase();
     sakura::renderer::SoftwareRenderer renderer;
 
+    // Presentation: Vulkan surface + swapchain when the device has a driver for it, otherwise the
+    // ANativeWindow buffer path. The choice is logged, so a smoke test can tell which one ran rather
+    // than assuming.
+    sakura::android::VulkanPresenter vulkan;
+    bool useVulkan = std::getenv("SAKURA_ANDROID_PRESENT") == nullptr;  // CPU blit can be forced
+    bool vulkanTried = false;
+
     // The CPU renderer costs what it costs. Rendering at a phone panel resolution would be a slideshow,
     // so the frame is drawn small and scaled into the window; the number is logged so it is not a
     // guess, and the loop never renders faster than it can present.
@@ -170,8 +179,21 @@ void android_main(android_app* app) {
             if (app->destroyRequested != 0) break;
         }
         if (window == nullptr) {
+            vulkanTried = false;
+            vulkan.shutdown();
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
             continue;
+        }
+        if (useVulkan && !vulkanTried) {
+            vulkanTried = true;
+            if (vulkan.init(window)) {
+                logInfo(std::string{"presenting through Vulkan: "} + vulkan.deviceName() + " " +
+                        std::to_string(vulkan.width()) + "x" + std::to_string(vulkan.height()));
+            } else {
+                logInfo(std::string{"Vulkan present unavailable, falling back to the window buffer: "} +
+                        vulkan.lastError());
+                useVulkan = false;
+            }
         }
 
         const auto frameStart = std::chrono::steady_clock::now();
@@ -188,7 +210,15 @@ void android_main(android_app* app) {
         settings.skyMood = 0;
 
         const auto image = renderer.renderFrame(rig, settings);
-        present(window, image);
+        if (useVulkan && vulkan.valid()) {
+            if (!vulkan.present(image)) {
+                logInfo("Vulkan present failed; switching to the window buffer for the rest of the run");
+                useVulkan = false;
+                present(window, image);
+            }
+        } else {
+            present(window, image);
+        }
 
         const auto frameEnd = std::chrono::steady_clock::now();
         presentedSeconds = std::chrono::duration<double>(frameEnd - frameStart).count();
@@ -209,5 +239,6 @@ void android_main(android_app* app) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
+    vulkan.shutdown();
     logInfo("activity finishing");
 }
