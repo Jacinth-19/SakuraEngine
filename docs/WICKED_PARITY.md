@@ -659,3 +659,49 @@ What is not true here:
 - **DX12 and native Metal still do not exist**, unchanged from v0.10.8: MoltenVK is a Vulkan-on-Metal
   translation layer, not a Metal backend.
 - **Console targets** remain out of reach for the same reason as Wicked's: vendor SDKs and NDAs.
+
+## v0.10.9 (continued) — distribution, and the one mobile target that actually builds
+
+Wicked Engine's answer to "how do I get a build" is: clone it, open the solution or Xcode project, build.
+There is no release pipeline and no published artefacts; the console SDKs are private and the mobile
+templates target Defold. This round closes the desktop half of that gap and opens one mobile target
+honestly.
+
+### 1. Every push ships archives, every tag ships a release
+
+`cpack` produces one tree per platform and the three workflows upload it:
+
+| Artefact | Built on | Verified how |
+| --- | --- | --- |
+| `SakuraEngine-0.10.9-Linux.tar.gz` | `ubuntu-24.04` | unpacked elsewhere in the same job, `--platform-report` run from inside it |
+| `SakuraEngine-0.10.9-win64.zip` | `windows-2022` | built + 33/33 on the runner; CRT DLLs pulled in by `InstallRequiredSystemLibraries` |
+| `SakuraEngine-0.10.9-Darwin.zip` | `macos-latest` | contains `Sakura Studio.app`; unsigned |
+| `SakuraEngine-v0.10.9-android-debug.apk` | `ubuntu-24.04` + NDK 26 | `aapt2 dump badging` parses the manifest, `unzip -l` proves the library and assets are inside |
+
+`.github/workflows/release.yml` triggers on a `v*` tag, rebuilds all four, writes `SHA256SUMS.txt` and
+attaches them to a GitHub Release. `v0.10.9` itself was cut by that workflow.
+
+### 2. Android: a real APK, from the same CMake project
+
+Not a stub and not a Gradle-only demo: with `CMAKE_SYSTEM_NAME=Android` the top-level CMakeLists builds
+`sakura_android` — the whole engine core (ECS, Jolt, RmlUi, Lua, audio, the software renderer) plus the
+NDK's `native_app_glue` — and the manifest is `android.app.NativeActivity` with `hasCode="false"`. The
+activity extracts the APK's `assets/` into `internalDataPath` on first launch because the engine's asset
+discovery is filesystem-based, then renders the showcase rig on the CPU into the `ANativeWindow`.
+
+Finding the first three faults took one CI run each: bionic does not declare `backtrace()` before API 33,
+`SakuraPlatform.cmake` was reporting Android as "Linux" (wrong name, wrong triple), and the POSIX crash
+handler had to be excluded. The APK then built and packaged on the first try after those.
+
+What is not true here:
+
+- **Nobody has launched the APK.** CI has no emulator and no device. The claim is "it builds, the package
+  is well-formed, the library the manifest names is inside" — not "it runs".
+- **There is no Vulkan surface on Android.** No `VK_KHR_android_surface`, no swapchain, no Android
+  swapchain images. The phone would show the CPU reference renderer.
+- **No iOS build at all.** The IPA writer is a container writer; iOS needs `CMAKE_SYSTEM_NAME=iOS`, an
+  Xcode toolchain, provisioning profiles and a signing identity.
+- **Nothing is signed for distribution**, on any platform: debug keystore on Android, unsigned `.app` on
+  macOS, no Authenticode on Windows, and no notarisation anywhere.
+- **The desktop archives are `RelWithDebInfo`-sized trees, not installers.** No MSI, no DMG, no
+  AppImage, no auto-update.
