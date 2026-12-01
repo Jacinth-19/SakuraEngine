@@ -165,12 +165,14 @@ PY
     sleep 2
 }
 
-# Run 1: whatever presentation the device offers (Vulkan surface if the driver has one).
+# Run 1: the shipped default. This one has to survive -- it is what the APK does on a device.
+ADB shell setprop debug.sakura.present '""'
 run_once default
-# Run 2: the same binary with the CPU blit forced through a debug property. If run 1 dies and run 2
-# lives, the fault is in the Vulkan surface path; if both die, it is in the app itself.
-ADB shell setprop debug.sakura.present cpu
-run_once cpu
+# Run 2: the Vulkan surface path, which is opt-in. It must reach "presenting through Vulkan"; whether it
+# survives is recorded rather than required, because it currently does not on SwiftShader (the verdict
+# says so, and docs/PLATFORM_DEPLOYMENT.md records it).
+ADB shell setprop debug.sakura.present vulkan
+run_once vulkan
 ADB shell setprop debug.sakura.present '""'
 
 note "verdict"
