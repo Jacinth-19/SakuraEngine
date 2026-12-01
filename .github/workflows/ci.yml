@@ -20,8 +20,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write   # the Report failure step comments the compiler output on the commit
+
 env:
   SAKURA_BUILD_TESTS: ON
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
   linux:
@@ -66,6 +70,7 @@ jobs:
       - name: Report failure
         if: failure()
         shell: bash
+        continue-on-error: true
         run: bash .github/scripts/report-failure.sh linux
 
   windows:
@@ -96,6 +101,7 @@ jobs:
       - name: Report failure
         if: failure()
         shell: bash
+        continue-on-error: true
         run: bash .github/scripts/report-failure.sh windows
 
   macos:
@@ -132,4 +138,5 @@ jobs:
       - name: Report failure
         if: failure()
         shell: bash
+        continue-on-error: true
         run: bash .github/scripts/report-failure.sh macos
