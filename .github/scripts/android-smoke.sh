@@ -99,8 +99,14 @@ PY
     fi
     say "$label exit-info: $(timeout 30 adb shell "dumpsys activity exit-info $PACKAGE 2>/dev/null | tr '\n' ' ' | head -c 500")"
     say "$label fatal lines: $(grep -E 'Fatal signal|FATAL EXCEPTION|Abort message|DEBUG   :' "/tmp/${label}-main.txt" 2>/dev/null | head -6 | tr '\n' ' ')"
-    say "$label lines mentioning the app: $(timeout 40 adb logcat -d -t 2000 2>/dev/null | grep -c "$PACKAGE")"
-    say "$label linker: $(timeout 40 adb logcat -d -t 2000 2>/dev/null | grep -iE "linker|dlopen|dlerror|ld-android" | head -8 | tr '\n' ' ')"
+    # --uid returned nothing on this image even when the package appeared 48 times in the buffer, so the
+    # summary carries the actual mentions instead: bounded to 20 lines, which is enough to see either the
+    # engine's own messages or the reason it never got there.
+    : > /tmp/mentions.txt
+    timeout 40 adb logcat -d -t 3000 2>/dev/null | grep -iE "sakura|libsakura" | tail -20 > /tmp/mentions.txt || true
+    say "$label mentions:"; while IFS= read -r line; do say "  $line"; done < /tmp/mentions.txt
+    say "$label linker-about-our-library: $(timeout 40 adb logcat -d -t 3000 2>/dev/null | grep -i "libsakura" | head -5 | tr '\n' ' ')"
+    say "$label lines mentioning the app: $(timeout 40 adb logcat -d -t 3000 2>/dev/null | grep -c "$PACKAGE")"
     echo "--- $label: why the system says the process exited ---"
     timeout 30 adb shell "dumpsys activity exit-info $PACKAGE 2>/dev/null | head -25" || echo "(no exit-info)"
     echo "--- $label: kernel log for this package ---"
