@@ -26,6 +26,10 @@ ADB devices
 ADB shell getprop ro.build.version.sdk
 ADB shell getprop sys.boot_completed
 
+note "root (so tombstones are readable on this userdebug image)"
+ADB root >/dev/null 2>&1 || true
+timeout 60 adb wait-for-device || true
+
 note "install"
 ADB install -r "$APK" || fail "install failed"
 ADB shell pm list packages | grep -q "$PACKAGE" || fail "package $PACKAGE is not installed"
@@ -45,19 +49,26 @@ run_once() {
     # and waiting for that is how this step hung for an hour.
     ADB shell am start -n "$PACKAGE/$ACTIVITY" || fail "$label: activity did not start"
     sleep 20
-    echo "--- $label: SakuraEngine-tagged log ---"
-    ADB logcat -d -s SakuraEngine:V | grep -v "adb logcat" | tail -40
-    echo "--- $label: why did it die (AndroidRuntime / linker / crash) ---"
-    ADB logcat -d | grep -viE "ActivityManager|Late-enabling|Unquickening|Unexpected CPU variant|chatty" \
-        | grep -iE "androidruntime|fatal exception|dlopen|unsatisfiedlink|library|signal|abort|sakura|lmkd|lowmemory|avc: denied|ANR in|exited due to" | head -60
+    # One capture, then filter locally: logcat's own -s filter was not applied by this image, and
+    # taking only the first N matching lines threw the app's lines away behind boot noise.
+    ADB logcat -d -t 4000 > "/tmp/${label}-main.txt" 2>/dev/null || true
+    ADB logcat -d -b crash -t 200 > "/tmp/${label}-crash.txt" 2>/dev/null || true
+
+    echo "--- $label: lines from this app ---"
+    grep -E "SakuraEngine|libsakura" "/tmp/${label}-main.txt" | tail -40 || echo "(none)"
+    echo "--- $label: crash evidence ---"
+    grep -viE "Zygote|ActivityManager|Late-enabling|Unquickening|Unexpected CPU variant|chatty|WifiClientModeImpl" \
+        "/tmp/${label}-main.txt" \
+        | grep -iE "androidruntime|fatal|dlopen|unsatisfied|signal [0-9]|abort|lmkd|lowmemory|avc: denied|ANR in|backtrace" \
+        | tail -40 || echo "(none)"
     echo "--- $label: crash buffer ---"
-    ADB logcat -d -b crash | tail -40
-    echo "--- $label: dropbox (last app crash the system recorded) ---"
-    timeout 40 adb shell "dumpsys dropbox --print 2>/dev/null | tail -60" || true
+    tail -40 "/tmp/${label}-crash.txt" || echo "(none)"
+    echo "--- $label: native crash record ---"
+    timeout 40 adb shell "dumpsys dropbox --print data_app_native_crash 2>/dev/null | tail -50" || true
     echo "--- $label: which native library did the system pick ---"
-    timeout 30 adb shell "pm dump $PACKAGE 2>/dev/null | grep -iE 'primaryCpuAbi|nativeLibraryDir|codePath'" || true
+    timeout 30 adb shell "pm dump $PACKAGE 2>/dev/null | grep -iE 'primaryCpuAbi|nativeLibraryDir'" || true
     echo "--- $label: tombstones ---"
-    timeout 30 adb shell "ls -t /data/tombstones 2>/dev/null | head -3; cat /data/tombstones/tombstone_00 2>/dev/null | head -30" || true
+    timeout 30 adb shell "ls -t /data/tombstones 2>/dev/null | head -3; cat /data/tombstones/tombstone_00 2>/dev/null | head -25" || true
     if timeout 20 adb shell pidof "$PACKAGE" >/dev/null 2>&1; then
         echo "$label: alive"
     else
