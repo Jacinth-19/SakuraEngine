@@ -15,10 +15,12 @@ token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 if [ -z "$token" ]; then echo "no token available for the failure report"; exit 0; fi
 
 log=""
-for candidate in build.log configure.log test.log shaders.log apk-build.log package.log release.log emulator.log; do
+for candidate in build.log configure.log test.log shaders.log apk-build.log package.log release.log emulator.log emulator-summary.log; do
     if [ -f "$candidate" ]; then
         log+=$'\n'"### $candidate"$'\n\n```\n'
-        if [ "$candidate" = "emulator.log" ]; then
+        if [ "$candidate" = "emulator-summary.log" ]; then
+            log+="$(cat "$candidate" | head -n 60)"
+        elif [ "$candidate" = "emulator.log" ]; then
             log+="$(grep -E '=====|SakuraEngine|FATAL|signal|Abort|alive|dead|backtrace|#0[0-9]' "$candidate" | tail -n 120)"
         else
             log+="$(grep -E -i 'error|warning C|undefined reference|cannot find|FAILED|fatal' "$candidate" | tail -n 60)"

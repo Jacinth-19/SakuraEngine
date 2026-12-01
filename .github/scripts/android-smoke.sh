@@ -19,12 +19,19 @@ ACTIVITY=android.app.NativeActivity
 
 fatal=0
 note() { echo "--- $* ---"; }
+# The essential facts, also written to a small file the failure reporter prints in full. Noisy
+# dumps go to emulator.log; this is what a human (or the next agent) needs to see first.
+SUMMARY=emulator-summary.log
+: > "$SUMMARY"
+say() { echo "$*" | tee -a "$SUMMARY"; }
 fail() { echo "FAILURE: $*"; fatal=1; }
 
 note "device"
 ADB devices
-ADB shell getprop ro.build.version.sdk
-ADB shell getprop sys.boot_completed
+say "sdk=$(timeout 30 adb shell getprop ro.build.version.sdk | tr -d '\r')"
+say "boot_completed=$(timeout 30 adb shell getprop sys.boot_completed | tr -d '\r')"
+say "cpu_abi=$(timeout 30 adb shell getprop ro.product.cpu.abi | tr -d '\r')"
+say "apk libs: $(unzip -l "$APK" 2>/dev/null | grep -o 'lib/[a-z0-9_-]*/[a-z0-9_.-]*\.so' | tr '\n' ' ')"
 
 note "root (so tombstones are readable on this userdebug image)"
 ADB root >/dev/null 2>&1 || true
@@ -33,6 +40,8 @@ timeout 60 adb wait-for-device || true
 note "install"
 ADB install -r "$APK" || fail "install failed"
 ADB shell pm list packages | grep -q "$PACKAGE" || fail "package $PACKAGE is not installed"
+say "installed: $(timeout 30 adb shell pm path "$PACKAGE" | tr -d '\r')"
+say "device libs: $(timeout 30 adb shell "ls /data/app/*/*sakura*/lib/* 2>/dev/null" | tr '\n' ' ')"
 
 note "gpu capability"
 ADB shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|Vulkan" | head -5
@@ -47,7 +56,7 @@ run_once() {
     sleep 2
     # No -W: a native activity that draws continuously does not always report "idle" to the launcher,
     # and waiting for that is how this step hung for an hour.
-    ADB shell am start -n "$PACKAGE/$ACTIVITY" || fail "$label: activity did not start"
+    timeout 40 adb shell am start -n "$PACKAGE/$ACTIVITY" 2>&1 | tee -a "$SUMMARY" || fail "$label: activity did not start"
     sleep 20
     # One capture, then filter locally: logcat's own -s filter was not applied by this image, and
     # taking only the first N matching lines threw the app's lines away behind boot noise.
@@ -68,13 +77,16 @@ run_once() {
     echo "--- $label: which native library did the system pick ---"
     timeout 30 adb shell "pm dump $PACKAGE 2>/dev/null | grep -iE 'primaryCpuAbi|nativeLibraryDir'" || true
     echo "--- $label: the app's own boot log (drawn from its data dir, not logcat) ---"
-    timeout 30 adb shell "run-as $PACKAGE cat files/sakura-boot.log 2>/dev/null" || echo "(no boot log: android_main did not run, or run-as is unavailable)"
+    bootlog=$(timeout 30 adb shell "run-as $PACKAGE cat files/sakura-boot.log 2>/dev/null")
+    if [ -n "$bootlog" ]; then echo "$bootlog"; say "$label boot log: $(echo "$bootlog" | tr '\n' ' | ')";
+    else echo "(no boot log)"; say "$label boot log: MISSING -- android_main did not run"; fi
+    say "$label activity: $(timeout 30 adb shell "dumpsys activity activities 2>/dev/null | grep -i sakura | head -3" | tr '\n' ' ')"
     echo "--- $label: tombstones ---"
     timeout 30 adb shell "ls -t /data/tombstones 2>/dev/null | head -3; cat /data/tombstones/tombstone_00 2>/dev/null | head -25" || true
     if timeout 20 adb shell pidof "$PACKAGE" >/dev/null 2>&1; then
-        echo "$label: alive"
+        echo "$label: alive"; say "$label process: alive"
     else
-        echo "$label: dead"
+        echo "$label: dead"; say "$label process: dead"
     fi
     ADB shell am force-stop "$PACKAGE"
     sleep 2
