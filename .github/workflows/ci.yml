@@ -162,7 +162,10 @@ jobs:
 
   macos:
     name: macOS arm64 (AppleClang, Release)
-    runs-on: macos-latest
+    # Pinned, not `macos-latest`. The floating label was cancelled with zero steps on four consecutive
+    # pushes (GitHub never allocated a runner), and a pinned image is what the row is really about: one
+    # known Xcode, not whatever is newest this week.
+    runs-on: macos-14
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
