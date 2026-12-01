@@ -623,7 +623,8 @@ of anything useful):
 | Windows x64 | `windows-2022`, MSVC 2022 | `windows-msvc` | full tree | 33/33 | `--platform-report` |
 | macOS arm64 | `macos-latest`, AppleClang / Xcode 26 | `macos-arm64` | full tree | 33/33 | `--platform-report` |
 
-All three went green on `v0.10.9` (`runs/46577704693`). The interesting part is not the green tick; it is
+All three went green on `v0.10.9` — run
+[`46579387336`](https://github.com/Jacinth-19/SakuraEngine/actions/runs/46579387336). The interesting part is not the green tick; it is
 that crossing the line found nine things a Linux-only build structurally cannot see. They are tabulated in
 [`docs/PLATFORM_DEPLOYMENT.md`](PLATFORM_DEPLOYMENT.md#what-crossing-the-platform-line-actually-cost-v0109):
 Jolt's `dxc` dependency, the static-vs-dynamic MSVC runtime clash, Jolt pulling Metal headers into a C++
