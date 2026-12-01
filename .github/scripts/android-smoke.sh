@@ -98,6 +98,10 @@ print(f'  screenshot: {w}x{h}, {len(set(sample))} distinct byte values in the fi
       f'{len(data)} bytes on disk')
 PY
     fi
+    echo "--- $label: why the system says the process exited ---"
+    timeout 30 adb shell "dumpsys activity exit-info $PACKAGE 2>/dev/null | head -25" || echo "(no exit-info)"
+    echo "--- $label: kernel log for this package ---"
+    timeout 30 adb shell "dmesg 2>/dev/null | grep -iE 'sakura|sigsegv|sigabrt|oom' | tail -15" || echo "(no dmesg access)"
     echo "--- $label: any crash record for this package ---"
     timeout 40 adb shell "dumpsys dropbox --print 2>/dev/null | grep -B3 -A20 'dev.sakura.engine' | head -40" || echo "(none)"
     # One capture, then filter locally: logcat's own -s filter was not applied by this image, and

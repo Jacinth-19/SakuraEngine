@@ -338,7 +338,7 @@ jobs:
           emulator-boot-timeout: 900
           # 3 GB: the engine core (Jolt, RmlUi, Lua, VMA) plus asset extraction does not fit in the
           # default image, and an lmkd kill is indistinguishable from a crash without the memory.
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 3072
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 2048
           script: bash .github/scripts/android-smoke.sh
 
       - uses: actions/upload-artifact@v4
