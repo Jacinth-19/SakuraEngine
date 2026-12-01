@@ -1014,7 +1014,10 @@ std::string nowUtcIso8601() {
 
 std::vector<std::string> captureNativeStacktrace() {
     std::vector<std::string> frames;
-#if defined(__unix__) || defined(__APPLE__)
+    // bionic only declares backtrace()/backtrace_symbols() from API 33 and the Android target is 26,
+    // so the frame list falls back to the single caller frame there. Android reports crashes through
+    // its own tombstoned/DEBUG signal chain anyway.
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__ANDROID__)
     void* addrs[32]{};
     const int n = ::backtrace(addrs, 32);
     char** syms = ::backtrace_symbols(addrs, n);

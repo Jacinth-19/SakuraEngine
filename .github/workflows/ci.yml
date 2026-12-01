@@ -73,7 +73,7 @@ jobs:
           set -o pipefail
           cmake --preset linux-release -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
           cmake --build --preset linux-release -j"$(nproc)"
-          ( cd build/linux-release && cpack )
+          ( cd build/linux-release && cpack 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
           ls -la build/linux-release/package/ | tee package.log
           # The archive is only useful if it runs where it lands: unpack it somewhere else and ask the
           # CLI, which resolves its assets from its own executable directory.
@@ -144,7 +144,7 @@ jobs:
           set -o pipefail
           cmake --preset windows-msvc -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
           cmake --build --preset windows-msvc-release --parallel
-          ( cd build/windows-msvc && cpack -C Release )
+          ( cd build/windows-msvc && cpack -C Release 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
           ls -la build/windows-msvc/package/ | tee package.log
 
       - uses: actions/upload-artifact@v4
@@ -197,15 +197,13 @@ jobs:
           set -o pipefail
           cmake --preset macos-arm64 -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
           cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)"
-          ( cd build/macos-arm64 && cpack )
+          ( cd build/macos-arm64 && cpack 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
           ls -la build/macos-arm64/package/ | tee package.log
 
       - uses: actions/upload-artifact@v4
         with:
           name: SakuraEngine-macos-arm64
-          path: |
-            build/macos-arm64/package/*.dmg
-            build/macos-arm64/package/*.tar.gz
+          path: build/macos-arm64/package/*.zip
           if-no-files-found: error
           retention-days: 7
 

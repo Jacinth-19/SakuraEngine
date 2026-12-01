@@ -15,7 +15,7 @@ token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 if [ -z "$token" ]; then echo "no token available for the failure report"; exit 0; fi
 
 log=""
-for candidate in build.log configure.log test.log shaders.log apk-build.log; do
+for candidate in build.log configure.log test.log shaders.log apk-build.log package.log; do
     if [ -f "$candidate" ]; then
         log+=$'\n'"### $candidate"$'\n\n```\n'
         log+="$(grep -E -i 'error|warning C|undefined reference|cannot find|FAILED|fatal' "$candidate" | tail -n 60)"

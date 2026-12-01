@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ( cd build/linux-release && cpack )
+          ( cd build/linux-release && cpack 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
           rm -rf /tmp/pkgcheck && mkdir -p /tmp/pkgcheck
           tar xzf build/linux-release/package/*.tar.gz -C /tmp/pkgcheck
           ( cd /tmp/pkgcheck/SakuraEngine-*/ && ./SakuraStudioCLI --platform-report | head -1 )
@@ -101,7 +101,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ( cd build/windows-msvc && cpack -C Release )
+          ( cd build/windows-msvc && cpack -C Release 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
           ls -la build/windows-msvc/package/
 
       - uses: actions/upload-artifact@v4
@@ -147,7 +147,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ( cd build/macos-arm64 && cpack )
+          ( cd build/macos-arm64 && cpack 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
           ls -la build/macos-arm64/package/
           # An unsigned .app is what we can honestly ship today; say so in the log rather than
           # letting someone discover it at the Gatekeeper prompt.
@@ -156,9 +156,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: |
-            build/macos-arm64/package/*.dmg
-            build/macos-arm64/package/*.tar.gz
+          path: build/macos-arm64/package/*.zip
           if-no-files-found: error
 
       - name: Report failure
