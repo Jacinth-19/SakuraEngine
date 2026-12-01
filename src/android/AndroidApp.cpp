@@ -53,6 +53,16 @@ void logToFile(const std::string& internalDataPath, const std::string& message) 
     if (out) out << message << "\n";
 }
 
+// Where that file lives, once android_main knows. A diagnostic from inside the present loop is worth more in
+// that file than in logcat: the smoke test reads the file back, and a phone user can send it with one adb
+// command (`adb shell run-as dev.sakura.engine cat files/sakura-boot.log`).
+std::string gEvidencePath;
+
+void logEvidence(const std::string& message) {
+    logInfo(message);
+    logToFile(gEvidencePath, message);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Asset extraction: the APK's `assets/` tree becomes <internalDataPath>/assets/ exactly once.
 // ---------------------------------------------------------------------------------------------
@@ -151,14 +161,15 @@ void present(ANativeWindow* window, const sakura::renderer::ImageRGBA8& image) {
     static bool formatLogged = false;
     if (!formatLogged) {
         formatLogged = true;
-        logInfo("window buffer " + std::to_string(buffer.width) + "x" + std::to_string(buffer.height) +
-                " format=" + std::to_string(buffer.format) + " stride=" + std::to_string(buffer.stride));
+        logEvidence("window buffer " + std::to_string(buffer.width) + "x" + std::to_string(buffer.height) +
+                    " format=" + std::to_string(buffer.format) + " stride=" + std::to_string(buffer.stride));
     }
 
     if (!isKnownWindowFormat(buffer.format) || buffer.bits == nullptr || buffer.stride <= 0 ||
         buffer.width == 0 || buffer.height == 0) {
         // An unknown format is not something to scribble four bytes per pixel into.
-        logInfo("window buffer format " + std::to_string(buffer.format) + " is not one this blit understands");
+        logEvidence("window buffer format " + std::to_string(buffer.format) +
+                    " is not one this blit understands -- the frame will be stale or blank");
         ANativeWindow_unlockAndPost(window);
         return;
     }
@@ -219,6 +230,7 @@ extern "C" void android_main(android_app* app) {
     const std::string dataPath = app->activity != nullptr && app->activity->internalDataPath != nullptr
                                      ? std::string{app->activity->internalDataPath}
                                      : std::string{};
+    gEvidencePath = dataPath;
     logToFile(dataPath, "android_main entered");
 
     ANativeWindow* window = nullptr;
