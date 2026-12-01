@@ -54,11 +54,6 @@ run_once() {
     ADB logcat -b crash -c
     ADB shell am force-stop "$PACKAGE"
     sleep 2
-    # Capture from before the start, continuously. Dumping "the last 4000 lines" 20 s later caught only
-    # the ActivityManager restart flood on this image -- roughly one second of it -- and threw away the
-    # seconds that mattered.
-    timeout 45 adb logcat -v threadtime > "/tmp/${label}-live.txt" 2>&1 &
-    local capture=$!
     sleep 1
     # No -W: a native activity that draws continuously does not always report "idle" to the launcher,
     # and waiting for that is how this step hung for an hour.
@@ -109,12 +104,21 @@ PY
     timeout 40 adb shell "dumpsys dropbox --print 2>/dev/null | grep -B3 -A20 'dev.sakura.engine' | head -40" || echo "(none)"
     # One capture, then filter locally: logcat's own -s filter was not applied by this image, and
     # taking only the first N matching lines threw the app's lines away behind boot noise.
-    kill "$capture" 2>/dev/null || true
-    cp "/tmp/${label}-live.txt" "/tmp/${label}-main.txt" 2>/dev/null || : > "/tmp/${label}-main.txt"
+    # Filter by uid on the device: this app's own lines and nothing from ActivityManager's restart
+    # flood. Background `logcat > file` came back empty on this image, which is why earlier runs looked
+    # silent even when the app had plenty to say.
+    app_uid=$(timeout 30 adb shell "dumpsys package $PACKAGE 2>/dev/null | grep -m1 -o 'userId=[0-9]*'" | tr -dc '0-9')
+    say "$label uid: ${app_uid:-unknown}"
+    if [ -n "$app_uid" ]; then
+        timeout 40 adb logcat -d -t 1200 --uid="$app_uid" > "/tmp/${label}-main.txt" 2>&1 || : > "/tmp/${label}-main.txt"
+    else
+        timeout 40 adb logcat -d -t 1200 > "/tmp/${label}-main.txt" 2>&1 || : > "/tmp/${label}-main.txt"
+    fi
     ADB logcat -d -b crash -t 200 > "/tmp/${label}-crash.txt" 2>/dev/null || true
 
-    echo "--- $label: lines from this app ---"
-    grep -E "SakuraEngine|libsakura" "/tmp/${label}-main.txt" | tail -40 || echo "(none)"
+    echo "--- $label: this app's own lines ---"
+    say "$label app lines ($(wc -l < "/tmp/${label}-main.txt" 2>/dev/null || echo 0) captured): $(head -8 "/tmp/${label}-main.txt" 2>/dev/null | tr '\n' ' ')"
+    tail -40 "/tmp/${label}-main.txt" 2>/dev/null || echo "(none)"
     echo "--- $label: crash evidence ---"
     grep -viE "Zygote|ActivityManager|Late-enabling|Unquickening|Unexpected CPU variant|chatty|WifiClientModeImpl" \
         "/tmp/${label}-main.txt" \
