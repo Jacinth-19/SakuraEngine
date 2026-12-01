@@ -341,11 +341,23 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 2048
           script: bash .github/scripts/android-smoke.sh
 
+      - name: Publish what the emulator observed
+        if: always()
+        shell: bash
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/report-failure.sh android-emulator "Android emulator result ("
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: android-emulator-logcat
-          path: emulator.log
+          name: android-emulator-evidence
+          path: |
+            emulator.log
+            emulator-summary.log
+            /tmp/default-screen.png
+            /tmp/cpu-screen.png
           if-no-files-found: warn
           retention-days: 7
 

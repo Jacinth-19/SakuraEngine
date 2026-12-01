@@ -223,9 +223,11 @@ extern "C" void android_main(android_app* app) {
         if (useVulkan && !vulkanTried) {
             vulkanTried = true;
             if (vulkan.init(window)) {
+                logToFile(dataPath, "presenting through Vulkan: " + vulkan.deviceName());
                 logInfo(std::string{"presenting through Vulkan: "} + vulkan.deviceName() + " " +
                         std::to_string(vulkan.width()) + "x" + std::to_string(vulkan.height()));
             } else {
+                logToFile(dataPath, "falling back to the window buffer: " + vulkan.lastError());
                 logInfo(std::string{"Vulkan present unavailable, falling back to the window buffer: "} +
                         vulkan.lastError());
                 useVulkan = false;

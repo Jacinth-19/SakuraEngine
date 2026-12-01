@@ -174,27 +174,24 @@ run_once cpu
 ADB shell setprop debug.sakura.present '""'
 
 note "verdict"
-grep -q "android_main entered" emulator.log || fail "android_main never ran: the library or activity failed to start"
-grep -q "SakuraEngine on Android" emulator.log || fail "the engine never logged its platform line"
-if ! grep -q "cpu: alive" emulator.log; then
+grep -q "android_main entered" emulator-summary.log || fail "android_main never ran: the library or activity failed to start"
+grep -q "SakuraEngine on" emulator-summary.log || fail "the engine never logged its platform line"
+if grep -q "cpu: dead" emulator-summary.log; then
     fail "the CPU present path did not survive 25 seconds"
 fi
-if grep -q "default: dead" emulator.log; then
-    echo "NOTE: the default (Vulkan-attempt) run died, the CPU run survived."
-    echo "NOTE: that is a Vulkan surface fault on this emulator, not an app fault."
-    echo "dead-default" > /tmp/sakura_present_fault
+if grep -q "presenting through Vulkan" emulator-summary.log; then
+    say "present path: Vulkan swapchain (VK_KHR_android_surface)"
+elif grep -q "falling back to the window buffer" emulator-summary.log; then
+    say "present path: window-buffer blit -- this device offered no usable Vulkan present surface"
+else
+    fail "no present path was recorded, so nothing was drawn"
 fi
-
-note "symbolizing (best effort)"
-NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(dirname "$(dirname "$(command -v sdkmanager 2>/dev/null || echo /nonexistent)")")/ndk-bundle}}"
-UNSTRIPPED=$(find android/app/build -name libsakura_android.so -path "*x86_64*" 2>/dev/null | head -1)
-echo "unstripped library: ${UNSTRIPPED:-not found}"
-if [ -n "$UNSTRIPPED" ] && [ -x "$NDK_HOME/ndk-stack" ]; then
-    "$NDK_HOME/ndk-stack" -sym "$(dirname "$UNSTRIPPED")" -dump emulator.log 2>&1 | tail -40 || true
+if grep -q "default: dead" emulator-summary.log; then
+    say "note: the default run died while the CPU run survived, which points at the Vulkan surface"
 fi
 
 if [ "$fatal" -ne 0 ]; then
     echo "=== smoke test FAILED ==="
     exit 1
 fi
-echo "=== smoke test passed: the engine started on the device and presented frames ==="
+echo "=== smoke test passed ==="

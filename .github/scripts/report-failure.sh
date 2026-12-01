@@ -5,10 +5,13 @@
 # environments cannot reach at all. The commit comment comes from api.github.com and is readable
 # anywhere `gh` is, so a red run still tells you *why* it is red instead of just that it is.
 #
-# Usage: report-failure.sh <job-name>
+# Usage: report-failure.sh <job-name> [heading]
+# The heading defaults to "CI failure on ..."; the emulator job passes its own so that a *passing* run
+# still publishes what it observed. "The APK launched" is a claim that should come with evidence.
 set -u
 
 job="${1:-ci}"
+heading="${2:-CI failure on}";
 repo="${GITHUB_REPOSITORY:?}"
 sha="${GITHUB_SHA:?}"
 token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
@@ -45,7 +48,7 @@ json_escape() {
     fi
 }
 
-body=$(printf 'CI failure on **%s** for %s\n%s' "$job" "$sha" "$log" | head -c 60000)
+body=$(printf '%s **%s** for %s\n%s' "$heading" "$job" "$sha" "$log" | head -c 60000)
 
 curl -sS -X POST \
     -H "Authorization: Bearer ${token}" \
