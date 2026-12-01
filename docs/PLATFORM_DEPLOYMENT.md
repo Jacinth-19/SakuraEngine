@@ -205,7 +205,7 @@ this repository is a buildable game.
 | --- | --- | --- | --- |
 | Linux x86_64 | `cmake --preset linux` | `cpack` → `MinimalGame-0.1.0-Linux.tar.gz` | built, **run** (2 frames + 2 PNGs), packaged, and the packaged copy run from an extracted tree |
 | Windows x64 | `cmake --preset windows` (VS 2022, x64) | `cpack -C Release` → `.zip` with the CRT beside the `.exe` | built, **run**, packaged, packaged copy run |
-| macOS arm64 | `cmake --preset macos` (Ninja, `arm64`) | `cpack` → zipped `MinimalGame.app` | **unverified**: the preset, the bundle plist and the package rule exist, but GitHub cancelled this job with zero steps on both attempts (no runner allocated) |
+| macOS arm64 | `cmake --preset macos` (Ninja, `arm64`) | `cpack` → zipped `MinimalGame.app` | built, **run**, packaged, packaged copy run |
 | Android | — | — | **not built**: the template ships no Android Gradle project; `templates/minimal-game/README.md` says what converting it to an APK takes, and the engine's own `android/` project is the reference |
 
 Why one template instead of a directory per platform: Wicked Engine needs three project systems because it

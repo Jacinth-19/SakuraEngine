@@ -692,8 +692,8 @@ than four: this engine is one CMake project with one renderer, so the platform d
 install layout and a package format — `CMakePresets.json` (`linux`, `windows`, `macos`), the install rules in
 the template's `CMakeLists.txt`, and CPack's generator choice. The template builds the engine as a subproject,
 runs a fixed-timestep loop, renders the showcase scene with the CPU reference renderer, writes PNGs, and
-packages itself (`tar.gz` / zip-with-CRT / zipped `.app`). Verified in CI on Linux and Windows, including a
-run of the packaged copy from an extracted archive; the macOS leg is written and has not run yet.
+packages itself (`tar.gz` / zip-with-CRT / zipped `.app`). Verified in CI on all three platforms, including a run of
+the packaged copy from an extracted archive.
 
 What is honestly not equivalent: the template has no Android Gradle project, so there is no
 `Template_Android` here — `templates/minimal-game/README.md` states what converting it to an APK requires and
