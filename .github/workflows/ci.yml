@@ -355,6 +355,9 @@ jobs:
           if grep -q "=== smoke test passed ===" emulator.log 2>/dev/null; then
             echo "the smoke test reached its own pass marker"
             grep -E "present path|survived|presenting through Vulkan" emulator.log || true
+            # The surface format the blit actually received. A real handset drew a corrupted frame with a
+            # blit that assumed 32-bit pixels; this line is how the emulator's answer gets into the record.
+            grep -E "window buffer [0-9]+x[0-9]+ format=" emulator.log || echo "(no window buffer line)" 
             exit 0
           fi
           echo "the smoke test did not reach a pass"

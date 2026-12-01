@@ -186,8 +186,18 @@ What CI now does, and what it still does not prove:
   asserts three things: `android_main` was entered, the engine logged its platform line, and a present path
   was recorded. The evidence — the app's own boot log, logcat, ActivityManager's exit reason for any dead
   process, and both screenshots — is posted as a commit comment and uploaded as an artifact on every run.
-- **Not a physical device.** SwiftShader is a software Vulkan implementation; the default path is what runs
-  on a phone, and the Vulkan path is unproven on real drivers.
+- **The CI emulator is a software GPU.** SwiftShader is a software Vulkan implementation; the default path
+  is what runs on a phone, and the Vulkan path is unproven on real drivers.
+- **A physical device has now run it, and drew the frame wrong.** A debug APK installed on a handset on
+  1 December 2026 launched, logged its platform line and presented — a corrupted frame of horizontal bands
+  with shifted hues (`docs/media/android-phone-first-run.jpg`). Since the same renderer's output is correct
+  in the emulator screenshot and in every capture, the fault is in the window-buffer blit, and the most
+  likely cause is the surface format: the blit copied four bytes per pixel unconditionally, which shears
+  every row if the device handed back a 16-bit `RGB_565` buffer. It now calls
+  `ANativeWindow_setBuffersGeometry(..., WINDOW_FORMAT_RGBA_8888)`, converts to 565 when the locked buffer
+  still reports that format, refuses formats it does not understand rather than writing into them, and logs
+  `window buffer WxH format= stride=` once per run. **Unverified**: the fix needs that logcat line back from
+  a device, and nobody here has one.
 - **Not a store build, and not distributed through one.** A release APK needs a signing config; CI
   produces a debug-signed APK only.
 - **No iOS.** The IPA writer in `BinaryContainerWriter` is a container writer, not an Xcode build. iOS

@@ -111,23 +111,76 @@ std::string prepareAssets(android_app* app) {
 // ---------------------------------------------------------------------------------------------
 // Window presentation
 // ---------------------------------------------------------------------------------------------
+// A window buffer is not necessarily 32 bits per pixel. On a 16-bit RGB_565 surface every row is half the
+// bytes the copy below used to assume, so writing four bytes per pixel walks off the end of each row into
+// the next one: the frame arrives sheared, with shifted hues and banding. The first handset run (a real
+// phone, December 2026) looked exactly like that, while the emulator's RGBA_8888 surface looked right --
+// which is why the format is now requested, checked and reported instead of assumed.
+bool isKnownWindowFormat(std::int32_t format) {
+    return format == WINDOW_FORMAT_RGBA_8888 || format == WINDOW_FORMAT_RGBX_8888 ||
+           format == WINDOW_FORMAT_RGB_565;
+}
+
+void storePixel(std::uint8_t* destination, const std::uint8_t* source, bool fiveSixFive) {
+    if (!fiveSixFive) {
+        std::memcpy(destination, source, 4u);
+        return;
+    }
+    const std::uint16_t value = static_cast<std::uint16_t>(((source[0] >> 3) << 11) | ((source[1] >> 2) << 5) |
+                                                           (source[2] >> 3));
+    destination[0] = static_cast<std::uint8_t>(value & 0xFFu);
+    destination[1] = static_cast<std::uint8_t>(value >> 8);
+}
+
 void present(ANativeWindow* window, const sakura::renderer::ImageRGBA8& image) {
     if (window == nullptr || image.pixels.empty()) return;
+
+    // Ask for 32-bit RGBA rather than accepting whatever the surface defaulted to, and ask for the window's
+    // own size so the copy is not fighting a geometry the compositor chose.
+    const int32_t windowWidth = ANativeWindow_getWidth(window);
+    const int32_t windowHeight = ANativeWindow_getHeight(window);
+    if (windowWidth > 0 && windowHeight > 0) {
+        ANativeWindow_setBuffersGeometry(window, windowWidth, windowHeight, WINDOW_FORMAT_RGBA_8888);
+    }
+
     ANativeWindow_Buffer buffer{};
     if (ANativeWindow_lock(window, &buffer, nullptr) != 0) return;
-    const std::uint32_t copyWidth = buffer.width < image.width ? buffer.width : image.width;
-    const std::uint32_t copyHeight = buffer.height < image.height ? buffer.height : image.height;
+
+    // Say what the device actually handed us, once. A device-specific present bug is invisible without this
+    // line, and it is the first thing to ask for in a bug report.
+    static bool formatLogged = false;
+    if (!formatLogged) {
+        formatLogged = true;
+        logInfo("window buffer " + std::to_string(buffer.width) + "x" + std::to_string(buffer.height) +
+                " format=" + std::to_string(buffer.format) + " stride=" + std::to_string(buffer.stride));
+    }
+
+    if (!isKnownWindowFormat(buffer.format) || buffer.bits == nullptr || buffer.stride <= 0 ||
+        buffer.width == 0 || buffer.height == 0) {
+        // An unknown format is not something to scribble four bytes per pixel into.
+        logInfo("window buffer format " + std::to_string(buffer.format) + " is not one this blit understands");
+        ANativeWindow_unlockAndPost(window);
+        return;
+    }
+
+    const bool fiveSixFive = buffer.format == WINDOW_FORMAT_RGB_565;
+    const std::uint32_t bytesPerPixel = fiveSixFive ? 2u : 4u;
+    const auto bufferWidth = static_cast<std::uint32_t>(buffer.width);
+    const auto bufferHeight = static_cast<std::uint32_t>(buffer.height);
     auto* destination = static_cast<std::uint8_t*>(buffer.bits);
-    for (std::uint32_t y = 0; y < copyHeight; ++y) {
+    for (std::uint32_t y = 0; y < bufferHeight; ++y) {
         // Nearest-neighbour row scale: the render resolution is chosen for the CPU, not for the panel.
-        const std::uint32_t sourceY = static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * image.height / buffer.height);
+        const std::uint32_t sourceY =
+            static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * image.height / bufferHeight);
         const std::uint8_t* sourceRow = image.pixels.data() + static_cast<std::size_t>(sourceY) * image.width * 4u;
-        auto* destinationRow = destination + static_cast<std::size_t>(y) * static_cast<std::size_t>(buffer.stride) * 4u;
-        for (std::uint32_t x = 0; x < buffer.width; ++x) {
-            const std::uint32_t sourceX = static_cast<std::uint32_t>(static_cast<std::uint64_t>(x) * image.width / buffer.width);
-            std::memcpy(destinationRow + static_cast<std::size_t>(x) * 4u, sourceRow + static_cast<std::size_t>(sourceX) * 4u, 4u);
+        auto* destinationRow =
+            destination + static_cast<std::size_t>(y) * static_cast<std::size_t>(buffer.stride) * bytesPerPixel;
+        for (std::uint32_t x = 0; x < bufferWidth; ++x) {
+            const std::uint32_t sourceX =
+                static_cast<std::uint32_t>(static_cast<std::uint64_t>(x) * image.width / bufferWidth);
+            storePixel(destinationRow + static_cast<std::size_t>(x) * bytesPerPixel,
+                       sourceRow + static_cast<std::size_t>(sourceX) * 4u, fiveSixFive);
         }
-        (void)copyWidth;
     }
     ANativeWindow_unlockAndPost(window);
 }

@@ -16,6 +16,25 @@ without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 | **GPU** | No Vulkan ICD in the build environment: every shader is *compile-verified* (glslang) and mirrored by a tested CPU implementation. Nothing here has run on a device. |
 | **Code** | 56 headers · 63 implementation files · ~58 000 lines · 31 shaders · 44 rendered captures + a showcase GIF · one game template |
 
+## Media
+
+| | |
+| :---: | :---: |
+| ![Volumetrics, caustics and planar reflections](docs/renders/44_volumetrics_caustics_reflections.png) | ![The Vermilion Slab title screen](docs/renders/31_ui_title_vermilion_slab.png) |
+| **The game**, drawn by the CPU reference renderer at 960×540: cloud deck, caustics, planar reflection | **The studio**, Vermilion Slab theme: RmlUi screens inside the engine's own UI layer |
+
+And the one that is not a capture:
+
+![The debug APK on a real handset, 1 December 2026](docs/media/android-phone-first-run.jpg)
+
+**The APK on a handset** (1 December 2026). It launches: the native library loads, the activity starts and
+the window presents — the torii posts are there as vertical strips. The frame is wrong: horizontal banding,
+shifted hues, a picture that reads as garbage. The renderer is not the suspect, because every capture above
+comes from the same code and is correct; the suspect is the window-buffer blit, which assumed a 32-bit
+surface. It now asks for `RGBA_8888`, converts when a device hands back `RGB_565` anyway, refuses formats it
+does not understand, and logs `window buffer WxH format= stride=` once per run. Until that line comes back
+from a device, the honest Android row is *launches and presents, does not draw correctly on this handset*.
+
 ## Get a build
 
 **[Download the latest release](https://github.com/Jacinth-19/SakuraEngine/releases/latest)** — every tag
@@ -146,7 +165,10 @@ The full, unflattering version — including what is only *tested* and what is n
   installs the APK, starts the native activity and asserts that `android_main` ran, that the engine logged
   its platform line and that a present path was recorded; it posts the evidence (the app's boot log,
   logcat, ActivityManager's exit reason and screenshots) as a commit comment. That is a software GPU
-  (SwiftShader), not a handset.
+  (SwiftShader), not a handset. A handset ran it on 1 December 2026: it launched and presented, and the
+  frame was wrong — see [Media](#media). The window-buffer blit now requests `RGBA_8888`, converts if the
+  device hands back `RGB_565`, and logs the format it received; that fix is unverified until a device
+  reports the line.
 - **The template has no Android project.** `templates/minimal-game` builds and runs on Linux, Windows and
   macOS in CI; turning it into an APK still means adding a shared-library target, a Gradle project and a
   present path of your own — `templates/minimal-game/README.md` says what that takes and points at the
