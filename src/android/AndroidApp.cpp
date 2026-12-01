@@ -140,12 +140,17 @@ void handleCommand(android_app* app, int32_t command) {
 
 void android_main(android_app* app) {
     app_dummy();
+    // First line out, before anything that can fail: if this never appears in logcat, the fault is in
+    // loading the library or creating the activity, not in the engine.
+    logInfo("android_main entered");
 
     ANativeWindow* window = nullptr;
     app->userData = &window;
     app->onAppCmd = handleCommand;
 
+    logInfo("extracting assets (skipped if this app has run before)");
     const std::string assets = prepareAssets(app);
+    logInfo("assets ready at " + assets);
     setenv("SAKURA_ASSET_DIR", assets.c_str(), 1);
     setenv("SAKURA_USER_DATA", app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "/data/local/tmp", 1);
 

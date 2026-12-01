@@ -47,6 +47,8 @@ run_once() {
     sleep 20
     echo "--- $label: SakuraEngine log ---"
     ADB logcat -d -s SakuraEngine:V | tail -60
+    echo "--- $label: full buffer, filtered for anything about this app ---"
+    ADB logcat -d 2>/dev/null | grep -E "sakura|AndroidRuntime|dlopen|UnsatisfiedLink|nativeLibrary|FATAL" | tail -60
     echo "--- $label: crash buffer ---"
     ADB logcat -d -b crash | tail -60
     if timeout 20 adb shell pidof "$PACKAGE" >/dev/null 2>&1; then
@@ -67,6 +69,7 @@ run_once cpu
 ADB shell setprop debug.sakura.present '""'
 
 note "verdict"
+grep -q "android_main entered" emulator.log || fail "android_main never ran: the library or activity failed to start"
 grep -q "SakuraEngine on Android" emulator.log || fail "the engine never logged its platform line"
 if ! grep -q "cpu: alive" emulator.log; then
     fail "the CPU present path did not survive 25 seconds"
