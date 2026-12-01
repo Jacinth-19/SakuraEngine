@@ -18,7 +18,7 @@ token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 if [ -z "$token" ]; then echo "no token available for the failure report"; exit 0; fi
 
 log=""
-for candidate in build.log configure.log test.log shaders.log apk-build.log package.log release.log emulator.log emulator-summary.log; do
+for candidate in build.log configure.log test.log shaders.log apk-build.log package.log release.log emulator.log emulator-summary.log template-configure.log template-build.log template-run.log template.log; do
     if [ -f "$candidate" ]; then
         log+=$'\n'"### $candidate"$'\n\n```\n'
         if [ "$candidate" = "emulator-summary.log" ]; then

@@ -369,3 +369,106 @@ jobs:
         shell: bash
         continue-on-error: true
         run: bash .github/scripts/report-failure.sh android-emulator
+
+  template:
+    name: Game template (${{ matrix.name }}, build + run)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            preset: linux
+            binary: build/linux/MinimalGame
+            package: build/linux/package/*.tar.gz
+          - name: Windows
+            os: windows-2022
+            preset: windows
+            binary: build/windows/Release/MinimalGame.exe
+            package: build/windows/package/*.zip
+          - name: macOS
+            os: macos-14
+            preset: macos
+            binary: build/macos/MinimalGame.app/Contents/MacOS/MinimalGame
+            package: build/macos/package/*.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            brew install ninja || true
+          else
+            # MSVC comes with the runner; ninja does not matter for the Visual Studio generator.
+            choco install ninja -y --no-progress || true
+          fi
+          cmake --version | head -1
+
+      - name: Configure the template
+        shell: bash
+        working-directory: templates/minimal-game
+        run: cmake --preset ${{ matrix.preset }} 2>&1 | tee ../../template-configure.log
+
+      - name: Build the template
+        shell: bash
+        working-directory: templates/minimal-game
+        run: |
+          set -o pipefail
+          cmake --build --preset ${{ matrix.preset }} 2>&1 | tee ../../template-build.log
+
+      - name: Run it and keep the frames
+        shell: bash
+        working-directory: templates/minimal-game
+        run: |
+          set -o pipefail
+          # A template that compiles but does not run is not a template. The CPU renderer needs no GPU, so
+          # this works on every runner -- that is the whole reason the template renders with it.
+          "${{ matrix.binary }}" --frames 2 --size 320x180 --output captures --checklist 2>&1 | tee ../../template-run.log
+          test -s captures/frame_00.png
+          test -s captures/frame_01.png
+
+      - name: Package it, then run the packaged copy from somewhere else
+        shell: bash
+        working-directory: templates/minimal-game
+        run: |
+          set -o pipefail
+          cd build/${{ matrix.preset }}
+          if [ "${{ runner.os }}" = "Windows" ]; then cpack -C Release; else cpack; fi
+          cd - >/dev/null
+          mkdir -p /tmp/extracted
+          archive=$(ls ${{ matrix.package }})
+          echo "archive: $archive"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            unzip -q "$archive" -d /tmp/extracted
+          else
+            tar xzf "$archive" -C /tmp/extracted
+          fi
+          find /tmp/extracted -maxdepth 3 | head -12
+          # The layout contract: assets sit beside the binary, so the extracted tree runs from any working
+          # directory. On macOS the binary is inside MinimalGame.app/Contents/MacOS, hence the search.
+          packaged=$(find /tmp/extracted -type f \( -name 'MinimalGame' -o -name 'MinimalGame.exe' \) | head -1)
+          echo "packaged binary: $packaged"
+          test -n "$packaged"
+          cd /tmp && "$packaged" --frames 1 --size 160x90 --output /tmp/extracted-run 2>&1 | tee -a "$GITHUB_WORKSPACE/template-run.log"
+          test -s /tmp/extracted-run/frame_00.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-template-${{ matrix.preset }}
+          path: |
+            templates/minimal-game/captures/*.png
+            templates/minimal-game/build/${{ matrix.preset }}/package/*
+            template-run.log
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh template

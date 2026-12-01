@@ -194,6 +194,28 @@ What CI now does, and what it still does not prove:
   needs `CMAKE_SYSTEM_NAME=iOS`, a bundle, provisioning profiles and a Mac with Xcode — none of which
   exist here.
 
+## Game templates
+
+`templates/minimal-game` is a complete game on this engine, not a scaffold: a fixed-timestep loop, a
+`Game` class with `update`/`render` split, the showcase scene, PNG output and per-platform packaging.
+It builds the engine as a subproject (`add_subdirectory`), so a copy of the directory plus a checkout of
+this repository is a buildable game.
+
+| Platform | Preset | Package | Verified in CI |
+| --- | --- | --- | --- |
+| Linux x86_64 | `cmake --preset linux` | `cpack` → `MinimalGame-0.1.0-Linux.tar.gz` | built, **run** (2 frames + 2 PNGs), packaged, and the packaged copy run from an extracted tree |
+| Windows x64 | `cmake --preset windows` (VS 2022, x64) | `cpack -C Release` → `.zip` with the CRT beside the `.exe` | built, **run**, packaged, packaged copy run |
+| macOS arm64 | `cmake --preset macos` (Ninja, `arm64`) | `cpack` → zipped `MinimalGame.app` | built, **run**, packaged, packaged copy run |
+| Android | — | — | **not built**: the template ships no Android Gradle project; `templates/minimal-game/README.md` says what converting it to an APK takes, and the engine's own `android/` project is the reference |
+
+Why one template instead of a directory per platform: Wicked Engine needs three project systems because it
+picks a different renderer per platform (DX12 / Vulkan / Metal), so the platform decides which sample you
+build. This engine is one CMake project with one renderer; the differences are a preset, an install layout
+and a package format, and those live in the template's `CMakeLists.txt` and `CMakePresets.json`.
+
+The template is attached to every release as `SakuraEngine-<version>-template.zip`, with a
+`HOW_TO_USE.txt` that names the engine checkout it needs.
+
 ## Verification matrix
 
 Status of the three desktop targets plus the GPU path, as of `v0.10.9`. "CI" means the job in
@@ -206,6 +228,7 @@ done interactively on Linux.
 | Windows x64 (MSVC 2022) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | no GPU on the runner: builds the headless object-library path |
 | macOS arm64 (AppleClang, Xcode 26) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | MoltenVK instance flags and the Apple loader list are unit-tested; no Metal device available |
 | Android arm64 + x86_64 (NDK 26) | **yes** (CI, via Gradle) | **yes** (CI) | not run | **yes**, emulator (CI) | **yes**, screenshot artifact | the APK installs, launches and presents through the window buffer for 25 s; the opt-in Vulkan swapchain presents too, then crashes — recorded each run |
+| Game template (Linux / Windows / macOS) | **yes** (CI) | **yes** (CI) | n/a | **yes**, runs headless (CI) | **yes**, template PNGs | the `template` matrix job builds, runs and packages it on all three platforms; Android template is not built |
 | GPU (any platform) | — | — | — | — | — | there is no Vulkan ICD in this environment: every GPU pass is compile-verified, not executed |
 
 What CI does **not** prove, stated plainly: the runners have no GPU, and the Linux runner has no

@@ -10,11 +10,11 @@ without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 
 | | |
 | --- | --- |
-| **Version** | `0.10.9` |
-| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) · Android APK built, installed and launched on an emulator there too |
-| **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.9 ALL tests passed` on all three desktop platforms |
+| **Version** | `0.10.10` |
+| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) · Android APK built, installed and launched on an emulator there · the **game template** built, run and packaged on all three desktop platforms |
+| **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.10 ALL tests passed` on all three desktop platforms |
 | **GPU** | No Vulkan ICD in the build environment: every shader is *compile-verified* (glslang) and mirrored by a tested CPU implementation. Nothing here has run on a device. |
-| **Code** | 56 headers · 61 implementation files · ~57 000 lines · 33 shaders · 44 rendered captures + a showcase GIF |
+| **Code** | 56 headers · 63 implementation files · ~58 000 lines · 31 shaders · 44 rendered captures + a showcase GIF · one game template |
 
 ## Get a build
 
@@ -28,10 +28,28 @@ archives as workflow artifacts (7-day retention):
 | Windows x64 | `.zip` | includes the C++ runtime DLLs; no installer, no registry keys |
 | macOS arm64 | `.zip` | `Sakura Studio.app`, unsigned — Gatekeeper warns until you codesign it |
 | Android | `.apk` (debug-signed) | installs and runs on an emulator in CI: CPU reference renderer presented through the native window; the opt-in Vulkan swapchain creates a real `VkSurfaceKHR` and presents, then crashes (see below) |
+| Any platform | `-template.zip` | the game template source: copy `minimal-game/`, run `cmake --preset linux\|windows\|macos`, build, `cpack` |
 
 ```bash
-git tag v0.10.9 && git push origin v0.10.9   # rebuilds all four and attaches them to a release
+git tag v0.10.10 && git push origin v0.10.10   # rebuilds everything and attaches it to a release
 ```
+
+## Start a game
+
+`templates/minimal-game` is a working game, not a scaffold: a fixed-timestep loop, a `Game` class with
+update and render separated, the showcase scene, PNG output, and per-platform presets and packaging.
+
+```bash
+cp -r templates/minimal-game ~/my-game && cd ~/my-game
+cmake --preset linux && cmake --build --preset linux
+./build/linux/MinimalGame --frames 4 --size 960x540 --output captures
+cd build/linux && cpack           # -> MinimalGame-0.1.0-Linux.tar.gz, assets beside the binary
+```
+
+`windows` and `macos` are the same three commands; macOS produces a `.app` inside a zip, Windows a zip with
+the C++ runtime next to the `.exe`. CI builds, **runs** and packages the template on all three platforms on
+every push — a template that compiles but does not run would be a dead link with extra steps. See
+`templates/README.md` for what it is and is not.
 
 ## What it is
 
@@ -129,6 +147,10 @@ The full, unflattering version — including what is only *tested* and what is n
   its platform line and that a present path was recorded; it posts the evidence (the app's boot log,
   logcat, ActivityManager's exit reason and screenshots) as a commit comment. That is a software GPU
   (SwiftShader), not a handset.
+- **The template has no Android project.** `templates/minimal-game` builds and runs on Linux, Windows and
+  macOS in CI; turning it into an APK still means adding a shared-library target, a Gradle project and a
+  present path of your own — `templates/minimal-game/README.md` says what that takes and points at the
+  engine's own `android/` project as the reference.
 - **The Android Vulkan path is not stable.** `src/android/AndroidVulkanPresenter.cpp` creates a
   `VkSurfaceKHR` from the `ANativeWindow`, picks a device by present support and runs a swapchain; on the
   emulator it logs `presenting through Vulkan: SwiftShader Device (Subzero)` and then dies with a SIGSEGV

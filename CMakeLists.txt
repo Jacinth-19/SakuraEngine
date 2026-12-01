@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SakuraEngine VERSION 0.10.9 LANGUAGES C CXX)
+project(SakuraEngine VERSION 0.10.10 LANGUAGES C CXX)
 
 # Windows / Linux / macOS: one project, one renderer (Vulkan 1.3), three deployment stories.
 # Everything platform-specific lives in cmake/SakuraPlatform.cmake and src/platform/Platform.cpp.

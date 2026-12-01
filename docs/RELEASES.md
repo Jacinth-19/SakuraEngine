@@ -11,6 +11,18 @@ car, volumetrics, platforms.
 
 ## Features by release
 
+- **Games You Can Start, and Releases You Can Download (`v0.10.10`)**: two things that make this a
+  distributable engine rather than a repository. First, `templates/minimal-game` — a complete game, not a
+  scaffold: fixed-timestep loop, `Game` with update/render split, the showcase scene, PNG output, per-platform
+  presets and `cpack` packaging, consuming the engine as a subproject. It is built, **run** and packaged on
+  Linux, Windows and macOS in a matrix job on every push, and attached to every release as
+  `SakuraEngine-<version>-template.zip`. One template, not one per platform: Wicked Engine needs three project
+  systems because it has three renderers, and this engine has one. Second, the desktop release pipeline is
+  verified end to end — CPack archives per platform (`tar.gz` for Linux, a zip with the CRT beside the `.exe`
+  for Windows, a zipped unsigned `.app` for macOS), produced on every push as workflow artifacts, checksummed
+  and attached to a GitHub Release on a `v*` tag, with the packaged tree extracted and *run* before it is
+  published.
+
 - **An Android Build That Actually Runs (unreleased)**: the APK is no longer just a well-formed zip. A
   fifth CI job boots an API 30 x86_64 emulator with KVM and SwiftShader, installs the APK, starts the
   native activity and asserts that `android_main` ran, that the engine logged its platform line and that a

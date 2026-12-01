@@ -681,6 +681,23 @@ honestly.
 `.github/workflows/release.yml` triggers on a `v*` tag, rebuilds all four, writes `SHA256SUMS.txt` and
 attaches them to a GitHub Release. `v0.10.9` itself was cut by that workflow.
 
+### 1b. Per-platform game templates
+
+Wicked Engine ships `Samples/Template_Windows`, `Template_Linux`, `Template_MacOS` and `Template_iOS`: four
+starting projects, because it has three project systems and three renderers and the platform decides which
+renderer you get.
+
+`templates/minimal-game` is the equivalent starting point here, and it is deliberately **one** tree rather
+than four: this engine is one CMake project with one renderer, so the platform differences are a preset, an
+install layout and a package format — `CMakePresets.json` (`linux`, `windows`, `macos`), the install rules in
+the template's `CMakeLists.txt`, and CPack's generator choice. The template builds the engine as a subproject,
+runs a fixed-timestep loop, renders the showcase scene with the CPU reference renderer, writes PNGs, and
+packages itself (`tar.gz` / zip-with-CRT / zipped `.app`).
+
+What is honestly not equivalent: the template has no Android Gradle project, so there is no
+`Template_Android` here — `templates/minimal-game/README.md` states what converting it to an APK requires and
+points at the engine's own `android/` project. Wicked's iOS template has no counterpart at all.
+
 ### 2. Android: a real APK, from the same CMake project
 
 Not a stub and not a Gradle-only demo: with `CMAKE_SYSTEM_NAME=Android` the top-level CMakeLists builds
