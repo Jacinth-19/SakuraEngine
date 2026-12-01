@@ -311,39 +311,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
-          script: |
-            set -x
-            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-
-            # Two runs, because "it crashed" is not a diagnosis. The first uses whatever presentation
-            # the device offers; the second forces the CPU blit with a debug property, which is the
-            # difference between "Vulkan on this emulator is broken" and "the app is broken".
-            run_once() {
-              local label="$1"
-              adb logcat -c
-              adb logcat -b crash -c
-              adb shell am start -W -n dev.sakura.engine/android.app.NativeActivity
-              sleep 30
-              echo "===== $label: SakuraEngine ====="
-              adb logcat -d -s SakuraEngine:V | tail -60
-              echo "===== $label: crash buffer ====="
-              adb logcat -d -b crash | tail -60
-              if adb shell pidof dev.sakura.engine; then echo "$label: alive"; else echo "$label: dead"; fi
-              adb shell am force-stop dev.sakura.engine
-            }
-
-            run_once default-present > run-default.log 2>&1
-            adb shell setprop debug.sakura.present cpu
-            run_once cpu-present > run-cpu.log 2>&1
-            adb shell setprop debug.sakura.present '""'
-
-            cat run-default.log run-cpu.log > emulator.log
-            cat emulator.log
-
-            echo "--- assertions ---"
-            grep -q "alive" run-cpu.log || { echo "the CPU path also died"; exit 1; }
-            grep -q "SakuraEngine on Android" run-cpu.log || { echo "the engine never started"; exit 1; }
-            grep -qE "presenting through Vulkan|falling back to the window buffer" run-cpu.log
+          script: bash .github/scripts/android-smoke.sh
 
       - uses: actions/upload-artifact@v4
         if: always()
