@@ -4,6 +4,11 @@ The README shows a handful of frames. This page has all of them, grouped by rele
 the code in this repository (`--capture-*` flags, or `SakuraStudioCLI --render-suite`). Captures are
 rendered at 2×2 supersampling unless noted, and the PNGs in `docs/renders/` are the files referenced here.
 
+One image on the README is not a capture and is not in this list:
+`docs/media/android-phone-first-run.jpg`, a photograph of the debug APK running on a real handset on
+1 December 2026. It is there because it is the first frame this project ever showed on a physical device,
+and because the frame is wrong — see the Media section of the README for what that means.
+
 ## `v0.8.0` Showcase — URP ShaderGraph, AAA Sprite VFX, Living-World NPCs & Clutter-Free Studio
 
 ### 21. Clutter-Free Studio UX: Unity `#FF8C1A` Selection Silhouette, Sun Flare & Sprite VFX (`1920x1080`)

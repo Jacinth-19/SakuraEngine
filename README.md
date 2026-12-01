@@ -21,7 +21,7 @@ without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 | | |
 | :---: | :---: |
 | ![Volumetrics, caustics and planar reflections](docs/renders/44_volumetrics_caustics_reflections.png) | ![The Vermilion Slab title screen](docs/renders/31_ui_title_vermilion_slab.png) |
-| **The game**, drawn by the CPU reference renderer at 960×540: cloud deck, caustics, planar reflection | **The studio**, Vermilion Slab theme: RmlUi screens inside the engine's own UI layer |
+| **The game**, drawn by the CPU reference renderer at 1280×720: cloud deck, caustics, planar reflection | **The studio**, Vermilion Slab theme: RmlUi screens inside the engine's own UI layer |
 
 And the one that is not a capture:
 
