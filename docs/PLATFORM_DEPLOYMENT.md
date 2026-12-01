@@ -188,8 +188,8 @@ What CI now does, and what it still does not prove:
   process, and both screenshots — is posted as a commit comment and uploaded as an artifact on every run.
 - **Not a physical device.** SwiftShader is a software Vulkan implementation; the default path is what runs
   on a phone, and the Vulkan path is unproven on real drivers.
-- **Not a store build.** A release APK needs a signing config; CI produces a debug-signed APK only.
-- **No store distribution.** A release APK needs a signing config; CI produces a debug-signed APK only.
+- **Not a store build, and not distributed through one.** A release APK needs a signing config; CI
+  produces a debug-signed APK only.
 - **No iOS.** The IPA writer in `BinaryContainerWriter` is a container writer, not an Xcode build. iOS
   needs `CMAKE_SYSTEM_NAME=iOS`, a bundle, provisioning profiles and a Mac with Xcode — none of which
   exist here.
