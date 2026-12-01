@@ -229,7 +229,6 @@ jobs:
           rm -rf "$staging" && mkdir -p "$staging"
           cp -r templates/. "$staging/"
           rm -rf "$staging"/*/build "$staging"/*/captures
-          cp "$staging/HOW_TO_USE.txt" "$staging/HOW_TO_USE.txt" 2>/dev/null || true
           zip -qr "SakuraEngine-$version-template.zip" "$staging"
           unzip -l "SakuraEngine-$version-template.zip" | tail -20
           # It has to contain a buildable project, not an empty directory.

@@ -288,9 +288,9 @@ git tag v0.10.10 && git push origin v0.10.10   # -> .github/workflows/release.ym
 | `SakuraEngine-<ver>-template.zip` | the `template` job | the game template source plus `HOW_TO_USE.txt`; no binaries, because the point is `cmake --preset` on your machine |
 | `SHA256SUMS.txt` | the `publish` job | checksums of everything above |
 
-`v0.10.10` published exactly that set:
-`Linux.tar.gz` 53 343 823 B · `win64.zip` 23 738 136 B · `Darwin.zip` 24 292 498 B ·
-`android-debug.apk` 28 351 317 B · `template.zip` 12 122 B · `SHA256SUMS.txt` 501 B.
+`v0.10.10` published exactly that set, measured on the re-cut release (run `46731768412`):
+`Linux.tar.gz` 53 343 854 B · `win64.zip` 23 738 135 B · `Darwin.zip` 24 292 507 B ·
+`android-debug.apk` 28 351 317 B · `template.zip` 12 495 B · `SHA256SUMS.txt` 501 B.
 
 Every push to a branch also uploads the same archives as workflow artifacts with 7-day retention, so a
 build can be downloaded without cutting a release. The Linux job unpacks its own archive elsewhere and

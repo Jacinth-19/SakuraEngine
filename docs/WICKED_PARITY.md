@@ -654,8 +654,9 @@ What is not true here:
   compile, link and pass the suite; nobody has opened a window, drawn a frame or measured a frame time there.
 - **The GPU path is still unexecuted everywhere.** No Vulkan ICD here, and the Linux runner has no `glslc`,
   so CI builds `sakura_vulkan13_rhi_obj` — the object-library path — and compiles no shader.
-- **No signing, notarisation or bundle is produced in CI.** `macos-latest` builds the CLI and the tests, not
-  a `MACOSX_BUNDLE`, and nothing is codesigned.
+- **Nothing is signed or notarised in CI — but a bundle now is built.** `macos-latest` runs the full suite
+  and `cpack -DSAKURA_ENABLE_PACKAGING=ON`, which emits `Sakura Studio.app` inside `Darwin.zip`. What CI
+  still cannot do is codesign or notarise it, so Gatekeeper warns on any other Mac.
 - **DX12 and native Metal still do not exist**, unchanged from v0.10.8: MoltenVK is a Vulkan-on-Metal
   translation layer, not a Metal backend.
 - **Console targets** remain out of reach for the same reason as Wicked's: vendor SDKs and NDAs.
