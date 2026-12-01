@@ -1,3 +1,6 @@
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <unordered_map>
 
 #include "sakura/anime/AnimeDeepPipeline.hpp"
@@ -5289,6 +5292,14 @@ void testV0108Platforms() {
 }
 
 int main() {
+    // A hard crash leaves no message at all -- the process just dies with a status code. These two
+    // hooks make the difference between "terminate() was reached" and "the static destructors fell
+    // over after the last test" visible in a CI log that cannot be attached to a debugger.
+    std::set_terminate([] {
+        std::fputs("terminate handler reached\n", stderr);
+        std::fflush(stderr);
+        std::abort();
+    });
     try {
         // The suite reads and writes `assets/...` with relative paths, exactly like the studio does. Run
         // from the build tree (which is what `ctest --test-dir build/<preset>` does), those paths would
@@ -5336,6 +5347,7 @@ int main() {
         testV0106SkyAndCar();
         testV0107Volumetrics();
         testV0108Platforms();
+        std::atexit([] { std::fputs("all tests completed; running static destructors\n", stderr); std::fflush(stderr); });
         std::cout << "SakuraEngine v0.10.8 ALL tests passed (73-Node Unity URP ShaderGraph & Material Binding + AAA 4x4 Sprite-Sheet VFX & Sun Flare + Unity #FF8C1A Orange Selection Outline & [F] Focus + Hair Cards & 2-4 Bone Jiggle Chains with Kajiya-Kay Dual Lobe + Adaptive Thermal Quality Governor with p95 Hysteresis + GTA VI Living World NPCs + Crash Detection & Email Dispatch + Defold Multi-Platform LiveUpdate Bundler + Clutter-Free Studio UX + Real CJK Glyph Band + Installable APK/IPA Containers + SMTP TLS Delivery + CCTV/Alarm Crime Sources + WebGPU/Console Export Descriptors + BC7 Texture Import + VMA Sub-Allocator + Persona-5-Grade Vermilion Slab UI Art Direction + Reliable UDP & Snapshot Delta Replication + Katana Ribbon VFX & Two-Bone IK & Audio Ducking Buses & Perception Memory & Dialogue Rewind + Wicked-Parity GTAO/Bokeh DOF/TAA on the Vulkan Path & GLSL Push-Constant Contract)!\n";
         return 0;
     } catch (const std::exception& error) {

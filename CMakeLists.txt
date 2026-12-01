@@ -55,6 +55,10 @@ set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
 # so requesting it only adds a build dependency that fails on any machine without dxc. CPU compute
 # stays available.
 set(JPH_USE_VK OFF CACHE BOOL "Jolt's Vulkan compute needs dxc; the engine uses CPU physics" FORCE)
+# Same story on Apple: JPH_USE_MTL pulls Jolt's Metal compute driver into the unity build, where
+# Foundation.h (Objective-C) is parsed as C++ and dies with "unknown type name 'NSString'" under
+# Xcode 26. Unreal-class physics does not need Jolt's GPU compute here either.
+set(JPH_USE_MTL OFF CACHE BOOL "Jolt's Metal compute is not used; it also breaks the unity build" FORCE)
 set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
 set_target_properties(Jolt PROPERTIES UNITY_BUILD ON)
@@ -256,6 +260,12 @@ if(SAKURA_BUILD_TESTS)
     enable_testing()
     add_executable(sakura_core_tests tests/CoreTests.cpp)
     target_link_libraries(sakura_core_tests PRIVATE sakura_walnut sakura_core)
+    if(MSVC)
+        # MSVC gives a thread 1 MB of stack by default where Linux gives 8 MB. A test suite that is
+        # comfortable on Linux can run out of stack here, and the symptom is a bare
+        # 0xC0000409 (STATUS_STACK_BUFFER_OVERRUN) with no message. Ask for the Linux-sized stack.
+        target_link_options(sakura_core_tests PRIVATE "/STACK:8388608")
+    endif()
     add_test(NAME sakura_core_tests COMMAND sakura_core_tests)
 endif()
 
