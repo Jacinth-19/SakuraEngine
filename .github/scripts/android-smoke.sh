@@ -49,7 +49,7 @@ run_once() {
     ADB logcat -d -s SakuraEngine:V | grep -v "adb logcat" | tail -40
     echo "--- $label: why did it die (AndroidRuntime / linker / crash) ---"
     ADB logcat -d | grep -viE "ActivityManager|Late-enabling|Unquickening|Unexpected CPU variant|chatty" \
-        | grep -iE "androidruntime|fatal exception|dlopen|unsatisfiedlink|library|signal|abort|sakura" | head -60
+        | grep -iE "androidruntime|fatal exception|dlopen|unsatisfiedlink|library|signal|abort|sakura|lmkd|lowmemory|avc: denied|ANR in|exited due to" | head -60
     echo "--- $label: crash buffer ---"
     ADB logcat -d -b crash | tail -40
     echo "--- $label: dropbox (last app crash the system recorded) ---"

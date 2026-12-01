@@ -33,6 +33,12 @@
 
 namespace {
 
+// Runs when the platform dlopen()s this library, before the activity exists. If this line never
+// appears in logcat, the fault is not in the engine at all: the library did not load.
+__attribute__((constructor)) void sakuraLibraryLoaded() {
+    __android_log_print(ANDROID_LOG_INFO, "SakuraEngine", "libsakura_android.so loaded");
+}
+
 constexpr const char* kLogTag = "SakuraEngine";
 constexpr const char* kAssetMarker = ".sakura_assets_extracted";
 
