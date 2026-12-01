@@ -11,7 +11,7 @@ without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 | | |
 | --- | --- |
 | **Version** | `0.10.10` |
-| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) · Android APK built, installed and launched on an emulator there · the **game template** built, run and packaged on all three desktop platforms |
+| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) · Android APK built, installed and launched on an emulator there · the **game template** built, run and packaged on Linux and Windows (macOS job written, not yet run) |
 | **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.10 ALL tests passed` on all three desktop platforms |
 | **GPU** | No Vulkan ICD in the build environment: every shader is *compile-verified* (glslang) and mirrored by a tested CPU implementation. Nothing here has run on a device. |
 | **Code** | 56 headers · 63 implementation files · ~58 000 lines · 31 shaders · 44 rendered captures + a showcase GIF · one game template |
@@ -47,9 +47,10 @@ cd build/linux && cpack           # -> MinimalGame-0.1.0-Linux.tar.gz, assets be
 ```
 
 `windows` and `macos` are the same three commands; macOS produces a `.app` inside a zip, Windows a zip with
-the C++ runtime next to the `.exe`. CI builds, **runs** and packages the template on all three platforms on
-every push — a template that compiles but does not run would be a dead link with extra steps. See
-`templates/README.md` for what it is and is not.
+the C++ runtime next to the `.exe`. CI builds, **runs** and packages the template on Linux and Windows on every
+push, and runs the *packaged* copy from an extracted tree while it is at it — a template that compiles but does
+not run would be a dead link with extra steps. The macOS preset is written and unproven: GitHub cancelled that
+job before any step started on both attempts. See `templates/README.md` for what it is and is not.
 
 ## What it is
 
@@ -221,7 +222,7 @@ Every frame ever rendered by this repository (44 captures): [`docs/GALLERY.md`](
 
 | Version | What landed |
 | --- | --- |
-| `0.10.10` | A **game template** that is built, run and packaged on Linux, Windows and macOS in CI and shipped in the release; the APK installed and launched on an emulator (window-buffer default, opt-in Vulkan swapchain); desktop archives and checksums attached to the release |
+| `0.10.10` | A **game template** that is built, run and packaged on Linux and Windows in CI and shipped in the release; the APK installed and launched on an emulator (window-buffer default, opt-in Vulkan swapchain); desktop archives and checksums attached to the release |
 | `0.10.9` | Three platforms built and tested in CI, a first Android APK, and a release pipeline: CPack archives for Linux/Windows/macOS on every push, a GitHub Release on a `v*` tag, checksums included |
 | `0.10.8` | Platform layer: Windows/Linux/macOS presets, asset discovery, loader probing, deployment checklist, MoltenVK portability instance flags, bundles and packaging |
 | `0.10.7` | Volumetric clouds as a height-field march, caustics centred on their own mean, exact planar reflections |

@@ -12,7 +12,7 @@ directories would only create three copies to keep in sync.
 | --- | --- | --- | --- | --- |
 | Linux x86_64 | `cmake --preset linux` | `cmake --build --preset linux` | `cpack` → `.tar.gz` | built and **run** (renders frames, writes PNGs) |
 | Windows x64 | `cmake --preset windows` | `cmake --build --preset windows` | `cpack` → `.zip` with the CRT next to the `.exe` | built and **run** |
-| macOS arm64 | `cmake --preset macos` | `cmake --build --preset macos` | `cpack` → zipped `.app` | built and **run** |
+| macOS arm64 | `cmake --preset macos` | `cmake --build --preset macos` | `cpack` → zipped `.app` | **not yet**: preset and bundle plist are written, but both CI attempts were cancelled by GitHub with zero steps (no runner allocated), so this row is unverified |
 | Android | `templates/minimal-game/README.md`, "Android" | Gradle, via the NDK toolchain | `.apk` | **not built**: the template has no Android Gradle project yet |
 
 The template is also attached to every GitHub Release as `SakuraEngine-<version>-template.zip`, so it can
@@ -36,8 +36,9 @@ options off, because a game does not need them.
 
 It is a working program: a fixed-timestep loop, a `Game` class with `update`/`render` separated, the
 engine's showcase rig as the scene, the CPU reference renderer producing frames, and PNG output so a headless
-machine can prove it rendered something. It builds and runs on all three desktop platforms in CI on every
-push.
+machine can prove it rendered something. It builds, runs and packages on Linux and Windows in CI on every
+push, including a run of the *packaged* copy from an extracted tree. macOS is written but not yet verified
+there: the runner was never allocated.
 
 It is not a game framework with an editor, an asset pipeline or a scripting layer. The engine has those
 (`SakuraWalnutEditor`, `LuaScripting`, `AssetPackaging`), but a template that tried to demonstrate all of

@@ -15,8 +15,9 @@ car, volumetrics, platforms.
   distributable engine rather than a repository. First, `templates/minimal-game` — a complete game, not a
   scaffold: fixed-timestep loop, `Game` with update/render split, the showcase scene, PNG output, per-platform
   presets and `cpack` packaging, consuming the engine as a subproject. It is built, **run** and packaged on
-  Linux, Windows and macOS in a matrix job on every push, and attached to every release as
-  `SakuraEngine-<version>-template.zip`. One template, not one per platform: Wicked Engine needs three project
+  Linux and Windows in a matrix job on every push (including running the packaged copy out of an extracted
+  archive), and attached to every release as `SakuraEngine-<version>-template.zip`. The macOS leg of that
+  matrix is written and has not yet run: GitHub cancelled it with zero steps twice. One template, not one per platform: Wicked Engine needs three project
   systems because it has three renderers, and this engine has one. Second, the desktop release pipeline is
   verified end to end — CPack archives per platform (`tar.gz` for Linux, a zip with the CRT beside the `.exe`
   for Windows, a zipped unsigned `.app` for macOS), produced on every push as workflow artifacts, checksummed
