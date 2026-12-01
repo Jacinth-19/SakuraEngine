@@ -12,6 +12,20 @@ option(SAKURA_BUILD_TESTS "Build the full engine, Jolt, RmlUi, BVH, NavMesh, Aud
 option(SAKURA_ENABLE_PACKAGING "Configure CPack for a shippable build (ZIP / TGZ / DragNDrop)" OFF)
 option(SAKURA_STATIC_RUNTIME "Link the C++ runtime statically (Windows: /MT, Linux/macOS: -static-libstdc++)" OFF)
 
+# Android is a different product, not a desktop build with a different flag: there is no editor, no
+# CLI, no test runner and no installer, and the deliverable is one shared library inside an APK. The
+# engine core, its systems and the CPU reference renderer are the same code.
+if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    set(SAKURA_ANDROID_BUILD ON)
+    set(SAKURA_BUILD_VULKAN_DEMO OFF)
+    set(SAKURA_BUILD_WALNUT_EDITOR OFF)
+    set(SAKURA_BUILD_STUDIO_CLI OFF)
+    set(SAKURA_BUILD_TESTS OFF)
+    set(SAKURA_ENABLE_PACKAGING OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    message(STATUS "SakuraEngine: Android build -- engine core + native activity, desktop apps off")
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,7 +73,9 @@ set(JPH_USE_VK OFF CACHE BOOL "Jolt's Vulkan compute needs dxc; the engine uses 
 # Foundation.h (Objective-C) is parsed as C++ and dies with "unknown type name 'NSString'" under
 # Xcode 26. Unreal-class physics does not need Jolt's GPU compute here either.
 set(JPH_USE_MTL OFF CACHE BOOL "Jolt's Metal compute is not used; it also breaks the unity build" FORCE)
-set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+# Follow SAKURA_STATIC_RUNTIME: Jolt must pick the same runtime as everything else or the link
+# fails with LNK2038 (that mismatch is exactly what the first Windows CI run reported).
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY ${SAKURA_STATIC_RUNTIME} CACHE BOOL "" FORCE)
 add_subdirectory(third_party/JoltPhysics/Build EXCLUDE_FROM_ALL)
 set_target_properties(Jolt PROPERTIES UNITY_BUILD ON)
 
@@ -347,6 +363,36 @@ if(SAKURA_BUILD_VULKAN_DEMO)
         endif()
         message(STATUS "GLFW 3.3 / glslc not found: compiling VulkanRenderer.cpp via sakura_vulkan13_rhi_obj + volk 1.3; SakuraWalnutEditor, SakuraStudioCLI, and tests remain active.")
     endif()
+endif()
+
+# ---------------------------------------------------------------------------------------------
+# Android: one shared library whose name the manifest names (android.app.lib_name), plus the NDK's
+# own native_app_glue. `android/` is a two-file Gradle project that drives this file; see
+# docs/PLATFORM_DEPLOYMENT.md for the commands and for what the APK does and does not contain.
+# ---------------------------------------------------------------------------------------------
+if(SAKURA_ANDROID_BUILD)
+    if(DEFINED CMAKE_ANDROID_NDK AND NOT "${CMAKE_ANDROID_NDK}" STREQUAL "")
+        set(SAKURA_NDK_ROOT "${CMAKE_ANDROID_NDK}")
+    elseif(DEFINED ANDROID_NDK AND NOT "${ANDROID_NDK}" STREQUAL "")
+        set(SAKURA_NDK_ROOT "${ANDROID_NDK}")
+    else()
+        set(SAKURA_NDK_ROOT "$ENV{ANDROID_NDK_HOME}")
+    endif()
+    if(NOT EXISTS "${SAKURA_NDK_ROOT}/sources/android/native_app_glue/android_native_app_glue.c")
+        message(FATAL_ERROR
+            "Android build needs the NDK's native_app_glue. Set ANDROID_NDK_HOME (looked in '${SAKURA_NDK_ROOT}').")
+    endif()
+    add_library(sakura_android SHARED
+        src/android/AndroidApp.cpp
+        "${SAKURA_NDK_ROOT}/sources/android/native_app_glue/android_native_app_glue.c")
+    target_include_directories(sakura_android PRIVATE
+        "${SAKURA_NDK_ROOT}/sources/android/native_app_glue"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(sakura_android PRIVATE sakura_core android log)
+    target_compile_features(sakura_android PRIVATE cxx_std_20)
+    # The platform constructs the activity, so the entry point has to survive --gc-sections.
+    target_link_options(sakura_android PRIVATE "-u ANativeActivity_onCreate")
+    message(STATUS "SakuraEngine: Android target sakura_android (ABI ${CMAKE_ANDROID_ARCH_ABI})")
 endif()
 
 # ---------------------------------------------------------------------------------------------

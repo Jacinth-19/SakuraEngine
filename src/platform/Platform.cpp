@@ -24,6 +24,7 @@ const char* osNameOf(OperatingSystem os) noexcept {
         case OperatingSystem::Windows: return "Windows";
         case OperatingSystem::Linux: return "Linux";
         case OperatingSystem::MacOS: return "macOS";
+        case OperatingSystem::Android: return "Android";
         default: return "unknown";
     }
 }
@@ -44,6 +45,7 @@ const char* tripleEnvironmentOf(OperatingSystem os) noexcept {
         case OperatingSystem::Windows: return "msvc";
         case OperatingSystem::Linux: return "gnu";
         case OperatingSystem::MacOS: return "none";
+        case OperatingSystem::Android: return "android";
         default: return "unknown";
     }
 }
@@ -65,6 +67,14 @@ PlatformInfo platformInfo() noexcept {
     // Wicked Engine defaults to DX12 here and Vulkan is the opt-in. This engine has one backend, so
     // Windows runs Vulkan through the vendor driver's loader like Linux and macOS do.
     info.defaultRenderer = "Vulkan 1.3";
+#elif defined(__ANDROID__)
+    // __ANDROID__ also defines __linux__, so it has to be tested first: an APK is not a desktop Linux
+    // build, and the loader, the asset story and the deployment checklist all differ.
+    info.os = OperatingSystem::Android;
+    info.executableSuffix = "";
+    info.dynamicLibrarySuffix = ".so";
+    info.dynamicLibraryPrefix = "lib";
+    info.defaultRenderer = "Vulkan 1.3 (driver loader)";
 #elif defined(__APPLE__)
     info.os = OperatingSystem::MacOS;
     info.executableSuffix = "";
@@ -98,6 +108,9 @@ PlatformInfo platformInfo() noexcept {
             break;
         case OperatingSystem::MacOS:
             info.targetTriple = std::string{info.archName} + "-macos-none";
+            break;
+        case OperatingSystem::Android:
+            info.targetTriple = std::string{info.archName} + "-linux-android";
             break;
         default:
             info.targetTriple = std::string{info.archName} + "-unknown-none";
@@ -216,6 +229,13 @@ std::filesystem::path userDataDirectory(std::string_view appName) {
         if (!appData.empty()) return std::filesystem::path{appData} / app;
         return std::filesystem::path{"."} / app;
     }
+    if (info.os == OperatingSystem::Android) {
+        // An app's writable directory comes from the activity, not from a home directory, so the
+        // native activity publishes it here before the engine asks.
+        const std::string override = envOrEmpty("SAKURA_USER_DATA");
+        if (!override.empty()) return std::filesystem::path{override} / app;
+        return std::filesystem::path{"/data/local/tmp"} / app;
+    }
     if (info.os == OperatingSystem::MacOS) {
         const std::string home = envOrEmpty("HOME");
         if (!home.empty()) return std::filesystem::path{home} / "Library" / "Application Support" / app;
@@ -242,6 +262,9 @@ std::vector<std::string> vulkanLoaderCandidates() {
                     "/opt/homebrew/lib/libvulkan.1.dylib", "@executable_path/../Frameworks/libMoltenVK.dylib"};
         case OperatingSystem::Linux:
             return {"libvulkan.so.1", "libvulkan.so"};
+        case OperatingSystem::Android:
+            // Android has no ICD files: the platform loader finds the vendor driver itself.
+            return {"libvulkan.so"};
         default:
             return {};
     }
@@ -301,6 +324,11 @@ std::vector<DeploymentRequirement> deploymentChecklist() {
             items.push_back({"Runtime", "MSVC redistributable (vcruntime140.dll, msvcp140.dll) or /MT static runtime", true});
             items.push_back({"Distribution", "ZIP of the build directory is enough; no installer, no registry keys", false});
             items.push_back({"Signing", "Authenticode signature before distribution, or SmartScreen will warn", false});
+            break;
+        case OperatingSystem::Android:
+            items.push_back({"Loader", "libvulkan.so is part of the platform: no ICD files to ship", true});
+            items.push_back({"Bundle", "assets/ live inside the APK and are extracted by the activity on first launch", true});
+            items.push_back({"Signing", "release APKs need a signing config (debug signing is not distributable)", false});
             break;
         case OperatingSystem::Linux:
             items.push_back({"Loader", "libvulkan.so.1 (package libvulkan1) plus a vendor or Mesa ICD", true});

@@ -67,6 +67,27 @@ jobs:
         shell: bash
         run: ./build/linux-release/SakuraStudioCLI --platform-report
 
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --preset linux-release -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
+          cmake --build --preset linux-release -j"$(nproc)"
+          ( cd build/linux-release && cpack )
+          ls -la build/linux-release/package/ | tee package.log
+          # The archive is only useful if it runs where it lands: unpack it somewhere else and ask the
+          # CLI, which resolves its assets from its own executable directory.
+          rm -rf /tmp/pkgcheck && mkdir -p /tmp/pkgcheck
+          tar xzf build/linux-release/package/*.tar.gz -C /tmp/pkgcheck
+          ( cd /tmp/pkgcheck/SakuraEngine-*/ && ./SakuraStudioCLI --platform-report | head -1 )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-linux-x86_64
+          path: build/linux-release/package/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Report failure
         if: failure()
         shell: bash
@@ -117,6 +138,22 @@ jobs:
         shell: bash
         run: ./build/windows-msvc/Release/SakuraStudioCLI.exe --platform-report
 
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --preset windows-msvc -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
+          cmake --build --preset windows-msvc-release --parallel
+          ( cd build/windows-msvc && cpack -C Release )
+          ls -la build/windows-msvc/package/ | tee package.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-windows-x64
+          path: build/windows-msvc/package/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Report failure
         if: failure()
         shell: bash
@@ -154,8 +191,83 @@ jobs:
         shell: bash
         run: ./build/macos-arm64/SakuraStudioCLI --platform-report
 
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --preset macos-arm64 -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
+          cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)"
+          ( cd build/macos-arm64 && cpack )
+          ls -la build/macos-arm64/package/ | tee package.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-macos-arm64
+          path: |
+            build/macos-arm64/package/*.dmg
+            build/macos-arm64/package/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Report failure
         if: failure()
         shell: bash
         continue-on-error: true
         run: bash .github/scripts/report-failure.sh macos
+
+  android:
+    name: Android arm64 (NDK, debug APK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain report
+        shell: bash
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          ls "$ANDROID_HOME/ndk" 2>/dev/null || true
+          ls "$ANDROID_HOME/platforms" 2>/dev/null || true
+          java -version 2>&1 | head -1
+
+      - name: Install Gradle
+        shell: bash
+        run: |
+          curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          sudo unzip -q /tmp/gradle.zip -d /opt
+          sudo ln -sf /opt/gradle-8.7/bin/gradle /usr/local/bin/gradle
+          gradle --version | head -5
+
+      - name: Build the APK
+        shell: bash
+        run: |
+          set -o pipefail
+          cd android
+          gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log
+
+      - name: Prove the APK is a real package
+        shell: bash
+        run: |
+          apk=$(ls android/app/build/outputs/apk/debug/*.apk)
+          echo "APK: $apk"
+          ls -la "$apk"
+          buildtools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$buildtools/aapt2" dump badging "$apk" | head -6
+          echo "--- payload ---"
+          unzip -l "$apk" | grep -E "lib/|assets/fonts/|assets/ui/|AndroidManifest" | head -12
+          echo "--- the library the manifest names is present ---"
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/libsakura_android.so"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh android

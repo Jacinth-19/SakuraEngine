@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dev.sakura.engine'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'dev.sakura.engine'
+        minSdk 26            // ANativeWindow, AAudio and libvulkan.so are all present from here
+        targetSdk 34
+        versionCode 1
+        versionName '0.10.9'
+
+        ndk {
+            // The phone ABIs. x86_64 is included so the APK also runs on an emulator or a Chromebook.
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static'
+                cppFlags '-std=c++20'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            // The engine's own CMakeLists, not a copy: the Android build is a configuration of the
+            // same project, which is the point.
+            path '../../CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    sourceSets {
+        main {
+            // The repository's assets/ tree becomes the APK's assets/ tree; the native activity
+            // extracts it into the app's private directory on first launch.
+            assets.srcDirs += ['../../assets']
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Debug signing is what CI produces; it is installable, not distributable.
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    buildFeatures {
+        buildConfig false
+    }
+}

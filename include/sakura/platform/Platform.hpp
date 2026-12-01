@@ -30,14 +30,14 @@
 
 namespace sakura::platform {
 
-enum class OperatingSystem : std::uint8_t { Windows, Linux, MacOS, Unknown };
+enum class OperatingSystem : std::uint8_t { Windows, Linux, MacOS, Android, Unknown };
 
 enum class Architecture : std::uint8_t { X86_64, Arm64, X86, Unknown };
 
 struct PlatformInfo {
     OperatingSystem os = OperatingSystem::Unknown;
     Architecture arch = Architecture::Unknown;
-    std::string osName;      // "Windows", "Linux", "macOS"
+    std::string osName;      // "Windows", "Linux", "macOS", "Android"
     std::string archName;    // "x86_64", "arm64", "x86"
     std::string targetTriple; // "x86_64-windows-msvc", "x86_64-linux-gnu", "arm64-macos-none"
     std::string executableSuffix; // ".exe" on Windows, empty elsewhere

@@ -1,0 +1,208 @@
+name: Release
+
+# Cutting a release is: push a tag. Everything else here is the same three builds CI already does,
+# plus `cpack`, plus attaching the archives to a GitHub Release with checksums.
+#
+#   git tag v0.10.9 && git push origin v0.10.9
+#
+# What a tag produces today: three self-contained archives (Linux .tar.gz, Windows .zip, macOS .dmg),
+# each containing the studio, the CLI, the assets tree and -- on Windows -- the C++ runtime DLLs.
+# What it does not produce: anything signed or notarised, and nothing for Android/iOS (see
+# docs/PLATFORM_DEPLOYMENT.md for what those actually require).
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to (re)build artifacts for'
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  SAKURA_BUILD_TESTS: ON
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  linux:
+    name: Linux x86_64 (GCC, Release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build cmake libvulkan-dev
+          sudo apt-get install -y --no-install-recommends libglfw3-dev glslc || true
+
+      - name: Configure
+        shell: bash
+        run: cmake --preset linux-release -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tee configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset linux-release -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Test
+        shell: bash
+        run: ctest --preset linux-release --output-on-failure 2>&1 | tee test.log
+
+      - name: Package and prove the archive runs
+        shell: bash
+        run: |
+          set -o pipefail
+          ( cd build/linux-release && cpack )
+          rm -rf /tmp/pkgcheck && mkdir -p /tmp/pkgcheck
+          tar xzf build/linux-release/package/*.tar.gz -C /tmp/pkgcheck
+          ( cd /tmp/pkgcheck/SakuraEngine-*/ && ./SakuraStudioCLI --platform-report | head -1 )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: build/linux-release/package/*.tar.gz
+          if-no-files-found: error
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh release-linux
+
+  windows:
+    name: Windows x64 (MSVC 2022, Release)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: cmake --preset windows-msvc -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tee configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset windows-msvc-release --parallel 2>&1 | tee build.log
+
+      - name: Test
+        shell: bash
+        run: ctest --test-dir build/windows-msvc -C Release --output-on-failure 2>&1 | tee test.log
+
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          ( cd build/windows-msvc && cpack -C Release )
+          ls -la build/windows-msvc/package/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: build/windows-msvc/package/*.zip
+          if-no-files-found: error
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh release-windows
+
+  macos:
+    name: macOS arm64 (AppleClang, Release)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        shell: bash
+        run: |
+          brew install ninja molten-vk vulkan-headers shaderc || true
+          cmake --version
+
+      - name: Configure
+        shell: bash
+        run: cmake --preset macos-arm64 -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tee configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)" 2>&1 | tee build.log
+
+      - name: Test
+        shell: bash
+        run: ctest --preset macos-arm64 --output-on-failure 2>&1 | tee test.log
+
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          ( cd build/macos-arm64 && cpack )
+          ls -la build/macos-arm64/package/
+          # An unsigned .app is what we can honestly ship today; say so in the log rather than
+          # letting someone discover it at the Gatekeeper prompt.
+          echo "unsigned build: Gatekeeper will warn until the bundle is codesigned and notarised"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            build/macos-arm64/package/*.dmg
+            build/macos-arm64/package/*.tar.gz
+          if-no-files-found: error
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh release-macos
+
+  publish:
+    name: Publish GitHub Release
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum * | tee SHA256SUMS.txt
+          ls -la
+
+      - name: Create or update the release
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          # Release notes are generated from the commit list; the artefacts are the archives CPack
+          # produced on each runner, byte-for-byte, plus the checksum file.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists, replacing its assets"
+          else
+            gh release create "$TAG" --title "SakuraEngine $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size) bytes"'
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: bash .github/scripts/report-failure.sh release-publish

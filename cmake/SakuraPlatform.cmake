@@ -138,6 +138,14 @@ function(sakura_configure_packaging)
     else()
         set(CPACK_GENERATOR "TGZ")
     endif()
+    # A Windows zip that omits the C++ runtime only runs on a machine that already has Visual Studio's
+    # redistributable installed. InstallRequiredSystemLibraries copies the release CRT next to the
+    # binaries so the archive is self-contained; it is a no-op off MSVC.
+    if(MSVC)
+        set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP FALSE)
+        set(CMAKE_INSTALL_UCRT_LIBRARIES TRUE)
+        include(InstallRequiredSystemLibraries)
+    endif()
     # Same tree everywhere, so a support ticket reads the same on three platforms.
     set(CPACK_PACKAGE_DIRECTORY "${CMAKE_BINARY_DIR}/package")
     set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)

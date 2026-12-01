@@ -1,0 +1,213 @@
+// Android entry point.
+//
+// An APK is a native activity, not a desktop binary: there is no argv, no working directory and no
+// filesystem next to the executable. This file is the whole of that difference -- it unpacks the
+// APK's assets into the app's private directory on first launch, then runs the engine's CPU reference
+// renderer against the ANativeWindow that android_native_app_glue hands us.
+//
+// What this is: the engine core (ECS, animation, physics, audio, the software renderer) running on a
+// phone. What this is not: the Vulkan path. There is no swapchain here -- a Vulkan Android surface is
+// its own round of work -- so the frame is drawn on the CPU and copied into the window buffer. That is
+// honest by construction: it is the same renderer that produces docs/renders/, so a phone frame cannot
+// look better than the captures.
+
+#include <android/log.h>
+#include <android/native_window.h>
+#include <android_native_app_glue.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "sakura/anime/WickedAnimeRig.hpp"
+#include "sakura/platform/Platform.hpp"
+#include "sakura/renderer/SoftwareRenderer.hpp"
+
+namespace {
+
+constexpr const char* kLogTag = "SakuraEngine";
+constexpr const char* kAssetMarker = ".sakura_assets_extracted";
+
+void logInfo(const std::string& message) { __android_log_print(ANDROID_LOG_INFO, kLogTag, "%s", message.c_str()); }
+
+// ---------------------------------------------------------------------------------------------
+// Asset extraction: the APK's `assets/` tree becomes <internalDataPath>/assets/ exactly once.
+// ---------------------------------------------------------------------------------------------
+bool extractAssetTree(AAssetManager* manager, const std::string& assetPath, const std::filesystem::path& destination) {
+    AAssetDir* dir = AAssetManager_openDir(manager, assetPath.c_str());
+    if (dir == nullptr) return false;
+    bool ok = true;
+    const char* name = nullptr;
+    while ((name = AAssetDir_getNextFileName(dir)) != nullptr) {
+        const std::string childAsset = assetPath.empty() ? std::string{name} : assetPath + "/" + name;
+        const std::filesystem::path childDestination = destination / name;
+        AAsset* file = AAssetManager_open(manager, childAsset.c_str(), AASSET_MODE_STREAMING);
+        if (file != nullptr) {
+            const off_t length = AAsset_getLength(file);
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(length));
+            const int read = AAsset_read(file, bytes.data(), bytes.size());
+            AAsset_close(file);
+            std::error_code ec;
+            std::filesystem::create_directories(childDestination.parent_path(), ec);
+            std::ofstream out(childDestination, std::ios::binary);
+            if (!out || read != static_cast<int>(bytes.size())) {
+                ok = false;
+                continue;
+            }
+            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            continue;
+        }
+        // Not a file: treat it as a directory and recurse. AAssetDir cannot tell the two apart.
+        std::error_code ec;
+        std::filesystem::create_directories(childDestination, ec);
+        ok = extractAssetTree(manager, childAsset, childDestination) && ok;
+    }
+    AAssetDir_close(dir);
+    return ok;
+}
+
+std::string prepareAssets(android_app* app) {
+    const std::filesystem::path internal = app->activity->internalDataPath != nullptr
+                                               ? std::filesystem::path{app->activity->internalDataPath}
+                                               : std::filesystem::path{"/data/local/tmp"};
+    const std::filesystem::path assets = internal / "assets";
+    const std::filesystem::path marker = internal / kAssetMarker;
+    std::error_code ec;
+    if (!std::filesystem::exists(marker, ec)) {
+        std::filesystem::create_directories(assets, ec);
+        logInfo("extracting APK assets into " + assets.string());
+        if (extractAssetTree(app->activity->assetManager, std::string{}, assets)) {
+            std::ofstream(marker) << "v1\n";
+        } else {
+            logInfo("asset extraction reported an error; some assets may be missing");
+        }
+    }
+    return assets.string();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Window presentation
+// ---------------------------------------------------------------------------------------------
+void present(ANativeWindow* window, const sakura::renderer::ImageRGBA8& image) {
+    if (window == nullptr || image.pixels.empty()) return;
+    ANativeWindow_Buffer buffer{};
+    if (ANativeWindow_lock(window, &buffer, nullptr) != 0) return;
+    const std::uint32_t copyWidth = buffer.width < image.width ? buffer.width : image.width;
+    const std::uint32_t copyHeight = buffer.height < image.height ? buffer.height : image.height;
+    auto* destination = static_cast<std::uint8_t*>(buffer.bits);
+    for (std::uint32_t y = 0; y < copyHeight; ++y) {
+        // Nearest-neighbour row scale: the render resolution is chosen for the CPU, not for the panel.
+        const std::uint32_t sourceY = static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * image.height / buffer.height);
+        const std::uint8_t* sourceRow = image.pixels.data() + static_cast<std::size_t>(sourceY) * image.width * 4u;
+        auto* destinationRow = destination + static_cast<std::size_t>(y) * static_cast<std::size_t>(buffer.stride) * 4u;
+        for (std::uint32_t x = 0; x < buffer.width; ++x) {
+            const std::uint32_t sourceX = static_cast<std::uint32_t>(static_cast<std::uint64_t>(x) * image.width / buffer.width);
+            std::memcpy(destinationRow + static_cast<std::size_t>(x) * 4u, sourceRow + static_cast<std::size_t>(sourceX) * 4u, 4u);
+        }
+        (void)copyWidth;
+    }
+    ANativeWindow_unlockAndPost(window);
+}
+
+void handleCommand(android_app* app, int32_t command) {
+    auto* window = static_cast<ANativeWindow**>(app->userData);
+    switch (command) {
+        case APP_CMD_INIT_WINDOW:
+            if (app->window != nullptr && window != nullptr) *window = app->window;
+            logInfo("window created");
+            break;
+        case APP_CMD_TERM_WINDOW:
+            if (window != nullptr) *window = nullptr;
+            logInfo("window destroyed");
+            break;
+        case APP_CMD_GAINED_FOCUS:
+        case APP_CMD_LOST_FOCUS:
+            break;
+        default:
+            break;
+    }
+}
+
+} // namespace
+
+void android_main(android_app* app) {
+    app_dummy();
+
+    ANativeWindow* window = nullptr;
+    app->userData = &window;
+    app->onAppCmd = handleCommand;
+
+    const std::string assets = prepareAssets(app);
+    setenv("SAKURA_ASSET_DIR", assets.c_str(), 1);
+    setenv("SAKURA_USER_DATA", app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "/data/local/tmp", 1);
+
+    const auto info = sakura::platform::platformInfo();
+    logInfo("SakuraEngine on " + info.osName + " " + info.archName + " (" + info.targetTriple + "), assets " + assets);
+
+    sakura::anime::WickedAnimeRig rig = sakura::anime::WickedAnimeRig::createShowcase();
+    sakura::renderer::SoftwareRenderer renderer;
+
+    // The CPU renderer costs what it costs. Rendering at a phone panel resolution would be a slideshow,
+    // so the frame is drawn small and scaled into the window; the number is logged so it is not a
+    // guess, and the loop never renders faster than it can present.
+    float renderScale = 0.40f;
+    const auto start = std::chrono::steady_clock::now();
+    double frames = 0.0;
+    double presentedSeconds = 0.0;
+    std::chrono::steady_clock::time_point lastReport = start;
+
+    while (app->destroyRequested == 0) {
+        int events = 0;
+        android_poll_source* source = nullptr;
+        // Blocking when there is no window (nothing to draw), non-blocking otherwise.
+        while (ALooper_pollOnce(window != nullptr ? 0 : -1, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
+            if (source != nullptr) source->process(app, source);
+            if (app->destroyRequested != 0) break;
+        }
+        if (window == nullptr) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            continue;
+        }
+
+        const auto frameStart = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double>(frameStart - start).count();
+
+        sakura::renderer::RenderFrameSettings settings{};
+        const int32_t windowWidth = ANativeWindow_getWidth(window);
+        const int32_t windowHeight = ANativeWindow_getHeight(window);
+        settings.width = static_cast<std::uint32_t>(static_cast<double>(windowWidth) * renderScale);
+        settings.height = static_cast<std::uint32_t>(static_cast<double>(windowHeight) * renderScale);
+        // Supersampling doubles the ray work; on a phone the honest default is off.
+        settings.supersample2x = false;
+        settings.elapsedSeconds = static_cast<float>(elapsed);
+        settings.skyMood = 0;
+
+        const auto image = renderer.renderFrame(rig, settings);
+        present(window, image);
+
+        const auto frameEnd = std::chrono::steady_clock::now();
+        presentedSeconds = std::chrono::duration<double>(frameEnd - frameStart).count();
+        frames += 1.0;
+
+        // Frame-time telemetry in logcat, and a crude governor: if a frame takes longer than 50 ms, drop
+        // the render scale so the app stays responsive; if it is very fast, allow it back up.
+        if (frames >= 30.0) {
+            const double fps = frames / std::chrono::duration<double>(frameEnd - lastReport).count();
+            logInfo("frame " + std::to_string(static_cast<int>(frames)) + ": " + std::to_string(static_cast<int>(fps)) +
+                    " fps at " + std::to_string(settings.width) + "x" + std::to_string(settings.height) +
+                    " (cpu " + std::to_string(static_cast<int>(presentedSeconds * 1000.0)) + " ms)");
+            if (presentedSeconds > 0.050 && renderScale > 0.20f) renderScale -= 0.05f;
+            else if (presentedSeconds < 0.012 && renderScale < 0.60f) renderScale += 0.02f;
+            frames = 0.0;
+            lastReport = frameEnd;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    logInfo("activity finishing");
+}
