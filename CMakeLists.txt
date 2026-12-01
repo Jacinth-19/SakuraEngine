@@ -124,11 +124,22 @@ add_library(sakura_vma INTERFACE)
 target_include_directories(sakura_vma INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/VulkanMemoryAllocator/include")
 
 # 3c. Vendored Tracy Profiler v0.11.1 (On-Demand Socket Telemetry + Scoped Frame Zones)
-add_library(sakura_tracy STATIC third_party/tracy/public/TracyClient.cpp)
-target_include_directories(sakura_tracy PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tracy/public")
-target_compile_definitions(sakura_tracy PUBLIC TRACY_ENABLE TRACY_ON_DEMAND TRACY_NO_BROADCAST)
-if(UNIX)
-    target_link_libraries(sakura_tracy PUBLIC Threads::Threads dl)
+#
+# Not on Android. Tracy's client opens a listening socket from a static constructor and calls exit(1)
+# when it cannot reach a server; an Android app may not open that socket, so the process ended with
+# status 1 inside dlopen(), before a single line of engine code ran or could be logged. With no
+# TRACY_ENABLE, the ZoneScoped macros in the engine compile to nothing and no client is linked.
+if(SAKURA_ANDROID_BUILD)
+    add_library(sakura_tracy INTERFACE)
+    target_include_directories(sakura_tracy INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tracy/public")
+    message(STATUS "SakuraEngine: Tracy profiling off on Android -- its client exits the process when it cannot reach a server")
+else()
+    add_library(sakura_tracy STATIC third_party/tracy/public/TracyClient.cpp)
+    target_include_directories(sakura_tracy PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tracy/public")
+    target_compile_definitions(sakura_tracy PUBLIC TRACY_ENABLE TRACY_ON_DEMAND TRACY_NO_BROADCAST)
+    if(UNIX)
+        target_link_libraries(sakura_tracy PUBLIC Threads::Threads dl)
+    endif()
 endif()
 
 # 4. Core Production Anime Engine Library
