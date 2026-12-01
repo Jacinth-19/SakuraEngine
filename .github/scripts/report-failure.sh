@@ -19,7 +19,7 @@ for candidate in build.log configure.log test.log shaders.log apk-build.log pack
     if [ -f "$candidate" ]; then
         log+=$'\n'"### $candidate"$'\n\n```\n'
         if [ "$candidate" = "emulator.log" ]; then
-            log+="$(grep -E 'SakuraEngine|FATAL|AndroidRuntime' "$candidate" | tail -n 80)"
+            log+="$(grep -E '=====|SakuraEngine|FATAL|signal|Abort|alive|dead|backtrace|#0[0-9]' "$candidate" | tail -n 120)"
         else
             log+="$(grep -E -i 'error|warning C|undefined reference|cannot find|FAILED|fatal' "$candidate" | tail -n 60)"
         fi

@@ -12,6 +12,7 @@
 // look better than the captures.
 
 #include <android/log.h>
+#include <sys/system_properties.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
 
@@ -156,9 +157,14 @@ void android_main(android_app* app) {
 
     // Presentation: Vulkan surface + swapchain when the device has a driver for it, otherwise the
     // ANativeWindow buffer path. The choice is logged, so a smoke test can tell which one ran rather
-    // than assuming.
+    // than assuming. `adb shell setprop debug.sakura.present cpu` forces the CPU path, which is how a
+    // crash can be bisected between the two without rebuilding anything.
     sakura::android::VulkanPresenter vulkan;
-    bool useVulkan = std::getenv("SAKURA_ANDROID_PRESENT") == nullptr;  // CPU blit can be forced
+    char presentProp[PROP_VALUE_MAX] = {0};
+    const bool propertySaysCpu = __system_property_get("debug.sakura.present", presentProp) > 0 &&
+                                 std::strcmp(presentProp, "cpu") == 0;
+    bool useVulkan = !propertySaysCpu && std::getenv("SAKURA_ANDROID_PRESENT") == nullptr;
+    if (propertySaysCpu) logInfo("debug.sakura.present=cpu: presenting through the window buffer on purpose");
     bool vulkanTried = false;
 
     // The CPU renderer costs what it costs. Rendering at a phone panel resolution would be a slideshow,
