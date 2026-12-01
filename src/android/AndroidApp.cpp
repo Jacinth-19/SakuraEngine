@@ -193,7 +193,19 @@ extern "C" void android_main(android_app* app) {
     char presentProp[PROP_VALUE_MAX] = {0};
     const bool propertySaysCpu = __system_property_get("debug.sakura.present", presentProp) > 0 &&
                                  std::strcmp(presentProp, "cpu") == 0;
-    bool useVulkan = !propertySaysCpu && std::getenv("SAKURA_ANDROID_PRESENT") == nullptr;
+    // The Vulkan surface path exists and is exercised (see tools/README and the CI emulator job), but it
+    // is not the default: on the SwiftShader emulator it presents a few frames and then dies with a
+    // SIGSEGV inside the upload, which is a defect in this presenter, not a property of the device. The
+    // window-buffer blit is what the APK runs unless someone asks for Vulkan explicitly:
+    //   adb shell setprop debug.sakura.present vulkan      (or cpu to be explicit about the default)
+    char presentModeProp[PROP_VALUE_MAX] = {0};
+    const bool propertySaysVulkan = __system_property_get("debug.sakura.present", presentModeProp) > 0 &&
+                                    std::strcmp(presentModeProp, "vulkan") == 0;
+    const char* presentEnv = std::getenv("SAKURA_ANDROID_PRESENT");
+    const bool envSaysVulkan = presentEnv != nullptr && std::strcmp(presentEnv, "vulkan") == 0;
+    bool useVulkan = !propertySaysCpu && (propertySaysVulkan || envSaysVulkan);
+    logToFile(dataPath, useVulkan ? "present mode: Vulkan (asked for explicitly)"
+                                  : "present mode: window buffer (default)");
     if (propertySaysCpu) logInfo("debug.sakura.present=cpu: presenting through the window buffer on purpose");
     bool vulkanTried = false;
 

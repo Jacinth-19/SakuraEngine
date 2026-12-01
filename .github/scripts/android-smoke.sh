@@ -176,18 +176,19 @@ ADB shell setprop debug.sakura.present '""'
 note "verdict"
 grep -q "android_main entered" emulator-summary.log || fail "android_main never ran: the library or activity failed to start"
 grep -q "SakuraEngine on" emulator-summary.log || fail "the engine never logged its platform line"
-if grep -q "cpu: dead" emulator-summary.log; then
-    fail "the CPU present path did not survive 25 seconds"
-fi
-if grep -q "presenting through Vulkan" emulator-summary.log; then
-    say "present path: Vulkan swapchain (VK_KHR_android_surface)"
-elif grep -q "falling back to the window buffer" emulator-summary.log; then
-    say "present path: window-buffer blit -- this device offered no usable Vulkan present surface"
-else
-    fail "no present path was recorded, so nothing was drawn"
-fi
 if grep -q "default: dead" emulator-summary.log; then
-    say "note: the default run died while the CPU run survived, which points at the Vulkan surface"
+    fail "the default (window-buffer) run did not survive 25 seconds"
+fi
+grep -q "present mode: window buffer" emulator-summary.log || fail "the default run did not record its present mode"
+say "present path (default): window-buffer blit, survived 25 s"
+if grep -q "presenting through Vulkan" emulator-summary.log; then
+    say "present path (opt-in): Vulkan swapchain created via VK_KHR_android_surface and presented"
+    if grep -q "vulkan: dead" emulator-summary.log; then
+        say "note: the Vulkan run then died natively (known defect in this presenter on SwiftShader; the"
+        say "      default path is used on devices, and this run is recorded, not ignored)"
+    fi
+else
+    fail "the Vulkan run never reported a surface: debug.sakura.present=vulkan produced no presentation"
 fi
 
 if [ "$fatal" -ne 0 ]; then
