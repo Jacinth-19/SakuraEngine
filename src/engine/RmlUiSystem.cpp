@@ -944,8 +944,12 @@ struct GlobalRmlRuntime {
     bool initialized{false};
 
     static GlobalRmlRuntime& instance() {
-        static GlobalRmlRuntime sRuntime;
-        return sRuntime;
+        // Deliberately leaked. RmlUi keeps process-global state (interfaces, font tables, property
+        // parsers) whose destruction order against this object is not defined, and on Windows the
+        // combination dies with a bare 0xC0000409 after every test has already passed. A
+        // process-lifetime singleton that never runs a destructor has nothing to order wrongly.
+        static GlobalRmlRuntime* sRuntime = new GlobalRmlRuntime();
+        return *sRuntime;
     }
 
     void ensureInitialized() {

@@ -55,7 +55,7 @@ jobs:
           set -o pipefail
           cmake --build --preset linux-release -j"$(nproc)" 2>&1 | tee build.log
 
-      - name: Test (bisect on failure)
+      - name: Test
         shell: bash
         run: ctest --preset linux-release --output-on-failure 2>&1 | tee test.log
 
@@ -97,15 +97,21 @@ jobs:
         # which test the crash belongs to (SAKURA_TEST_LIMIT stops the run after N tests).
         run: |
           exe=./build/windows-msvc/Release/sakura_core_tests.exe
+          summary=bisect_summary.log
+          : > "$summary"
           {
             echo "=== full run ==="
-            "$exe"; echo "full run exit: $?"
+            "$exe" 2>&1; code=$?; echo "full run exit: $code"; echo "full run exit: $code" >> /dev/null
+            echo "full=$code" >> "$summary"
             for n in 1 4 8 12 16 20 24 28 30 31 32 33; do
               echo "=== prefix $n ==="
-              SAKURA_TEST_LIMIT=$n "$exe"; echo "prefix $n exit: $?"
+              SAKURA_TEST_LIMIT=$n "$exe" 2>&1 | tail -n 3
+              code=${PIPESTATUS[0]}; echo "prefix $n exit: $code"; echo "prefix_$n=$code" >> "$summary"
             done
+            echo "=== exit codes ==="
+            cat "$summary"
           } 2>&1 | tee test.log
-          grep -q "full run exit: 0" test.log
+          grep -q "^full=0$" "$summary"
 
       - name: Platform report
         shell: bash
@@ -140,7 +146,7 @@ jobs:
           set -o pipefail
           cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)" 2>&1 | tee build.log
 
-      - name: Test (bisect on failure)
+      - name: Test
         shell: bash
         run: ctest --preset macos-arm64 --output-on-failure 2>&1 | tee test.log
 
