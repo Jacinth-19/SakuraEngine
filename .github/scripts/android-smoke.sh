@@ -98,6 +98,9 @@ print(f'  screenshot: {w}x{h}, {len(set(sample))} distinct byte values in the fi
       f'{len(data)} bytes on disk')
 PY
     fi
+    say "$label exit-info: $(timeout 30 adb shell "dumpsys activity exit-info $PACKAGE 2>/dev/null | tr '\n' ' ' | head -c 500")"
+    say "$label fatal lines: $(grep -E 'Fatal signal|FATAL EXCEPTION|Abort message|DEBUG   :' "/tmp/${label}-main.txt" 2>/dev/null | head -6 | tr '\n' ' ')"
+    say "$label lines mentioning the app: $(grep -c "$PACKAGE" "/tmp/${label}-main.txt" 2>/dev/null)"
     echo "--- $label: why the system says the process exited ---"
     timeout 30 adb shell "dumpsys activity exit-info $PACKAGE 2>/dev/null | head -25" || echo "(no exit-info)"
     echo "--- $label: kernel log for this package ---"
