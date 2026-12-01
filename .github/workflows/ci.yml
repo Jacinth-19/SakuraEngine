@@ -229,20 +229,28 @@ jobs:
           ls "$ANDROID_HOME/platforms" 2>/dev/null || true
           java -version 2>&1 | head -1
 
-      - name: Install Gradle
-        shell: bash
-        run: |
-          curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
-          sudo unzip -q /tmp/gradle.zip -d /opt
-          sudo ln -sf /opt/gradle-8.7/bin/gradle /usr/local/bin/gradle
-          gradle --version | head -5
+      - name: Gradle (cached, with retries)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+          cache-read-only: false
 
       - name: Build the APK
         shell: bash
         run: |
           set -o pipefail
           cd android
-          gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log
+          # Maven Central answers 429 under load, which fails dependency resolution for reasons that
+          # have nothing to do with this repository. Three attempts, with the cache kept between them.
+          for attempt in 1 2 3; do
+            echo "=== assembleDebug, attempt $attempt ==="
+            if gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "the APK did not build in three attempts"
+          exit 1
 
       - name: Prove the APK is a real package
         shell: bash
@@ -256,6 +264,7 @@ jobs:
           unzip -l "$apk" | grep -E "lib/|assets/fonts/|assets/ui/|AndroidManifest" | head -12
           echo "--- the library the manifest names is present ---"
           unzip -l "$apk" | grep -q "lib/arm64-v8a/libsakura_android.so"
+          unzip -l "$apk" | grep -q "lib/x86_64/libsakura_android.so"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -287,19 +296,28 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm || echo "no /dev/kvm: the emulator will be software-emulated and slow"
 
-      - name: Install Gradle
-        shell: bash
-        run: |
-          curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
-          sudo unzip -q /tmp/gradle.zip -d /opt
-          sudo ln -sf /opt/gradle-8.7/bin/gradle /usr/local/bin/gradle
-          gradle --version | head -3
+      - name: Gradle (cached, with retries)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+          cache-read-only: false
 
       - name: Build the APK
         shell: bash
         run: |
           set -o pipefail
-          cd android && gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log
+          cd android
+          # Maven Central answers 429 under load, which fails dependency resolution for reasons that
+          # have nothing to do with this repository. Three attempts, with the cache kept between them.
+          for attempt in 1 2 3; do
+            echo "=== assembleDebug, attempt $attempt ==="
+            if gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "the APK did not build in three attempts"
+          exit 1
 
       - name: Boot, install, run, and read the log back
         timeout-minutes: 25
