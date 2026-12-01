@@ -302,12 +302,14 @@ jobs:
           cd android && gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log
 
       - name: Boot, install, run, and read the log back
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
-          target: google_apis
+          # AOSP, not google_apis: a smaller image boots faster, and nothing here needs Play services.
+          target: default
           arch: x86_64
-          profile: pixel_5
+          profile: pixel_2
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none

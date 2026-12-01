@@ -11,6 +11,9 @@ exec > >(tee emulator.log) 2>&1
 echo "=== android smoke test: $(date -u +%H:%M:%S) ==="
 
 APK=android/app/build/outputs/apk/debug/app-debug.apk
+# Nothing in here may block forever: the job's own log is not always readable from where this is
+# diagnosed, so every adb call is bounded and the script always reaches its verdict.
+ADB() { timeout 60 adb "$@" || echo "(adb $* timed out or failed)"; }
 PACKAGE=dev.sakura.engine
 ACTIVITY=android.app.NativeActivity
 
@@ -19,37 +22,39 @@ note() { echo "--- $* ---"; }
 fail() { echo "FAILURE: $*"; fatal=1; }
 
 note "device"
-adb devices
-adb shell getprop ro.build.version.sdk || true
-adb shell getprop sys.boot_completed || true
+ADB devices
+ADB shell getprop ro.build.version.sdk
+ADB shell getprop sys.boot_completed
 
 note "install"
-adb install -r "$APK" || fail "install failed"
-adb shell pm list packages | grep -q "$PACKAGE" || fail "package $PACKAGE is not installed"
+ADB install -r "$APK" || fail "install failed"
+ADB shell pm list packages | grep -q "$PACKAGE" || fail "package $PACKAGE is not installed"
 
 note "gpu capability"
-adb shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|Vulkan" | head -5 || true
+ADB shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|Vulkan" | head -5
 
 # One run of the app: clear logs, start it, let it settle, then dump what it said.
 run_once() {
     local label="$1"
     echo "===== run: $label ====="
-    adb logcat -c || true
-    adb logcat -b crash -c || true
-    adb shell am force-stop "$PACKAGE" || true
+    ADB logcat -c
+    ADB logcat -b crash -c
+    ADB shell am force-stop "$PACKAGE"
     sleep 2
-    adb shell am start -W -n "$PACKAGE/$ACTIVITY" || fail "$label: activity did not start"
-    sleep 25
+    # No -W: a native activity that draws continuously does not always report "idle" to the launcher,
+    # and waiting for that is how this step hung for an hour.
+    ADB shell am start -n "$PACKAGE/$ACTIVITY" || fail "$label: activity did not start"
+    sleep 20
     echo "--- $label: SakuraEngine log ---"
-    adb logcat -d -s SakuraEngine:V | tail -60
+    ADB logcat -d -s SakuraEngine:V | tail -60
     echo "--- $label: crash buffer ---"
-    adb logcat -d -b crash | tail -60
-    if adb shell pidof "$PACKAGE" >/dev/null 2>&1; then
+    ADB logcat -d -b crash | tail -60
+    if timeout 20 adb shell pidof "$PACKAGE" >/dev/null 2>&1; then
         echo "$label: alive"
     else
         echo "$label: dead"
     fi
-    adb shell am force-stop "$PACKAGE" || true
+    ADB shell am force-stop "$PACKAGE"
     sleep 2
 }
 
@@ -57,9 +62,9 @@ run_once() {
 run_once default
 # Run 2: the same binary with the CPU blit forced through a debug property. If run 1 dies and run 2
 # lives, the fault is in the Vulkan surface path; if both die, it is in the app itself.
-adb shell setprop debug.sakura.present cpu || true
+ADB shell setprop debug.sakura.present cpu
 run_once cpu
-adb shell setprop debug.sakura.present '""' || true
+ADB shell setprop debug.sakura.present '""'
 
 note "verdict"
 grep -q "SakuraEngine on Android" emulator.log || fail "the engine never logged its platform line"
