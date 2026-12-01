@@ -1,5 +1,8 @@
 #pragma once
 
+// Upstream omits <cstdint> and gets uint8_t/uint32_t by transitive luck; GCC 13 on a bare
+// Ubuntu runner does not, and the file fails with "'uint8_t' does not name a type".
+#include <cstdint>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>

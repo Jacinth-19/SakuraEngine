@@ -2301,8 +2301,13 @@ void testV091CjkSurveillanceSmtpTlsAndMobilePackaging() {
 #endif
 
         // (c) TLS: a real handshake + encrypted read against a local TLS endpoint.
-        require(OpenSslCliChannel::available(), "the openssl CLI should be available in this image");
-        if (opensslCliAvailable()) {
+        // This needs the openssl CLI on the host. A CI runner is not obliged to have it (the Windows
+        // image does not), so the absence is reported as a skip rather than a failure — the TLS code
+        // path itself is exercised wherever openssl does exist, which is where it is developed.
+        if (!OpenSslCliChannel::available()) {
+            std::printf("SMTP TLS handshake test skipped: no openssl CLI on this host\n");
+        }
+        if (OpenSslCliChannel::available() && opensslCliAvailable()) {
             std::error_code ec;
             const auto dir = std::filesystem::path("build/test_out/smtp_tls");
             std::filesystem::create_directories(dir, ec);
