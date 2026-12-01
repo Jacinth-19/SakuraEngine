@@ -50,7 +50,10 @@ run_once() {
     echo "--- $label: full buffer, filtered for anything about this app ---"
     ADB logcat -d 2>/dev/null | grep -E "sakura|AndroidRuntime|dlopen|UnsatisfiedLink|nativeLibrary|FATAL" | tail -60
     echo "--- $label: crash buffer ---"
-    ADB logcat -d -b crash | tail -60
+    ADB logcat -d -b crash | tail -80
+    echo "--- $label: tombstones ---"
+    timeout 30 adb shell ls -t /data/tombstones 2>/dev/null | head -3
+    if timeout 30 adb shell "cat /data/tombstones/tombstone_00 2>/dev/null | head -40"; then :; fi
     if timeout 20 adb shell pidof "$PACKAGE" >/dev/null 2>&1; then
         echo "$label: alive"
     else
@@ -78,6 +81,14 @@ if grep -q "default: dead" emulator.log; then
     echo "NOTE: the default (Vulkan-attempt) run died, the CPU run survived."
     echo "NOTE: that is a Vulkan surface fault on this emulator, not an app fault."
     echo "dead-default" > /tmp/sakura_present_fault
+fi
+
+note "symbolizing (best effort)"
+NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$(dirname "$(dirname "$(command -v sdkmanager 2>/dev/null || echo /nonexistent)")")/ndk-bundle}}"
+UNSTRIPPED=$(find android/app/build -name libsakura_android.so -path "*x86_64*" 2>/dev/null | head -1)
+echo "unstripped library: ${UNSTRIPPED:-not found}"
+if [ -n "$UNSTRIPPED" ] && [ -x "$NDK_HOME/ndk-stack" ]; then
+    "$NDK_HOME/ndk-stack" -sym "$(dirname "$UNSTRIPPED")" -dump emulator.log 2>&1 | tail -40 || true
 fi
 
 if [ "$fatal" -ne 0 ]; then
