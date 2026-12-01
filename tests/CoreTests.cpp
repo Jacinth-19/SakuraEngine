@@ -2992,6 +2992,9 @@ void testV010ReliableUdpAndSnapshots() {
 
     std::vector<NetMessage> received;
     for (int frame = 0; frame < 200; ++frame) {
+        // The sockets are real UDP sockets, so a frame has to give the kernel a chance to move the
+        // datagrams: spinning through update() in a tight loop can finish before anything is queued.
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         a.update(0.016f);
         b.update(0.016f);
         std::vector<NetMessage> batch = b.drain();
@@ -3009,8 +3012,11 @@ void testV010ReliableUdpAndSnapshots() {
     require(b.stats().fragmentsReassembled >= 1u, "the fragmented message must count as reassembled");
     require(a.stats().retransmits == 0u, "a clean loopback run must not retransmit");
 
-    // An ack must come back so the sender has a measured RTT and can retire the fragments.
+    // An ack must come back so the sender has a measured RTT and can retire the fragments. The RTT is
+    // measured in wall-clock time, so the loop has to let some of it pass -- on a fast runner the
+    // whole exchange otherwise completes inside the same millisecond and the RTT measures 0.
     for (int frame = 0; frame < 60 && a.stats().roundTripMs <= 0.0f; ++frame) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         a.update(0.016f);
         b.update(0.016f);
     }
