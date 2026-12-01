@@ -11,6 +11,19 @@ car, volumetrics, platforms.
 
 ## Features by release
 
+- **An Android Build That Actually Runs (unreleased)**: the APK is no longer just a well-formed zip. A
+  fifth CI job boots an API 30 x86_64 emulator with KVM and SwiftShader, installs the APK, starts the
+  native activity and asserts that `android_main` ran, that the engine logged its platform line and that a
+  present path was recorded — then posts the app's own boot log, logcat, ActivityManager's exit reasons
+  and screenshots as a commit comment. Getting there turned up four real faults, none of them in the
+  engine's logic: `android_main` was defined with C++ linkage while the NDK glue calls it as C (a shared
+  library links happily and then does nothing at run time); HWUI was given the window and aborted the
+  process in `RenderThread` before any engine code ran; the vendored Tracy client called `exit(1)` from a
+  static constructor because an app may not open its listening socket; and the Vulkan presenter shared one
+  fence between acquire and submit. A `VkSurfaceKHR` through `VK_KHR_android_surface` and a swapchain now
+  exist and present frames (`presenting through Vulkan: SwiftShader Device (Subzero)`), but the upload
+  still faults after a few frames, so that path is opt-in and the window-buffer blit is the default.
+
 - **Three Platforms, Built and Tested (`v0.10.9`)**: `.github/workflows/ci.yml` builds and runs the
   whole suite on `ubuntu-24.04`, `windows-2022` and `macos-latest`. Going from "preset written" to
   "green on a clean runner" turned up nine real portability faults — Jolt's `dxc` dependency, the
