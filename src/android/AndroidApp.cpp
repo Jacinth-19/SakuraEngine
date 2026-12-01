@@ -250,6 +250,8 @@ extern "C" void android_main(android_app* app) {
         const auto image = renderer.renderFrame(rig, settings);
         if (useVulkan && vulkan.valid()) {
             if (!vulkan.present(image)) {
+                logToFile(dataPath, "Vulkan present failed at frame " + std::to_string(static_cast<int>(frames)) +
+                                       ": " + vulkan.lastError() + " -- window buffer from here on");
                 logInfo("Vulkan present failed; switching to the window buffer for the rest of the run");
                 useVulkan = false;
                 present(window, image);

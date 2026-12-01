@@ -357,6 +357,16 @@ bool VulkanPresenter::ensureStaging(std::size_t bytes) {
 bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
     if (!initialized_ || image.pixels.empty()) return false;
     if (device_ == VK_NULL_HANDLE) return false;
+    // The upload loop indexes image.pixels as width*height*4 bytes. It crashed the emulator with a
+    // SIGSEGV in memmove -- a frame whose pixels were shorter than the dimensions it declared, read past
+    // the end. A wrong frame is a present that did not happen, not a dead process.
+    if (image.width == 0u || image.height == 0u) {
+        return fail("the frame has zero width or height");
+    }
+    if (image.pixels.size() < static_cast<std::size_t>(image.width) * image.height * 4u) {
+        return fail("the frame is " + std::to_string(image.pixels.size()) + " bytes but declares " +
+                    std::to_string(image.width) + "x" + std::to_string(image.height));
+    }
 
     // Wait for the previous frame before touching anything it might still be using.
     if (vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
@@ -375,6 +385,7 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
     // Upload the CPU frame, scaled to the swapchain extent, into the staging buffer.
     const std::size_t bytes = static_cast<std::size_t>(stageWidth_) * stageHeight_ * 4u;
     if (!ensureStaging(bytes)) return false;
+    if (bytes > stagingCapacity_) return fail("the staging buffer is smaller than the frame");
     void* mapped = nullptr;
     if (vkMapMemory(device_, stagingMemory_, 0, bytes, 0, &mapped) != VK_SUCCESS) return false;
     auto* destination = static_cast<std::uint8_t*>(mapped);
