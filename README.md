@@ -18,7 +18,9 @@ without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 
 ## Get a build
 
-Every push publishes installable archives as workflow artifacts; a tag publishes a GitHub Release:
+**[Download the latest release](https://github.com/Jacinth-19/SakuraEngine/releases/latest)** — every tag
+publishes Linux, Windows, macOS and Android builds with `SHA256SUMS.txt`; every push publishes the same
+archives as workflow artifacts (7-day retention):
 
 | Platform | Artifact | Notes |
 | --- | --- | --- |
