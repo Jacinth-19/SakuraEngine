@@ -136,7 +136,7 @@ PY
         | grep -iE "androidruntime|fatal|dlopen|unsatisfied|signal [0-9]|abort|lmkd|lowmemory|avc: denied|ANR in|backtrace" \
         | tail -40 || echo "(none)"
     echo "--- $label: crash buffer ---"
-    tail -40 "/tmp/${label}-crash.txt" || echo "(none)"
+    timeout 40 adb logcat -d -b crash 2>/dev/null | head -40 || echo "(none)"
     echo "--- $label: native crash record ---"
     timeout 40 adb shell "dumpsys dropbox --print data_app_native_crash 2>/dev/null | tail -50" || true
     echo "--- $label: which native library did the system pick ---"
