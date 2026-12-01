@@ -99,7 +99,7 @@ std::vector<std::string> requiredVulkanInstanceExtensions();
 bool vulkanLoaderAvailable();
 
 // One line describing this build for logs and crash reports:
-// "SakuraEngine 0.10.8 | linux x86_64 | vulkan 1.3 | loader libvulkan.so.1 | assets=<path>"
+// "SakuraEngine 0.10.9 | linux x86_64 | vulkan 1.3 | loader libvulkan.so.1 | assets=<path>"
 std::string platformSummary();
 
 // A deployment checklist item: what a shippable build needs that the compiler will not tell you.

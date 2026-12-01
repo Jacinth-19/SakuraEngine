@@ -71,10 +71,11 @@ Shipping:
   adds a CPack `TGZ`. An AppImage is the same tree plus an `AppRun`; nothing in the engine assumes FHS
   paths.
 
-## Windows (configured, not verified here)
+## Windows (built and tested in CI, not on a developer machine)
 
-No Windows machine or MSVC in this environment, so the Windows half of this section is *what the build
-system does*, and the honest status is "preset written, CI not run".
+No Windows machine or MSVC in this environment, so everything below was proven by the Windows job in
+`.github/workflows/ci.yml` — `windows-2022`, MSVC 2022, Ninja-free Visual Studio generator, full test
+suite — rather than by a person sitting at a Windows box. The commands are the same either way.
 
 ```powershell
 # Visual Studio 2022 generator (produces build\windows-msvc\SakuraEngine.sln)
@@ -95,7 +96,12 @@ rather not ship the MSVC redistributable.
 Shipping: a ZIP of the tree above. Authenticode-sign the `.exe` before distributing or SmartScreen will
 warn on first launch.
 
-## macOS (configured, not verified here)
+## macOS (built and tested in CI, bundling not exercised)
+
+The `macos-latest` job in CI configures, builds and tests the `macos-arm64` preset with AppleClang and
+Xcode 26. What has *not* been exercised is the bundle: CI builds the CLI and the test binary, not a
+`MACOSX_BUNDLE` target, and nobody has signed or notarised anything. The layout below is therefore the
+target shape, not a verified artifact.
 
 ```bash
 brew install molten-vk vulkan-headers vulkan-loader shaderc
@@ -113,7 +119,7 @@ SakuraEngine.app/Contents/Frameworks/libMoltenVK.dylib
 SakuraEngine.app/Contents/Info.plist      (generated from cmake/MacOSXBundleInfo.plist.in)
 ```
 
-`platform::assetSearchPaths()` already looks in `Contents/Resources/assets` (second entry, after
+`platform::assetSearchPaths()` looks in `Contents/Resources/assets` (second entry, after
 `$SAKURA_ASSET_DIR` and the portable `<exe>/assets`), and `platform::vulkanLoaderCandidates()` tries
 `libvulkan.1.dylib`, `libMoltenVK.dylib`, the Homebrew paths and `@executable_path/../Frameworks`.
 Bundling the dylib and pointing `VK_ICD_FILENAMES` at nothing is the normal distribution shape; shipping
@@ -132,16 +138,43 @@ listed as a required item in `platform::deploymentChecklist()` on Apple builds.
 
 ## Verification matrix
 
-| Platform | Configure | Build | Tests | Capture | Notes |
-| --- | --- | --- | --- | --- | --- |
-| Linux x86_64 (GCC 12) | **yes** (preset) | **yes** | **yes** (33/33) | **yes** (45 frames) | the verified target |
-| Windows x64 | preset written | not run | not run | not run | needs MSVC + Vulkan SDK on a Windows machine |
-| macOS arm64 / x64 | preset written | not run | not run | not run | needs MoltenVK; instance flags wired, unexecuted |
-| GPU (any platform) | — | — | — | — | there is no Vulkan ICD in this environment: every GPU pass is compile-verified, not executed |
+Status of the three desktop targets plus the GPU path, as of `v0.10.9`. "CI" means the job in
+`.github/workflows/ci.yml` did it on a clean runner; "developer machine" means it has only ever been
+done interactively on Linux.
 
-That last row is the important one. The platform layer is real code that runs (Linux builds exercise it
-on every test run), but the Vulkan device path on Windows and macOS has never been executed by anyone in
-this repository, and neither has the GPU path on Linux.
+| Platform | Configure | Build | Tests | Interactive demo | Capture | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x86_64 (GCC 13) | **yes** (CI + local) | **yes** (CI + local) | **yes**, 33/33 (CI + local) | **yes** (local, GLFW demo) | **yes**, 44 frames (local, software renderer) | the development target |
+| Windows x64 (MSVC 2022) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | no GPU on the runner: builds the headless object-library path |
+| macOS arm64 (AppleClang, Xcode 26) | **yes** (CI) | **yes** (CI) | **yes**, 33/33 (CI) | not run | not run | MoltenVK instance flags and the Apple loader list are unit-tested; no Metal device available |
+| GPU (any platform) | — | — | — | — | — | there is no Vulkan ICD in this environment: every GPU pass is compile-verified, not executed |
+
+What CI does **not** prove, stated plainly: the runners have no GPU, and the Linux runner has no
+`glslc`, so the workflow builds the object-library path (`sakura_vulkan13_rhi_obj`) rather than the
+GLFW demo, and no shader is compiled to SPIR-V there. A green Windows or macOS job means "this tree
+configures, compiles, links and passes the suite on that OS with that compiler" — not "the editor
+window opened and drew a frame".
+
+### What crossing the platform line actually cost (v0.10.9)
+
+Every item below failed on a real runner and was fixed in the tree; this is the list of things a
+Linux-only build cannot discover:
+
+| Symptom on the runner | Cause | Fix |
+| --- | --- | --- |
+| Linux: `/bin/dxc: not found` | Jolt's `JPH_USE_VK=ON` compiles its HLSL compute with the DX Compiler whenever Vulkan is found | `JPH_USE_VK OFF`: the engine's physics is CPU-side |
+| Windows: `LNK2038 RuntimeLibrary 'MT_StaticRelease' vs 'MD_DynamicRelease'` | Jolt defaults to the static MSVC runtime, so its objects demand `libcpmt.lib` next to our `/MD` objects | pin `CMAKE_MSVC_RUNTIME_LIBRARY` before any `add_subdirectory`, `USE_STATIC_MSVC_RUNTIME_LIBRARY OFF` |
+| macOS: `Foundation.h … unknown type name 'NSString'` | `JPH_USE_MTL=ON` pulls Jolt's Metal driver into the unity build, where Objective-C headers are parsed as C++ | `JPH_USE_MTL OFF` |
+| macOS: `htonl: expected unqualified-id` | Apple `#define`s the byte-order helpers, so `::htonl(…)` is a syntax error there | call them unqualified |
+| Linux: `'uint8_t' does not name a type` in `bc7enc_rdo/ert.h` | upstream header relied on transitive includes | include `<cstdint>` |
+| Windows tests: digest mismatch on the Defold bundle | text-mode `ofstream` rewrote LF to CRLF, so the hash of the bytes on disk differed | write the fixture in binary mode |
+| Windows tests: `0xC0000409` after every test passed | the process died inside static teardown, with RmlUi's process-global state being torn down around our wrapper | the RmlUi runtime singleton is intentionally leaked |
+| macOS tests: "the sender must measure an RTT from acks" | 60 update()s with no sleep finished inside one millisecond on a fast runner, so the RTT rounded to 0 | poll with a millisecond per frame |
+| macOS tests: "the same seed must produce the same simulation" | the assertion compared a 300-step fluid against a 60-step one and only passed by tolerance | compare two identically seeded runs |
+
+The first three were invisible from logs this environment could not download, so the workflow now
+posts the compiler tail to the commit as a comment when a job fails — a run log is only useful if it
+can be read.
 
 ## What is still missing
 
@@ -149,7 +182,9 @@ this repository, and neither has the GPU path on Linux.
   Metal path would mean a second RHI and a second shader variant set (MSL instead of SPIR-V).
 - **Consoles.** Same answer as Wicked: vendor SDKs and NDAs, nothing to build here.
 - **Code signing automation.** The checklist names the steps; no CI job signs anything yet.
-- **Windows/macOS CI.** The presets exist and the platform code is unit-tested, but no runner has built
-  those configurations.
+- **Play-testing on Windows and macOS.** CI builds and tests both, but no GPU-backed runner has opened
+  the editor there, so interaction, frame pacing and driver behaviour on those platforms are unknown.
+- **The interactive demo in CI.** Neither runner has `glslc`/GLFW in the workflow's install step, so the
+  GLFW demo target and the shader compile are still developer-machine-only.
 - **iOS/Android packaging** is a separate path (`DefoldPlatformBundler`, APK/IPA writers) and is not the
   desktop story described here.

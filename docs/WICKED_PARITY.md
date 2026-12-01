@@ -604,3 +604,57 @@ What is not true:
   prove the ABI claim.
 - **No GPU execution**, unchanged from previous rounds: the platform layer runs, the renderer does not.
 - Console targets remain out of reach for the same reason as Wicked's: vendor SDKs and NDAs.
+
+## v0.10.9 — the platform rows stop being claims
+
+v0.10.8 wrote down how three platforms *would* build. That is the kind of sentence a repository can keep
+telling itself for years, so this round replaced it with three jobs that either pass or fail on a machine
+nobody here has touched.
+
+### 1. What runs now
+
+`.github/workflows/ci.yml`, three independent jobs, no `concurrency: cancel-in-progress` (a push and the
+`pull_request` it opens are two runs of the same ref; cancelling one made macOS report "cancelled" instead
+of anything useful):
+
+| Job | Runner | Configure | Build | Test | Platform report |
+| --- | --- | --- | --- | --- | --- |
+| Linux x86_64 | `ubuntu-24.04`, GCC 13 | `linux-release` | full tree | 33/33 | `--platform-report` |
+| Windows x64 | `windows-2022`, MSVC 2022 | `windows-msvc` | full tree | 33/33 | `--platform-report` |
+| macOS arm64 | `macos-latest`, AppleClang / Xcode 26 | `macos-arm64` | full tree | 33/33 | `--platform-report` |
+
+All three went green on `v0.10.9` (`runs/46577704693`). The interesting part is not the green tick; it is
+that crossing the line found nine things a Linux-only build structurally cannot see. They are tabulated in
+[`docs/PLATFORM_DEPLOYMENT.md`](PLATFORM_DEPLOYMENT.md#what-crossing-the-platform-line-actually-cost-v0109):
+Jolt's `dxc` dependency, the static-vs-dynamic MSVC runtime clash, Jolt pulling Metal headers into a C++
+unity build, Apple defining `htonl`/`ntohs` as macros, a vendored header that relied on transitive
+includes, CRLF-vs-LF turning a digest fixture into a mismatch, a Windows teardown crash reached through
+RmlUi's process-global state, and two tests that assumed loopback sockets deliver instantly and that
+elapsed wall-clock time is never zero.
+
+### 2. The workflow reports its own failures
+
+Run logs live behind `results-receiver.actions.githubusercontent.com`. From some environments that host is
+unreachable, and `gh run view --log-failed` returns `EOF` rather than a compiler error — which is exactly
+the situation this round started in. So every job ends with a `Report failure` step that posts the tail of
+the failing log to the commit as a comment via `api.github.com`. All nine faults above were found that way.
+A diagnostic path that only works when the network cooperates is not a diagnostic path.
+
+### 3. Parks and honest edges
+
+Two bugs found by CI were not portability bugs but *wrong tests*, which is worth saying out loud: an
+assertion that compared a 300-step fluid against a 60-step one and passed on tolerance, and a UDP test that
+assumed a datagram is already queued when `send()` returns. Making them correct made them stricter, not
+weaker.
+
+What is not true here:
+
+- **Green does not mean the editor runs on Windows or macOS.** The runners have no GPU. Both platforms
+  compile, link and pass the suite; nobody has opened a window, drawn a frame or measured a frame time there.
+- **The GPU path is still unexecuted everywhere.** No Vulkan ICD here, and the Linux runner has no `glslc`,
+  so CI builds `sakura_vulkan13_rhi_obj` — the object-library path — and compiles no shader.
+- **No signing, notarisation or bundle is produced in CI.** `macos-latest` builds the CLI and the tests, not
+  a `MACOSX_BUNDLE`, and nothing is codesigned.
+- **DX12 and native Metal still do not exist**, unchanged from v0.10.8: MoltenVK is a Vulkan-on-Metal
+  translation layer, not a Metal backend.
+- **Console targets** remain out of reach for the same reason as Wicked's: vendor SDKs and NDAs.

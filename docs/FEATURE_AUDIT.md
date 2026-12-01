@@ -15,7 +15,7 @@ the previous round's notes.
 | **Compile-only** | Present as GLSL/pipeline/descriptor code that has never been executed, because no GPU is available in this environment. |
 | **Open** | Not implemented. |
 
-Counts at this commit (`v0.10.8`): **56 headers, 61 implementation files, ~57 000 lines of engine code,
+Counts at this commit (`v0.10.9`): **56 headers, 61 implementation files, ~57 000 lines of engine code,
 33 test functions (5 300 lines), 44 captures, 33 shaders.**
 
 ## Animation

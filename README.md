@@ -3,13 +3,16 @@
 **A stylized 3D game engine, its studio IDE, and a reference renderer that can draw the same frame
 without a GPU.** C++20 · Vulkan 1.3 · Windows, Linux, macOS.
 
+[![CI](https://github.com/Jacinth-19/SakuraEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/Jacinth-19/SakuraEngine/actions/workflows/ci.yml)
+— built and tested on `ubuntu-24.04` (GCC), `windows-2022` (MSVC) and `macos-latest` (AppleClang).
+
 ![SakuraEngine hero frame](docs/renders/00_sakura_live_showcase.gif)
 
 | | |
 | --- | --- |
-| **Version** | `0.10.8` |
-| **Build** | Linux x86_64 — verified here (configure, build, tests, captures) · Windows/macOS — presets written, no runner in this repo |
-| **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.8 ALL tests passed` |
+| **Version** | `0.10.9` |
+| **Build** | Linux x86_64 (GCC 13) · Windows x64 (MSVC 2022) · macOS arm64 (AppleClang) — all three configured, built and tested in [GitHub Actions](https://github.com/Jacinth-19/SakuraEngine/actions) |
+| **Tests** | 33 test functions, 5 300 lines, `SakuraEngine v0.10.9 ALL tests passed` on all three platforms |
 | **GPU** | No Vulkan ICD in the build environment: every shader is *compile-verified* (glslang) and mirrored by a tested CPU implementation. Nothing here has run on a device. |
 | **Code** | 56 headers · 61 implementation files · ~57 000 lines · 33 shaders · 44 rendered captures + a showcase GIF |
 
@@ -101,8 +104,12 @@ The full, unflattering version — including what is only *tested* and what is n
   is no client prediction.
 - **Animation clips are evaluated in the ECS layer, but the demo rig poses procedurally.** No authored
   `.glb` clip is played in the viewport yet.
-- **Windows and macOS builds are unverified.** The presets and platform code exist and the Linux build
-  exercises the platform layer on every test run; no Windows or macOS runner has ever built this tree.
+- **CI reaches the headless build, not the interactive demo.** The runners have no GPU, and the Linux
+  runner has no `glslc`, so CI builds the object-library path and runs the full suite; the GLFW demo
+  window and the SPIR-V shader compile are exercised only on a developer machine with the Vulkan SDK.
+- **The Windows and macOS rows are build-and-test facts, not play-tests.** Both platforms compile the
+  engine, link the binaries and pass all 33 suites in CI. Nobody has launched the editor on either,
+  because there is no GPU behind those runners.
 
 ## How it is built
 
@@ -164,6 +171,7 @@ Every frame ever rendered by this repository (44 captures): [`docs/GALLERY.md`](
 
 | Version | What landed |
 | --- | --- |
+| `0.10.9` | CI on three real platforms: GitHub Actions builds and tests Linux, Windows (MSVC) and macOS (AppleClang), and the portability work that made the Windows and macOS rows true |
 | `0.10.8` | Platform layer: Windows/Linux/macOS presets, asset discovery, loader probing, deployment checklist, MoltenVK portability instance flags, bundles and packaging |
 | `0.10.7` | Volumetric clouds as a height-field march, caustics centred on their own mean, exact planar reflections |
 | `0.10.6` | Soft-particle second pass, a clocked anime sky (`animeSky`), a watertight 840-vertex sports car |

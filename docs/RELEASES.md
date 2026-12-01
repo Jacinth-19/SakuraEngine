@@ -11,6 +11,15 @@ car, volumetrics, platforms.
 
 ## Features by release
 
+- **Three Platforms, Built and Tested (`v0.10.9`)**: `.github/workflows/ci.yml` builds and runs the
+  whole suite on `ubuntu-24.04`, `windows-2022` and `macos-latest`. Going from "preset written" to
+  "green on a clean runner" turned up nine real portability faults — Jolt's `dxc` dependency, the
+  static/dynamic MSVC runtime clash, Jolt's Metal drag-in, Apple's `htonl` macros, a missing
+  `<cstdint>`, CRLF-vs-LF in a digest fixture, a Windows teardown crash through RmlUi's global state,
+  and two tests that assumed the same-instant delivery and zero elapsed time of loopback sockets. The
+  workflow also reports its own failures: when a job fails it posts the compiler tail to the commit as
+  a comment, because a run log that cannot be opened is not a diagnostic.
+
 - **Three Platforms, One Project (`v0.10.8`)**: the build and the deployment story are now first-class
   code instead of folklore. `CMakePresets.json` gives Linux, Windows and macOS named configure/build/test
   commands; `cmake/SakuraPlatform.cmake` owns detection, deployment targets, RPATH, `.app` bundles, the
