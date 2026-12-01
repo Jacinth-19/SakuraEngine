@@ -67,6 +67,8 @@ run_once() {
     timeout 40 adb shell "dumpsys dropbox --print data_app_native_crash 2>/dev/null | tail -50" || true
     echo "--- $label: which native library did the system pick ---"
     timeout 30 adb shell "pm dump $PACKAGE 2>/dev/null | grep -iE 'primaryCpuAbi|nativeLibraryDir'" || true
+    echo "--- $label: the app's own boot log (drawn from its data dir, not logcat) ---"
+    timeout 30 adb shell "run-as $PACKAGE cat files/sakura-boot.log 2>/dev/null" || echo "(no boot log: android_main did not run, or run-as is unavailable)"
     echo "--- $label: tombstones ---"
     timeout 30 adb shell "ls -t /data/tombstones 2>/dev/null | head -3; cat /data/tombstones/tombstone_00 2>/dev/null | head -25" || true
     if timeout 20 adb shell pidof "$PACKAGE" >/dev/null 2>&1; then

@@ -44,6 +44,15 @@ constexpr const char* kAssetMarker = ".sakura_assets_extracted";
 
 void logInfo(const std::string& message) { __android_log_print(ANDROID_LOG_INFO, kLogTag, "%s", message.c_str()); }
 
+// A second witness. Logcat on an emulator can swallow messages (and did, in CI: the app ran with the
+// process alive and not one SakuraEngine line in the buffer), so the same lines are appended to a file
+// in the app's own data directory, where `adb shell run-as` can read them.
+void logToFile(const std::string& internalDataPath, const std::string& message) {
+    if (internalDataPath.empty()) return;
+    std::ofstream out(internalDataPath + "/sakura-boot.log", std::ios::app);
+    if (out) out << message << "\n";
+}
+
 // ---------------------------------------------------------------------------------------------
 // Asset extraction: the APK's `assets/` tree becomes <internalDataPath>/assets/ exactly once.
 // ---------------------------------------------------------------------------------------------
@@ -149,6 +158,10 @@ void android_main(android_app* app) {
     // First line out, before anything that can fail: if this never appears in logcat, the fault is in
     // loading the library or creating the activity, not in the engine.
     logInfo("android_main entered");
+    const std::string dataPath = app->activity != nullptr && app->activity->internalDataPath != nullptr
+                                     ? std::string{app->activity->internalDataPath}
+                                     : std::string{};
+    logToFile(dataPath, "android_main entered");
 
     ANativeWindow* window = nullptr;
     app->userData = &window;
@@ -161,6 +174,7 @@ void android_main(android_app* app) {
     setenv("SAKURA_USER_DATA", app->activity->internalDataPath != nullptr ? app->activity->internalDataPath : "/data/local/tmp", 1);
 
     const auto info = sakura::platform::platformInfo();
+    logToFile(dataPath, "SakuraEngine on " + info.osName + " " + info.archName);
     logInfo("SakuraEngine on " + info.osName + " " + info.archName + " (" + info.targetTriple + "), assets " + assets);
 
     sakura::anime::WickedAnimeRig rig = sakura::anime::WickedAnimeRig::createShowcase();
