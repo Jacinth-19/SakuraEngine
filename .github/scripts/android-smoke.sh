@@ -50,6 +50,10 @@ ADB shell dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES|Vulkan" | head -5
 run_once() {
     local label="$1"
     echo "===== run: $label ====="
+    # Ask the dynamic linker to report every dlopen it performs and every failure it hits. If our
+    # library is never loaded, or is loaded and rejected, this is where it says so -- the app's own uid
+    # never emits a line, so the reason has to come from the loader.
+    timeout 30 adb shell setprop debug.ld.all dlopen,dlerror 2>/dev/null || true
     ADB logcat -c
     ADB logcat -b crash -c
     ADB shell am force-stop "$PACKAGE"
@@ -95,7 +99,8 @@ PY
     fi
     say "$label exit-info: $(timeout 30 adb shell "dumpsys activity exit-info $PACKAGE 2>/dev/null | tr '\n' ' ' | head -c 500")"
     say "$label fatal lines: $(grep -E 'Fatal signal|FATAL EXCEPTION|Abort message|DEBUG   :' "/tmp/${label}-main.txt" 2>/dev/null | head -6 | tr '\n' ' ')"
-    say "$label lines mentioning the app: $(grep -c "$PACKAGE" "/tmp/${label}-main.txt" 2>/dev/null)"
+    say "$label lines mentioning the app: $(timeout 40 adb logcat -d -t 2000 2>/dev/null | grep -c "$PACKAGE")"
+    say "$label linker: $(timeout 40 adb logcat -d -t 2000 2>/dev/null | grep -iE "linker|dlopen|dlerror|ld-android" | head -8 | tr '\n' ' ')"
     echo "--- $label: why the system says the process exited ---"
     timeout 30 adb shell "dumpsys activity exit-info $PACKAGE 2>/dev/null | head -25" || echo "(no exit-info)"
     echo "--- $label: kernel log for this package ---"
