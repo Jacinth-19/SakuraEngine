@@ -2020,6 +2020,8 @@ private:
 
 #if defined(__unix__) || defined(__APPLE__)
 // Minimal line-oriented SMTP responder used by the plaintext round-trip test.
+// htonl/ntohs are #defined on Apple, so they are called unqualified below: `::htonl(...)` is a
+// syntax error on macOS even though it is a plain function on Linux and Windows.
 class LoopbackSmtpServer {
 public:
     explicit LoopbackSmtpServer(std::string receivedBody) : body_(std::move(receivedBody)) {}
@@ -2031,13 +2033,13 @@ public:
         ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port = 0;
         if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) return false;
         if (::listen(listenFd_, 1) != 0) return false;
         socklen_t len = sizeof(addr);
         ::getsockname(listenFd_, reinterpret_cast<sockaddr*>(&addr), &len);
-        port_ = ::ntohs(addr.sin_port);
+        port_ = ntohs(addr.sin_port);
         return true;
     }
 
