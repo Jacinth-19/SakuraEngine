@@ -54,6 +54,8 @@ private:
     void destroySwapchain();
     bool ensureStaging(std::size_t bytes);
 
+    // The window the surface was created from; the swapchain extent falls back to its size.
+    ANativeWindow* window_{nullptr};
     VkInstance instance_{VK_NULL_HANDLE};
     VkSurfaceKHR surface_{VK_NULL_HANDLE};
     VkPhysicalDevice physicalDevice_{VK_NULL_HANDLE};
