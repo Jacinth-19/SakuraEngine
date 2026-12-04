@@ -13,6 +13,7 @@
 // captures come from." Not: "the GPU renderer runs on Android."
 
 #include "AndroidVulkanPresenter.hpp"
+#include "EvidenceLog.hpp"
 
 #include <android/native_window.h>
 
@@ -386,13 +387,39 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
     const std::size_t bytes = static_cast<std::size_t>(stageWidth_) * stageHeight_ * 4u;
     if (!ensureStaging(bytes)) return false;
     if (bytes > stagingCapacity_) return fail("the staging buffer is smaller than the frame");
+
+    // The emulator refuses this upload with a SIGSEGV inside memmove, and every value that could be wrong
+    // here is a number -- so print them once. Whatever the next run says is worth more than another guess:
+    // extent vs frame vs capacity, all from the same frame, all in the boot log a crash cannot eat.
+    static bool uploadLogged = false;
+    if (!uploadLogged) {
+        uploadLogged = true;
+        logEvidence("vulkan upload: swapchain " + std::to_string(stageWidth_) + "x" + std::to_string(stageHeight_) +
+                    " frame " + std::to_string(image.width) + "x" + std::to_string(image.height) + " (" +
+                    std::to_string(image.pixels.size()) + " bytes) staging capacity " +
+                    std::to_string(stagingCapacity_) + " bytes, needs " + std::to_string(bytes));
+    }
+    if (bytes == 0u) return fail("the staging upload has zero bytes");
+
     void* mapped = nullptr;
-    if (vkMapMemory(device_, stagingMemory_, 0, bytes, 0, &mapped) != VK_SUCCESS) return false;
+    // VK_WHOLE_SIZE, not `bytes`: a driver is free to treat a sized mapping as its own range, and the
+    // allocation is already exactly the staging size.
+    if (vkMapMemory(device_, stagingMemory_, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS ||
+        mapped == nullptr) {
+        return fail("vkMapMemory(staging) returned no usable pointer");
+    }
     auto* destination = static_cast<std::uint8_t*>(mapped);
+    const std::size_t rowBytes = static_cast<std::size_t>(stageWidth_) * 4u;
+    if (rowBytes > bytes || static_cast<std::size_t>(stageHeight_) * rowBytes > bytes) {
+        vkUnmapMemory(device_, stagingMemory_);
+        // Never write past the mapping to find out what would have happened.
+        return fail("the staging upload would write past the buffer: " + std::to_string(rowBytes) + " B rows, " +
+                    std::to_string(bytes) + " B total");
+    }
     for (std::uint32_t y = 0; y < stageHeight_; ++y) {
         const std::uint32_t sourceY = static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * image.height / stageHeight_);
         const std::uint8_t* sourceRow = image.pixels.data() + static_cast<std::size_t>(sourceY) * image.width * 4u;
-        std::uint8_t* destinationRow = destination + static_cast<std::size_t>(y) * stageWidth_ * 4u;
+        std::uint8_t* destinationRow = destination + static_cast<std::size_t>(y) * rowBytes;
         for (std::uint32_t x = 0; x < stageWidth_; ++x) {
             const std::uint32_t sourceX = static_cast<std::uint32_t>(static_cast<std::uint64_t>(x) * image.width / stageWidth_);
             const std::uint8_t* src = sourceRow + static_cast<std::size_t>(sourceX) * 4u;
@@ -488,6 +515,14 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
             return fail("recreating the frame semaphores failed");
         }
         return createSwapchain();
+    }
+    // The first few presents, to bound where a crash lands: a run that logs 1..4 and then stops died on
+    // the fifth, which is a different bug from one that never logs a first present at all.
+    static int presentsLogged = 0;
+    if (result == VK_SUCCESS && presentsLogged < 5) {
+        ++presentsLogged;
+        logEvidence("vulkan present " + std::to_string(presentsLogged) + " queued at " +
+                    std::to_string(stageWidth_) + "x" + std::to_string(stageHeight_));
     }
     return result == VK_SUCCESS;
 }

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "AndroidVulkanPresenter.hpp"
+#include "EvidenceLog.hpp"
 
 #include "sakura/anime/WickedAnimeRig.hpp"
 #include "sakura/platform/Platform.hpp"
@@ -57,11 +58,6 @@ void logToFile(const std::string& internalDataPath, const std::string& message) 
 // that file than in logcat: the smoke test reads the file back, and a phone user can send it with one adb
 // command (`adb shell run-as dev.sakura.engine cat files/sakura-boot.log`).
 std::string gEvidencePath;
-
-void logEvidence(const std::string& message) {
-    logInfo(message);
-    logToFile(gEvidencePath, message);
-}
 
 // ---------------------------------------------------------------------------------------------
 // Asset extraction: the APK's `assets/` tree becomes <internalDataPath>/assets/ exactly once.
@@ -161,14 +157,14 @@ void present(ANativeWindow* window, const sakura::renderer::ImageRGBA8& image) {
     static bool formatLogged = false;
     if (!formatLogged) {
         formatLogged = true;
-        logEvidence("window buffer " + std::to_string(buffer.width) + "x" + std::to_string(buffer.height) +
+        sakura::android::logEvidence("window buffer " + std::to_string(buffer.width) + "x" + std::to_string(buffer.height) +
                     " format=" + std::to_string(buffer.format) + " stride=" + std::to_string(buffer.stride));
     }
 
     if (!isKnownWindowFormat(buffer.format) || buffer.bits == nullptr || buffer.stride <= 0 ||
         buffer.width == 0 || buffer.height == 0) {
         // An unknown format is not something to scribble four bytes per pixel into.
-        logEvidence("window buffer format " + std::to_string(buffer.format) +
+        sakura::android::logEvidence("window buffer format " + std::to_string(buffer.format) +
                     " is not one this blit understands -- the frame will be stale or blank");
         ANativeWindow_unlockAndPost(window);
         return;
@@ -216,6 +212,15 @@ void handleCommand(android_app* app, int32_t command) {
 }
 
 } // namespace
+
+namespace sakura::android {
+
+void logEvidence(const std::string& message) {
+    logInfo(message);
+    logToFile(gEvidencePath, message);
+}
+
+} // namespace sakura::android
 
 // extern "C" is load-bearing: this function is called by android_native_app_glue.c, which is C. Without
 // it the symbol is mangled, the shared library links anyway (undefined symbols are permitted in a
