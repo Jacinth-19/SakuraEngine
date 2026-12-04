@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <array>
+#include <csetjmp>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -27,6 +29,47 @@ namespace sakura::android {
 namespace {
 
 constexpr const char* kRequiredDeviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+
+// A driver can hand back a mapping that is not actually usable. This emulator's SwiftShader does: it
+// returns an address whose first page is not mapped, and the first pixel store is a SIGSEGV in memmove that
+// kills the process over something the app cannot fix. So the mapping is probed once under a signal
+// handler: an unusable mapping becomes a failed present -- which has a documented fallback -- instead of a
+// dead app.
+sigjmp_buf gProbeJump;
+volatile std::sig_atomic_t gProbing = 0;
+
+void probeHandler(int) {
+    if (gProbing != 0) std::siglongjmp(gProbeJump, 1);
+    std::abort();
+}
+
+bool mappingIsWritable(void* pointer, std::size_t bytes) {
+    if (pointer == nullptr || bytes == 0u) return false;
+    struct sigaction probe {};
+    struct sigaction previousSegv {};
+    struct sigaction previousBus {};
+    probe.sa_handler = probeHandler;
+    sigemptyset(&probe.sa_mask);
+    probe.sa_flags = SA_NODEFER;
+    sigaction(SIGSEGV, &probe, &previousSegv);
+    sigaction(SIGBUS, &probe, &previousBus);
+    volatile bool writable = false;
+    gProbing = 1;
+    if (sigsetjmp(gProbeJump, 1) == 0) {
+        // First and last byte: the two places an under-sized or unmapped region shows up.
+        auto* first = static_cast<volatile std::uint8_t*>(pointer);
+        const std::uint8_t savedFirst = first[0];
+        first[0] = savedFirst;
+        auto* last = static_cast<volatile std::uint8_t*>(pointer) + bytes - 1u;
+        const std::uint8_t savedLast = *last;
+        *last = savedLast;
+        writable = true;
+    }
+    gProbing = 0;
+    sigaction(SIGSEGV, &previousSegv, nullptr);
+    sigaction(SIGBUS, &previousBus, nullptr);
+    return writable;
+}
 
 std::string describe(VkResult result) {
     switch (result) {
@@ -438,12 +481,21 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
         return fail("the staging upload would write past the buffer: " + std::to_string(rowBytes) + " B rows, " +
                     std::to_string(bytes) + " B total");
     }
+    static bool rowsLogged = false;
+    const bool firstFrame = !rowsLogged;
     logEvidence("vulkan upload: mapping " + std::to_string(reinterpret_cast<std::uintptr_t>(mapped)) + " for " +
                 std::to_string(bytes) + " bytes, rows of " + std::to_string(rowBytes));
+    if (!mappingIsWritable(mapped, bytes)) {
+        vkUnmapMemory(device_, stagingMemory_);
+        // fail() tears the presenter down, so android_main switches to the window buffer and keeps drawing.
+        return fail("the driver's staging mapping at " +
+                    std::to_string(reinterpret_cast<std::uintptr_t>(mapped)) + " is not writable (" +
+                    std::to_string(bytes) + " bytes): the CPU frame cannot reach the swapchain on this driver");
+    }
     for (std::uint32_t y = 0; y < stageHeight_; ++y) {
         // A crash inside this loop leaves no trace of its own, so the progress marks below bound it: the last
         // row printed is the last row that completed.
-        if (y % 256u == 0u) {
+        if (firstFrame && y % 256u == 0u) {
             logEvidence("vulkan upload: row " + std::to_string(y) + " of " + std::to_string(stageHeight_));
         }
         const std::uint32_t sourceY = static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * image.height / stageHeight_);
@@ -463,6 +515,7 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
             }
         }
     }
+    rowsLogged = true;
     vkUnmapMemory(device_, stagingMemory_);
     if (!uploadDoneLogged) {
         uploadDoneLogged = true;
