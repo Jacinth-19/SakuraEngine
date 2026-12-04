@@ -1,0 +1,78 @@
+shader_graph: CelestialHair_KajiyaAngelRing
+version: 0.6.0
+nodes:
+  - id: 1
+    type: 1
+    title: World Normal
+    pos: [26, 30]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 3
+    type: 2
+    title: View Dir (V)
+    pos: [26, 150]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 5
+    type: 3
+    title: Light Dir (L)
+    pos: [26, 270]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 7
+    type: 6
+    title: Twilight Indigo Hair
+    pos: [284, 18]
+    param0: [0.140000001, 0.180000007, 0.439999998, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 9
+    type: 13
+    title: Wicked Cartoon 2-Stage SSS
+    pos: [284, 146]
+    param0: [1, 0.579999983, 0.560000002, 0.5]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 13
+    type: 15
+    title: Kajiya-Kay Angel Ring
+    pos: [284, 294]
+    param0: [-0.180000007, 0.239999995, 64, 1]
+    param1: [0.519999981, 0.779999971, 1, 1]
+  - id: 18
+    type: 18
+    title: Anime Toon Master
+    pos: [598, 114]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+links:
+  - from_node: 1
+    from_pin: 0
+    to_node: 9
+    to_pin: 0
+  - from_node: 5
+    from_pin: 0
+    to_node: 9
+    to_pin: 1
+  - from_node: 1
+    from_pin: 0
+    to_node: 13
+    to_pin: 0
+  - from_node: 3
+    from_pin: 0
+    to_node: 13
+    to_pin: 1
+  - from_node: 5
+    from_pin: 0
+    to_node: 13
+    to_pin: 2
+  - from_node: 7
+    from_pin: 0
+    to_node: 18
+    to_pin: 0
+  - from_node: 9
+    from_pin: 0
+    to_node: 18
+    to_pin: 1
+  - from_node: 13
+    from_pin: 0
+    to_node: 18
+    to_pin: 2

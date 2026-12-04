@@ -1,0 +1,115 @@
+// SakuraEngine -- GTAO / SSAO compute pass.
+//
+// Mirrors renderer::gtaoOcclusion (src/renderer/PostProcessStack.cpp) sample for sample: same
+// radius, bias, intensity, power, depth-discontinuity rejection and slice/step layout. The only
+// difference is the depth metric -- the G-buffer carries radial view distance, so the horizon
+// delta is measured along the view ray instead of in view-space z.
+//
+// Bindings: uGBuffer = the scene G-buffer written by vrm.frag (rgb = view-space normal,
+// a = linear view distance in metres, 0 = background), oVisibility = R32F visibility in [0,1].
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uGBuffer;
+layout(set = 0, binding = 1, r32f) uniform image2D oVisibility;
+layout(set = 0, binding = 2) readonly buffer CameraRig {
+    mat4 previousViewProj;
+    mat4 currentViewProj;
+    mat4 inverseViewProj;
+    vec4 cameraPosition;
+} rig;
+
+layout(push_constant) uniform Push {
+    vec2 imageSize;
+    float radius;
+    float bias;
+    float intensity;
+    float power;
+    int slices;
+    int steps;
+    float depthCutoff;
+    int pad0;
+} pc;
+
+float radicalInverse(uint index, uint base) {
+    float result = 0.0;
+    float inv = 1.0 / float(base);
+    float factor = inv;
+    while (index > 0u) {
+        result += float(index % base) * factor;
+        index /= base;
+        factor *= inv;
+    }
+    return result;
+}
+
+// The G-buffer stores the *radial* view distance, so a pixel's world position is the camera
+// position plus that distance along the view ray (the same reconstruction post.frag uses).
+vec3 worldFromDistance(vec2 uv, float distanceAlongRay) {
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    vec4 nearPoint = rig.inverseViewProj * vec4(ndc, 0.0, 1.0);
+    vec4 farPoint = rig.inverseViewProj * vec4(ndc, 1.0, 1.0);
+    vec3 rayDir = normalize(farPoint.xyz / farPoint.w - nearPoint.xyz / nearPoint.w);
+    return nearPoint.xyz / nearPoint.w + rayDir * distanceAlongRay;
+}
+
+// Projects a world position to pixel coordinates. Returns w < 0 when behind the camera.
+vec4 projectToPixel(vec3 worldPosition) {
+    vec4 clip = rig.currentViewProj * vec4(worldPosition, 1.0);
+    if (clip.w <= 1e-4) return vec4(0.0, 0.0, 0.0, -1.0);
+    vec2 ndc = clip.xy / clip.w;
+    vec2 pixel = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * pc.imageSize - vec2(0.5);
+    return vec4(pixel, length(worldPosition - rig.cameraPosition.xyz), 1.0);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.imageSize.x) || pixel.y >= int(pc.imageSize.y)) return;
+
+    vec2 uv = (vec2(pixel) + vec2(0.5)) / pc.imageSize;
+    vec4 gbuffer = texture(uGBuffer, uv);
+    float depth = gbuffer.w;
+    if (depth <= 0.0) {
+        imageStore(oVisibility, pixel, vec4(1.0));
+        return;
+    }
+
+    vec3 normal = normalize(gbuffer.xyz);
+    vec3 worldPos = worldFromDistance(uv, depth);
+
+    vec3 helper = abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t1 = normalize(cross(helper, normal));
+    vec3 t2 = cross(normal, t1);
+
+    float occlusion = 0.0;
+    int slices = max(pc.slices, 1);
+    int steps = max(pc.steps, 1);
+    for (int s = 0; s < slices; ++s) {
+        float angle = (float(s) + 0.5) * 6.2831853 / float(slices);
+        float offset = radicalInverse(uint(s) + 1u, 2u) * 0.7;
+        vec3 dir = t1 * cos(angle + offset) + t2 * sin(angle + offset);
+        for (int k = 0; k < steps; ++k) {
+            float t = (float(k) + 0.5) / float(steps);
+            vec3 probe = worldPos + dir * (pc.radius * t) + normal * (pc.bias + pc.radius * 0.01);
+            vec4 projected = projectToPixel(probe);
+            if (projected.w < 0.0) continue;
+            if (projected.x < 0.0 || projected.y < 0.0 ||
+                projected.x >= pc.imageSize.x - 1.0 || projected.y >= pc.imageSize.y - 1.0) {
+                continue;
+            }
+            vec2 sampleUv = (projected.xy + vec2(0.5)) / pc.imageSize;
+            float sceneDepth = texture(uGBuffer, sampleUv).w;
+            if (sceneDepth <= 0.0) continue;
+            float delta = projected.z - sceneDepth;
+            if (delta <= pc.bias) continue;
+            if (delta > pc.radius * pc.depthCutoff && delta > projected.z * 0.1) continue;
+            float falloff = 1.0 - clamp(t, 0.0, 1.0);
+            occlusion += clamp(1.0 - delta / pc.radius, 0.0, 1.0) * falloff;
+        }
+    }
+
+    float normalised = occlusion / float(slices * steps);
+    float open = clamp(1.0 - normalised * pc.intensity, 0.0, 1.0);
+    imageStore(oVisibility, pixel, vec4(pow(open, max(pc.power, 0.2))));
+}

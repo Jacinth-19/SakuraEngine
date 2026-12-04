@@ -1,0 +1,29 @@
+# CMake / native build output
+/build/
+/build-*/
+# The game template builds like any other project, so its trees are build output too.
+/templates/*/build/
+/templates/*/captures/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# Compiled shaders and binaries
+*.spv
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.exe
+
+# IDE / platform noise
+.venv/
+__pycache__/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

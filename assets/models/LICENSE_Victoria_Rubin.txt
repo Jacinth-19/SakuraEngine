@@ -1,0 +1,4 @@
+Model: Victoria Rubin (Victoria_Rubin.vrm)
+Format: VRM 0.0 / glTF 2.0 Binary (.vrm)
+Source: Official VRoid Studio Sample Avatar Collection (pixiv Inc. / madjin/vrm-samples)
+VRM Embedded Meta License: CC0 (Public Domain / Commercial Usage Allowed)

@@ -1,0 +1,39 @@
+arcsys_timeline: ArcSys_Crimson_Spirit_Finisher
+duration_sec: 1.60000002
+looping: true
+keyframes:
+  - time: 0
+    limb_scale: 1
+    perp_expand: 1
+    smear_vel: 0
+    slash_phase: 0.0500000007
+    rim_lift: 0.0299999993
+    expression: Relaxed
+  - time: 0.379999995
+    limb_scale: 1.17999995
+    perp_expand: 1.05999994
+    smear_vel: 0.25
+    slash_phase: 0.419999987
+    rim_lift: 0.0500000007
+    expression: Angry
+  - time: 0.720000029
+    limb_scale: 1.46000004
+    perp_expand: 1.20000005
+    smear_vel: 0.680000007
+    slash_phase: 0.949999988
+    rim_lift: 0.119999997
+    expression: Angry
+  - time: 1.14999998
+    limb_scale: 1.22000003
+    perp_expand: 1.08000004
+    smear_vel: 0.300000012
+    slash_phase: 1.17999995
+    rim_lift: 0.0700000003
+    expression: Happy
+  - time: 1.60000002
+    limb_scale: 1
+    perp_expand: 1
+    smear_vel: 0
+    slash_phase: 0.0500000007
+    rim_lift: 0.0299999993
+    expression: Happy

@@ -1,0 +1,13 @@
+-- SakuraEngine Shrine Director Script (Wicked wiLua API)
+backlog_post("[SakuraDirector] Booting Shrine Stage choreography coroutine...")
+
+runProcess(function()
+    SetExpressionWeight("Happy", 0.78)
+    SetWind(1.0, 0.10, 0.28, 1.45)
+    BurstParticles(1, 32)
+    SendNetworkEvent("RPC:SpiritSlashReady")
+    waitSeconds(0.25)
+    backlog_post("[SakuraDirector] Coroutine resumed after 0.25s: triggering voice & blossom gust!")
+    PlaySoundInstance(0)
+    BurstParticles(0, 20)
+end)

@@ -1,0 +1,24 @@
+language: es
+strings:
+  arena.victory: VICTORIA TOTAL! RANGO S++ SOBERANA!
+  arena.wave_start: OLEADA ASTRAL // PROTEGE EL SANTUARIO!
+  ui.btn_chapters: CAPITULOS E INTELIGENCIA DE JEFES
+  ui.btn_credits: CREDITOS DE ARQUITECTURA
+  ui.btn_dialogue: DIALOGO RAMIFICADO DE NOVELA VISUAL
+  ui.btn_exit: SALIR AL ESCRITORIO
+  ui.btn_inventory: PERSONAJE, RELIQUIAS Y EXPRESIONES
+  ui.btn_settings: AJUSTES DE GRAFICOS Y SONIDO
+  ui.btn_start: INICIAR BATALLA EN EL SANTUARIO
+  ui.game_title: CRONICAS DEL SANTUARIO SAKURA
+  ui.hdr_chapters: SELECCION DE ACTO Y MISIONES TACTICAS
+  ui.hdr_inventory: EQUIPO DE RELIQUIAS Y EXPRESIONES VRM
+  ui.hdr_settings: PAUSA Y CONFIGURACION VULKAN 1.3
+  ui.nav_brand: CRONICAS DE SAKURA // v0.8.0 [ES]
+  ui.nav_chapters: Actos
+  ui.nav_character: Equipo
+  ui.nav_credits: Creditos
+  ui.nav_dialogue: Dialogo
+  ui.nav_exit: Salir
+  ui.nav_hud: Combate
+  ui.nav_settings: Ajustes
+  ui.nav_title: Inicio

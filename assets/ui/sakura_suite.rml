@@ -1,0 +1,955 @@
+<rml>
+<head>
+<title>SakuraEngine v0.10 Vermilion Slab UI Suite</title>
+<style>
+/* =============================================================================
+   SAKURA CHRONICLES -- UI ART DIRECTION SHEET (v0.10 "Vermilion Slab")
+   -----------------------------------------------------------------------------
+   References distilled from Persona 5 / anime-action UI teardowns:
+     * oblique slabs and diagonal separators instead of flat rounded panels
+     * ink-black / vermilion / cream core, one saturated accent per submenu
+     * heavy display type for headers, quiet sans for body copy
+     * selection = the slab slides and swaps colour; nothing scales smoothly
+   Everything here is CSS-only geometry (no gradient shaders, no bitmaps) so the
+   same sheet renders identically in the software rasteriser and on the Vulkan
+   RmlUi path. See docs/UI_ART_DIRECTION.md for the measured rationale.
+   ========================================================================== */
+
+body {
+    display: block;
+    position: relative;
+    width: 100%;
+    height: 100%;
+    margin: 0px;
+    padding: 0px;
+    font-family: Roboto;
+    font-size: 15px;
+    color: #F7EDE0;
+    background-color: #0B0B12;
+}
+
+div { display: block; }
+
+/* -- shared primitives ---------------------------------------------------- */
+/* A slab edge: two heavy sides read as a hard offset shadow with no blur. */
+.slab {
+    background-color: #14141F;
+    border-width: 0px;
+    border-right-width: 6px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+}
+
+.top-nav {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    position: absolute;
+    top: 0px;
+    left: 0px;
+    right: 0px;
+    height: 52px;
+    padding: 0px 20px;
+    background-color: #0B0B12;
+    border-width: 0px;
+    border-bottom-width: 4px;
+    border-bottom-color: #E5263F;
+    transform: skewX(-8deg);
+    z-index: 10;
+}
+.top-nav > * { transform: skewX(8deg); }
+.brand-pill {
+    flex-shrink: 0;
+    font-size: 13px;
+    font-weight: bold;
+    color: #F7EDE0;
+    letter-spacing: 2px;
+    padding-left: 4px;
+    border-width: 0px;
+    border-left-width: 4px;
+    border-left-color: #F5B93B;
+}
+.nav-tabs {
+    display: flex;
+    flex-direction: row;
+    gap: 2px;
+    align-items: center;
+}
+.nav-tab {
+    flex-shrink: 0;
+    padding: 7px 9px;
+    background-color: #14141F;
+    border-width: 0px;
+    border-bottom-width: 3px;
+    border-bottom-color: #2C2C3D;
+    color: #CFC7BE;
+    font-size: 12px;
+    letter-spacing: 0.5px;
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.nav-tab:hover {
+    background-color: #E5263F;
+    color: #FFF7EC;
+    border-bottom-color: #F5B93B;
+}
+.nav-tab-warn {
+    flex-shrink: 0;
+    padding: 7px 10px;
+    margin-left: 8px;
+    background-color: #3A0A12;
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #E5263F;
+    color: #FFB9BE;
+    font-size: 12px;
+    letter-spacing: 0.5px;
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.nav-tab-warn:hover { background-color: #E5263F; color: #FFF7EC; }
+
+.toast-banner {
+    position: absolute;
+    top: 66px;
+    right: 40px;
+    width: 430px;
+    padding: 12px 18px;
+    background-color: #F5B93B;
+    border-width: 0px;
+    border-right-width: 7px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #14100A;
+    font-size: 14px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+    z-index: 20;
+}
+.toast-banner > * { transform: skewX(8deg); }
+
+/* -- combat HUD ----------------------------------------------------------- */
+.hud-left {
+    position: absolute;
+    top: 76px;
+    left: 34px;
+    width: 470px;
+    padding: 16px 18px;
+    background-color: rgba(11, 11, 18, 216);
+    border-width: 0px;
+    border-left-width: 6px;
+    border-left-color: #E5263F;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
+    transform: skewX(-4deg);
+}
+.hud-left > * { transform: skewX(4deg); }
+.hud-hero-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: flex-end;
+    margin-bottom: 8px;
+}
+.hud-hero-name { font-size: 22px; font-weight: bold; color: #FFF7EC; letter-spacing: 2px; }
+.hud-hero-expr { font-size: 12px; color: #2FD6C3; letter-spacing: 1px; }
+.bar-shell {
+    position: relative;
+    width: 100%;
+    height: 13px;
+    margin-bottom: 9px;
+    background-color: #1C1C2A;
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #000000;
+}
+.hp-trail {
+    position: absolute;
+    top: 0px; bottom: 0px; left: 0px;
+    background-color: #F7EDE0;
+}
+.hp-fill {
+    position: absolute;
+    top: 0px; bottom: 0px; left: 0px;
+    background-color: #2FD6C3;
+    border-width: 0px;
+    border-right-width: 2px;
+    border-right-color: #0B0B12;
+}
+.sp-fill {
+    position: absolute;
+    top: 0px; bottom: 0px; left: 0px;
+    background-color: #E5263F;
+}
+.hud-stat-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #B9B2AA;
+    letter-spacing: 1px;
+    margin-top: 4px;
+}
+.party-roster {
+    position: absolute;
+    top: 250px;
+    left: 34px;
+    width: 300px;
+}
+.party-pill {
+    padding: 7px 12px;
+    margin-bottom: 5px;
+    background-color: rgba(11, 11, 18, 200);
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #8A8A99;
+    color: #E4DDD4;
+    font-size: 12px;
+    letter-spacing: 1px;
+}
+.combo-card {
+    position: absolute;
+    top: 120px;
+    right: 46px;
+    width: 300px;
+    padding: 14px 20px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 8px;
+    border-right-color: #000000;
+    border-bottom-width: 7px;
+    border-bottom-color: #000000;
+    transform: skewX(-10deg);
+}
+.combo-card > * { transform: skewX(10deg); }
+.combo-num { font-size: 40px; font-weight: bold; color: #FFF7EC; letter-spacing: 2px; }
+.combo-sub { font-size: 13px; color: #FFE3B0; letter-spacing: 3px; }
+
+/* -- title screen --------------------------------------------------------- */
+.title-backdrop {
+    position: absolute;
+    top: 0px; left: 0px; right: 0px; bottom: 0px;
+    background-color: #0B0B12;
+    border-width: 0px;
+}
+/* three vermilion wedges: the diagonal "cut paper" field behind the type */
+.title-slash-a {
+    position: absolute;
+    top: -140px; left: 660px;
+    width: 420px; height: 1000px;
+    background-color: #16111C;
+    transform: skewX(-14deg);
+}
+.title-slash-b {
+    position: absolute;
+    top: -140px; left: 700px;
+    width: 18px; height: 1000px;
+    background-color: #E5263F;
+    transform: skewX(-14deg);
+}
+.title-slash-c {
+    position: absolute;
+    top: -140px; left: 662px;
+    width: 7px; height: 1000px;
+    background-color: #F5B93B;
+    transform: skewX(-14deg);
+}
+/* Baked ornaments (assets/ui/sprites/*, generated by UiSpriteBakery -- no third-party art) */
+.title-flecks {
+    position: absolute;
+    top: 0px; right: 0px;
+    width: 620px; height: 720px;
+    decorator: image(sprites/gold_flecks.png);
+}
+.title-seal {
+    position: absolute;
+    top: 214px; right: 210px;
+    width: 108px; height: 108px;
+    decorator: image(sprites/seal_ring.png);
+}
+.vn-ornament {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    width: 34px;
+    height: 34px;
+    decorator: image(sprites/ink_bracket.png);
+}
+.title-numeral {
+    position: absolute;
+    top: 200px;
+    right: 60px;
+    font-size: 110px;
+    font-weight: bold;
+    color: #E5263F;
+    letter-spacing: -2px;
+    transform: skewX(-14deg);
+}
+.title-left-column {
+    position: absolute;
+    top: 96px;
+    left: 46px;
+    width: 660px;
+    padding: 0px;
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0px;
+}
+.title-kicker {
+    font-size: 12px;
+    font-weight: bold;
+    color: #F5B93B;
+    letter-spacing: 5px;
+    padding-left: 10px;
+    border-width: 0px;
+    border-left-width: 3px;
+    border-left-color: #F5B93B;
+    margin-bottom: 10px;
+}
+.title-main {
+    font-size: 38px;
+    font-weight: bold;
+    color: #FFF7EC;
+    letter-spacing: 1px;
+    margin-bottom: 4px;
+    border-width: 0px;
+    border-left-width: 10px;
+    border-left-color: #E5263F;
+    padding-left: 14px;
+}
+.title-sub { font-size: 13px; color: #8A8A99; letter-spacing: 2px; margin-bottom: 24px; padding-left: 14px; }
+.menu-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.menu-btn-primary {
+    width: 470px;
+    padding: 11px 20px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 7px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 17px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    transform: skewX(-8deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.menu-btn-primary:hover { background-color: #F5B93B; color: #14100A; }
+.menu-btn {
+    width: 440px;
+    padding: 9px 18px;
+    background-color: #14141F;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #3A3A4E;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 4px;
+    border-bottom-color: #000000;
+    color: #E4DDD4;
+    font-size: 15px;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.menu-btn:hover {
+    background-color: #2A2A3C;
+    border-left-color: #E5263F;
+    color: #FFF7EC;
+}
+.title-right-card {
+    position: absolute;
+    right: 46px;
+    bottom: 46px;
+    width: 470px;
+    padding: 14px 18px;
+    background-color: rgba(11, 11, 18, 230);
+    border-width: 0px;
+    border-top-width: 4px;
+    border-top-color: #2FD6C3;
+    border-left-width: 4px;
+    border-left-color: #2FD6C3;
+}
+
+/* -- shared shells for screens 2..7 --------------------------------------- */
+.screen-shell {
+    position: absolute;
+    top: 74px;
+    left: 0px;
+    right: 0px;
+    bottom: 0px;
+    padding: 26px 40px;
+    background-color: #0B0B12;
+    border-width: 0px;
+    border-top-width: 1px;
+    border-top-color: #2C2C3D;
+}
+.section-header {
+    display: inline-block;
+    font-weight: bold;
+    padding: 9px 22px 9px 16px;
+    margin-left: -4px;
+    margin-bottom: 8px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 8px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 20px;
+    font-weight: bold;
+    letter-spacing: 3px;
+    transform: skewX(-8deg);
+}
+.section-sub {
+    font-size: 13px;
+    color: #8A8A99;
+    letter-spacing: 1px;
+    margin-bottom: 18px;
+    padding-left: 14px;
+    border-width: 0px;
+    border-left-width: 2px;
+    border-left-color: #2C2C3D;
+}
+.two-col {
+    display: flex;
+    flex-direction: row;
+    gap: 22px;
+}
+.col-left { width: 42%; }
+.col-right { width: 56%; }
+
+.card-box {
+    padding: 13px 16px;
+    margin-bottom: 9px;
+    background-color: #14141F;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #E5263F;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
+    transition: background-color 0.10s ease-in;
+}
+.card-box:hover { background-color: #22222F; }
+/* accent variants: one guiding colour per submenu (chapters=gold, character=teal) */
+.card-box-cyan {
+    padding: 13px 16px;
+    margin-bottom: 9px;
+    background-color: #131A22;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #2FD6C3;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
+    transition: background-color 0.10s ease-in;
+}
+.card-box-cyan:hover { background-color: #1B2733; }
+.card-box-gold {
+    padding: 13px 16px;
+    margin-bottom: 9px;
+    background-color: #1C1810;
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #F5B93B;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 5px;
+    border-bottom-color: #000000;
+}
+.kv-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 7px 10px;
+    margin-bottom: 3px;
+    background-color: #101018;
+    border-width: 0px;
+    border-left-width: 2px;
+    border-left-color: #2C2C3D;
+    color: #CFC7BE;
+    font-size: 13px;
+    letter-spacing: 0.5px;
+}
+.pill-on {
+    padding: 3px 10px;
+    background-color: #2FD6C3;
+    border-width: 0px;
+    color: #06231F;
+    font-size: 12px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+}
+.action-cta {
+    display: inline-block;
+    padding: 11px 22px;
+    margin-top: 10px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-right-width: 7px;
+    border-right-color: #000000;
+    border-bottom-width: 6px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 15px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    transform: skewX(-8deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.action-cta:hover { background-color: #F5B93B; color: #14100A; }
+
+/* -- visual-novel dialogue ------------------------------------------------ */
+.vn-choices-stack {
+    position: absolute;
+    right: 52px;
+    bottom: 268px;
+    width: 520px;
+}
+.vn-choice-btn {
+    padding: 12px 18px;
+    margin-bottom: 6px;
+    background-color: rgba(20, 20, 31, 238);
+    border-width: 0px;
+    border-left-width: 5px;
+    border-left-color: #E5263F;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    color: #E4DDD4;
+    font-size: 15px;
+    letter-spacing: 1px;
+    transform: skewX(-6deg);
+    transition: background-color 0.10s ease-in, color 3ms linear;
+}
+.vn-choice-btn:hover { background-color: #E5263F; color: #FFF7EC; }
+.vn-dialogue-box {
+    position: absolute;
+    left: 46px;
+    right: 46px;
+    bottom: 58px;
+    height: 156px;
+    padding: 18px 24px;
+    background-color: rgba(8, 8, 13, 242);
+    border-width: 0px;
+    border-top-width: 5px;
+    border-top-color: #F7EDE0;
+    border-left-width: 8px;
+    border-left-color: #E5263F;
+}
+.vn-header-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    padding-bottom: 7px;
+    border-width: 0px;
+    border-bottom-width: 1px;
+    border-bottom-color: #2C2C3D;
+}
+.vn-speaker {
+    padding: 3px 12px;
+    font-weight: bold;
+    background-color: #E5263F;
+    color: #FFF7EC;
+    font-size: 17px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    transform: skewX(-8deg);
+}
+.vn-meta { font-size: 12px; color: #2FD6C3; letter-spacing: 2px; }
+.vn-body { font-size: 17px; color: #FFF7EC; line-height: 1.5; letter-spacing: 0.5px; }
+.vn-continue {
+    position: absolute;
+    right: 58px;
+    bottom: 12px;
+    font-size: 12px;
+    font-weight: bold;
+    color: #E5263F;
+    letter-spacing: 2px;
+}
+
+/* -- exit modal ----------------------------------------------------------- */
+.modal-center {
+    position: absolute;
+    top: 250px;
+    left: 300px;
+    width: 680px;
+    padding: 26px 30px;
+    background-color: #12121C;
+    border-width: 0px;
+    border-top-width: 6px;
+    border-top-color: #E5263F;
+    border-right-width: 8px;
+    border-right-color: #000000;
+    border-bottom-width: 8px;
+    border-bottom-color: #000000;
+}
+.modal-btn-row {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 20px;
+}
+/* Inside a modal the nav pills become full slab choices (P5 battle-menu weight). */
+.modal-btn-row .nav-tab {
+    padding: 11px 16px;
+    background-color: #1C1C2A;
+    border-width: 0px;
+    border-left-width: 4px;
+    border-left-color: #3A3A4E;
+    border-bottom-width: 4px;
+    border-bottom-color: #000000;
+    color: #E4DDD4;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+}
+.modal-btn-row .nav-tab:hover { background-color: #E5263F; color: #FFF7EC; border-left-color: #F5B93B; }
+.modal-btn-row .nav-tab-warn {
+    padding: 11px 16px;
+    background-color: #E5263F;
+    border-width: 0px;
+    border-left-width: 4px;
+    border-left-color: #F5B93B;
+    border-right-width: 5px;
+    border-right-color: #000000;
+    border-bottom-width: 4px;
+    border-bottom-color: #000000;
+    color: #FFF7EC;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    transform: skewX(-8deg);
+}
+.modal-btn-row .nav-tab-warn:hover { background-color: #F5B93B; color: #14100A; }
+
+/* -- controller command bar ------------------------------------------------ */
+.footer-bar {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    gap: 26px;
+    position: absolute;
+    left: 0px;
+    right: 0px;
+    bottom: 0px;
+    height: 42px;
+    padding: 0px 44px;
+    background-color: #08080D;
+    border-width: 0px;
+    border-top-width: 2px;
+    border-top-color: #2C2C3D;
+}
+.foot-group {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+.foot-key {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    margin-right: 22px;
+}
+.key-cap {
+    display: inline-block;
+    width: 22px;
+    min-width: 22px;
+    margin-right: 7px;
+    padding: 2px 0px;
+    text-align: center;
+    background-color: #2C2C3D;
+    color: #F7EDE0;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+    transform: skewX(-8deg);
+}
+.key-face {
+    background-color: #E5263F;
+    color: #FFF7EC;
+}
+.foot-label { font-size: 11px; color: #8A8A99; letter-spacing: 2px; }
+.foot-spacer { width: 100%; }
+.foot-stamp { font-size: 11px; color: #3A3A4E; letter-spacing: 2px; }
+</style>
+</head>
+<body data-model="sakura_suite">
+
+    <!-- Persistent Top Navigation Bar on Menu Screens -->
+    <div class="top-nav" data-if="screen_id > 0">
+        <div class="brand-pill">{{nav_brand}}</div>
+        <div class="nav-tabs">
+            <div class="nav-tab" data-event-click="ui_cmd('screen:TitleStart')">{{lbl_nav_title}}</div>
+            <div class="nav-tab" data-event-click="ui_cmd('screen:ChaptersBriefs')">{{lbl_nav_chapters}}</div>
+            <div class="nav-tab" data-event-click="ui_cmd('screen:CharacterInventory')">{{lbl_nav_inventory}}</div>
+            <div class="nav-tab" data-event-click="ui_cmd('screen:DialogueVN')">{{lbl_nav_dialogue}}</div>
+            <div class="nav-tab" data-event-click="ui_cmd('screen:PauseSettings')">{{lbl_nav_settings}}</div>
+            <div class="nav-tab" data-event-click="ui_cmd('screen:Credits')">{{lbl_nav_credits}}</div>
+            <div class="nav-tab" data-event-click="ui_cmd('screen:CombatHud')">{{lbl_nav_hud}}</div>
+            <div class="nav-tab-warn" data-event-click="ui_cmd('screen:ExitConfirm')">{{lbl_nav_exit}}</div>
+        </div>
+    </div>
+
+    <!-- Live Lua <-> RmlUi Toast Notification -->
+    <div class="toast-banner" data-if="show_toast">{{toast_message}}</div>
+
+    <!-- SCREEN 0: ANIMATED COMBAT HUD -->
+    <div data-if="screen_id == 0">
+        <div class="hud-left">
+            <div class="hud-hero-row">
+                <div class="hud-hero-name">{{heroine_name}}</div>
+                <div class="hud-hero-expr">{{heroine_expr_badge}}</div>
+            </div>
+            <div class="bar-shell">
+                <div class="hp-trail" data-style-width="hp_trail_pct"></div>
+                <div class="hp-fill" data-style-width="hp_fill_pct"></div>
+            </div>
+            <div class="bar-shell">
+                <div class="sp-fill" data-style-width="spirit_fill_pct"></div>
+            </div>
+            <div class="hud-stat-row">
+                <div>HP {{hp}} / {{max_hp}} (Trail {{hp_trail_pct}})</div>
+                <div>SPIRIT {{spirit}}% // ATK {{total_atk}}</div>
+            </div>
+        </div>
+
+        <div class="party-roster">
+            <div class="party-pill"><div>01 // VICTORIA RUBIN</div><div>LV.50 [VANGUARD]</div></div>
+            <div class="party-pill"><div>02 // KAGUYA AZURE</div><div>LV.49 [ONMYOJI]</div></div>
+            <div class="party-pill"><div>03 // HOMURA CRIMSON</div><div>LV.51 [BREAKER]</div></div>
+        </div>
+
+        <div class="combo-card" data-if="combo_hits > 0">
+            <div class="combo-num">{{combo_hits}} HITS!</div>
+            <div class="combo-sub">{{combo_rank}}</div>
+        </div>
+    </div>
+
+    <!-- SCREEN 1: TITLE / START SCREEN -->
+    <div class="title-backdrop" data-if="screen_id == 1">
+        <div class="title-slash-a"></div>
+        <div class="title-slash-b"></div>
+        <div class="title-slash-c"></div>
+        <div class="title-flecks"></div>
+        <div class="title-seal"></div>
+        <div class="title-numeral">ACT I</div>
+        <div class="title-left-column">
+            <div class="title-kicker">OPEN ANIME 3D ACTION RPG ENGINE // VULKAN 1.3</div>
+            <div class="title-main">{{game_title}}</div>
+            <div class="title-sub">{{version_badge}}</div>
+            <div class="menu-stack">
+                <div class="menu-btn-primary" data-event-click="ui_cmd('start_chronicle')">{{btn_start_game}}</div>
+                <div class="menu-btn" data-event-click="ui_cmd('screen:ChaptersBriefs')">{{btn_open_chapters}}</div>
+                <div class="menu-btn" data-event-click="ui_cmd('screen:CharacterInventory')">{{btn_open_inventory}}</div>
+                <div class="menu-btn" data-event-click="ui_cmd('screen:DialogueVN')">{{btn_open_dialogue}}</div>
+                <div class="menu-btn" data-event-click="ui_cmd('screen:PauseSettings')">{{btn_open_settings}}</div>
+                <div class="menu-btn" data-event-click="ui_cmd('screen:Credits')">{{btn_open_credits}}</div>
+                <div class="menu-btn" data-event-click="ui_cmd('screen:ExitConfirm')">{{btn_open_exit}}</div>
+            </div>
+        </div>
+
+        <div class="title-right-card">
+            <div class="title-kicker">ACTIVE SHRINE SAVE // YAML CONFIGURED</div>
+            <div class="section-header">Act I: Vermilion Torii Highlands</div>
+            <div class="section-sub">Party: Victoria Lv.50  |  Kaguya Lv.49  |  Homura Lv.51</div>
+            <div class="hud-stat-row">
+                <div>MToon 1.0 + 2D Topology SDF Baker</div>
+                <div>Lua 5.4 + RmlUi 6.2 Live</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SCREEN 2: CHAPTERS & MISSION BRIEFS -->
+    <div class="screen-shell" data-if="screen_id == 2">
+        <div class="section-header">{{hdr_chapters}}</div>
+        <div class="section-sub">Select an Act to inspect tactical Boss Intel, Leyline Weather, and Spirit Rewards (YAML-driven)</div>
+        <div class="two-col">
+            <div class="col-left">
+                <div class="card-box" data-event-click="ui_cmd('chapter:0')">
+                    <div class="title-kicker">ACT I // CH.01 [CLEARED]</div>
+                    <div class="hud-hero-name">Vermilion Torii Highlands</div>
+                    <div class="hud-stat-row"><div>Rec. Lv.45</div><div>Astral Komainu</div></div>
+                </div>
+                <div class="card-box" data-event-click="ui_cmd('chapter:1')">
+                    <div class="title-kicker">ACT II // CH.02 [UNLOCKED]</div>
+                    <div class="hud-hero-name">Frost Mirror Sanctum</div>
+                    <div class="hud-stat-row"><div>Rec. Lv.52</div><div>Yuki-Onna Mirage</div></div>
+                </div>
+                <div class="card-box" data-event-click="ui_cmd('chapter:2')">
+                    <div class="title-kicker">ACT III // CH.03 [FINAL ECLIPSE]</div>
+                    <div class="hud-hero-name">Astral Eclipse Citadel</div>
+                    <div class="hud-stat-row"><div>Rec. Lv.60</div><div>Eclipse Orochi</div></div>
+                </div>
+            </div>
+            <div class="col-right">
+                <div class="card-box-cyan">
+                    <div class="title-kicker">{{ch_code}}</div>
+                    <div class="section-header">{{ch_title}}</div>
+                    <div class="section-sub">{{ch_subtitle}}</div>
+                    <div class="kv-row"><div>BOSS INTEL</div><div>{{ch_boss}}</div></div>
+                    <div class="kv-row"><div>WEATHER &amp; WIND</div><div>{{ch_weather}}</div></div>
+                    <div class="kv-row"><div>CLEAR REWARD</div><div>{{ch_reward}}</div></div>
+                    <div style="margin-top:10px; color:#E8E0F8;">{{ch_objective}}</div>
+                    <div class="action-cta" data-event-click="ui_cmd('deploy_chapter')">DEPLOY 3-HEROINE PARTY TO STAGE</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SCREEN 3: PAUSE & GRAPHICS / AUDIO SETTINGS -->
+    <div class="screen-shell" data-if="screen_id == 3">
+        <div class="section-header">{{hdr_settings}}</div>
+        <div class="section-sub">Real-time Vulkan 1.3 Render Graph, GI / VRS / HDR10 Toggles &amp; Miniaudio Bus Mixer</div>
+        <div class="two-col">
+            <div class="col-left">
+                <div class="kv-row" data-event-click="ui_cmd('toggle:bindless')">
+                    <div>Vulkan 1.3 Bindless RHI &amp;BDA</div><div class="pill-on">{{opt_bindless}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('toggle:csm')">
+                    <div>4-Cascade Texel-Snapped CSM</div><div class="pill-on">{{opt_csm}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('toggle:ddgi')">
+                    <div>DDGI Ray-Traced Irradiance Probes</div><div class="pill-on">{{opt_ddgi}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('toggle:vrs')">
+                    <div>16x16 Adaptive Shading Rate (VRS)</div><div class="pill-on">{{opt_vrs}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('toggle:hdr10')">
+                    <div>HDR10 ST.2084 PQ 1000-Nit Output</div><div class="pill-on">{{opt_hdr10}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('cycle:tonemap')">
+                    <div>Display Curve / Tone Mapper</div><div class="pill-on">{{opt_tonemap}}</div>
+                </div>
+            </div>
+            <div class="col-right">
+                <div class="card-box-cyan">
+                    <div class="title-kicker">MINIAUDIO SPATIAL BUS MIXER</div>
+                    <div class="kv-row"><div>Master Output Bus</div><div>{{vol_master}}%</div></div>
+                    <div class="kv-row"><div>Shrine Orchestra BGM</div><div>{{vol_bgm}}%</div></div>
+                    <div class="kv-row"><div>Heroine VRM Lip-Sync Voice</div><div>{{vol_voice}}%</div></div>
+                    <div class="kv-row"><div>Katana &amp; Jolt Impact SFX</div><div>{{vol_sfx}}%</div></div>
+                    <div class="action-cta" data-event-click="ui_cmd('save_yaml')">SAVE GRAPHICS &amp; AUDIO CONFIG TO YAML</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SCREEN 4: CHARACTER, EQUIPMENT, INVENTORY & VRM EXPRESSIONS -->
+    <div class="screen-shell" data-if="screen_id == 4">
+        <div class="section-header">{{hdr_inventory}}</div>
+        <div class="section-sub">Equip Spirit Weapons &amp; Relics and preview live VRM 1.0 Morph Expressions on Victoria Rubin</div>
+        <div class="two-col">
+            <div class="col-left">
+                <div class="card-box-cyan">
+                    <div class="title-kicker">ACTIVE VANGUARD // VRM 1.0 + MTOON</div>
+                    <div class="section-header">VICTORIA RUBIN (Lv.50)</div>
+                    <div class="kv-row"><div>TOTAL ATTACK</div><div>{{total_atk}}</div></div>
+                    <div class="kv-row"><div>TOTAL DEFENSE</div><div>{{total_def}}</div></div>
+                    <div class="kv-row"><div>SPIRIT RESONANCE</div><div>{{total_spirit}}</div></div>
+                    <div class="kv-row"><div>ACTIVE VRM EXPRESSION</div><div class="pill-on">{{heroine_expr_badge}}</div></div>
+                    <div class="nav-tabs" style="margin-top:8px;">
+                        <div class="nav-tab" data-event-click="ui_cmd('expr:Neutral')">Neutral</div>
+                        <div class="nav-tab" data-event-click="ui_cmd('expr:Happy')">Happy</div>
+                        <div class="nav-tab" data-event-click="ui_cmd('expr:Angry')">Angry</div>
+                        <div class="nav-tab" data-event-click="ui_cmd('expr:Relaxed')">Relaxed</div>
+                        <div class="nav-tab" data-event-click="ui_cmd('expr:Surprised')">Surprised</div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-right">
+                <div class="kv-row" data-event-click="ui_cmd('equip:katana_sakura')">
+                    <div>[SSR] Sakura Spirit Katana (+185 ATK)</div><div class="pill-on">{{eq_0}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('equip:fan_frost')">
+                    <div>[SR] Frost Onmyoji Tessens (+142 ATK / +60 SP)</div><div class="pill-on">{{eq_1}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('equip:lance_solar')">
+                    <div>[SSR] Homura Solar Naginata (+210 ATK)</div><div class="pill-on">{{eq_2}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('equip:relic_hairpin')">
+                    <div>[SSR] Celestial Angel Hairpin (+54 DEF / +48 SP)</div><div class="pill-on">{{eq_3}}</div>
+                </div>
+                <div class="kv-row" data-event-click="ui_cmd('equip:charm_vermilion')">
+                    <div>[SR] Vermilion Torii Omamori (+72 DEF)</div><div class="pill-on">{{eq_4}}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- SCREEN 5: INTERACTIVE VISUAL-NOVEL BRANCHING DIALOGUE -->
+    <div data-if="screen_id == 5">
+        <div class="vn-choices-stack" data-if="vn_has_choices">
+            <div class="vn-choice-btn" data-if="vn_choice_count >= 1" data-event-click="ui_cmd('vn_choice:0')">{{vn_choice_0}}</div>
+            <div class="vn-choice-btn" data-if="vn_choice_count >= 2" data-event-click="ui_cmd('vn_choice:1')">{{vn_choice_1}}</div>
+            <div class="vn-choice-btn" data-if="vn_choice_count >= 3" data-event-click="ui_cmd('vn_choice:2')">{{vn_choice_2}}</div>
+        </div>
+
+        <div class="vn-dialogue-box" data-event-click="ui_cmd('vn_advance')">
+            <div class="vn-header-row">
+                <div class="vn-speaker">{{vn_speaker}} // {{vn_role}}</div>
+                <div class="vn-meta">{{vn_affection_badge}}</div>
+            </div>
+            <div class="vn-body">{{vn_text}}</div>
+            <div class="vn-ornament"></div>
+            <div class="vn-continue">NEXT &gt;&gt;</div>
+        </div>
+    </div>
+
+    <!-- SCREEN 6: CREDITS SCREEN -->
+    <div class="screen-shell" data-if="screen_id == 6">
+        <div class="section-header">{{hdr_credits}}</div>
+        <div class="section-sub">Built on Open Standards: C++20, Vulkan 1.3, Jolt v5, RmlUi 6.2, Lua 5.4, ImNodes, Phosphor, Tracy &amp; YAML</div>
+        <div class="card-box-cyan">
+            <div class="kv-row"><div>CORE &amp; GI RENDERING</div><div>Vulkan 1.3 + volk + VMA + DDGI + Path Tracer + SVGF + CSM + Meshlets + VRS</div></div>
+            <div class="kv-row"><div>ANIME VRM &amp; SHADING</div><div>VRM 0.0/1.0 + 2D Topology SDF Baker + Full MToon 1.0 + 3-Party Instancing</div></div>
+            <div class="kv-row"><div>PHYSICS &amp; WORLD</div><div>Jolt Physics v5 + SpringBone Collider Coupling + Splatmap Terrain + NavMesh A*</div></div>
+            <div class="kv-row"><div>UI, NODE GRAPHS &amp; TOOLS</div><div>RmlUi 6.2 + Lua 5.4 + ImNodes + Phosphor Icons + Tracy Profiler + yaml-cpp</div></div>
+            <div class="kv-row"><div>FEATURED VRM HEROINE</div><div>CC0 Victoria Rubin (VRoid / VRM Community Open Release)</div></div>
+        </div>
+    </div>
+
+    <!-- SCREEN 7: EXIT CONFIRMATION MODAL -->
+    <div class="modal-center" data-if="screen_id == 7">
+        <div class="section-header">{{hdr_exit}}</div>
+        <div class="section-sub">Unsaved Shrine Chronicle variables and YAML Graphics/Audio tweaks can be written before closing.</div>
+        <div class="kv-row"><div>Active Campaign Graph</div><div>{{dialogue_graph_name}}</div></div>
+        <div class="kv-row"><div>Victoria Bond Resonance</div><div>{{vn_affection_badge}}</div></div>
+        <div class="modal-btn-row">
+            <div class="nav-tab" data-event-click="ui_cmd('screen:CombatHud')">RESUME SHRINE COMBAT</div>
+            <div class="nav-tab" data-event-click="ui_cmd('save_and_title')">SAVE YAML &amp; TITLE</div>
+            <div class="nav-tab-warn" data-event-click="ui_cmd('confirm_exit')">CONFIRM EXIT TO DESKTOP</div>
+        </div>
+    </div>
+
+    <!-- Persistent controller-aware command bar (thumb-zone legible on handhelds) -->
+    <div class="footer-bar" data-if="screen_id > 0">
+        <div class="foot-group">
+            <div class="foot-key"><div class="key-cap key-face">A</div><div class="foot-label">CONFIRM</div></div>
+            <div class="foot-key"><div class="key-cap">B</div><div class="foot-label">BACK</div></div>
+            <div class="foot-key"><div class="key-cap">X</div><div class="foot-label">INSPECT</div></div>
+            <div class="foot-key"><div class="key-cap">Y</div><div class="foot-label">SAVE</div></div>
+            <div class="foot-key"><div class="key-cap">LB</div><div class="foot-label">PREV TAB</div></div>
+            <div class="foot-key"><div class="key-cap">RB</div><div class="foot-label">NEXT TAB</div></div>
+        </div>
+        <div class="foot-stamp">BUILD 0.10.0-DEV</div>
+    </div>
+
+</body>
+</rml>

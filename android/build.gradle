@@ -1,0 +1,5 @@
+// The whole Android build: AGP compiles nothing of its own, it drives the NDK against
+// ../CMakeLists.txt and packages the APK around the one shared library that comes out.
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

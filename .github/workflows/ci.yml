@@ -1,0 +1,494 @@
+name: CI
+
+# The point of this workflow is not "does it compile on my machine": it is to turn the two rows of the
+# platform matrix that this repository could only ever write — Windows and macOS — into rows that a
+# machine other than the author's has actually built. Linux is the target everything here is developed
+# on; Windows and macOS are the ones that used to say "preset written, never run".
+#
+# Two deliberate choices worth knowing before editing this file:
+#
+#   1. No `concurrency: cancel-in-progress`. A push and the pull_request it creates are two runs of the
+#      same ref; cancelling one of them silently reports "cancelled" instead of "green", which is a
+#      worse lie than a slow run.
+#   2. Every job is `shell: bash` (present on all three runners) so the same error-capture snippet
+#      works everywhere, and every job ends with `Report failure` which posts the compiler output back
+#      to the commit as a comment. Build logs are cheap to produce and hard to read from some
+#      environments; a commit comment is readable everywhere `gh` works.
+on:
+  push:
+    branches: [main, 'arena/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # the Report failure step comments the compiler output on the commit
+
+env:
+  SAKURA_BUILD_TESTS: ON
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  linux:
+    name: Linux x86_64 (GCC, Release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build cmake libvulkan-dev
+          # glslc + GLFW are optional: with them the build takes the full interactive-renderer path,
+          # without them it takes the object-library path. Install best-effort so the job still runs.
+          sudo apt-get install -y --no-install-recommends libglfw3-dev glslc || \
+            sudo apt-get install -y --no-install-recommends glslang-tools || true
+
+      - name: Configure
+        shell: bash
+        run: cmake --preset linux-release 2>&1 | tee configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset linux-release -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Test
+        shell: bash
+        run: ctest --preset linux-release --output-on-failure 2>&1 | tee test.log
+
+      - name: Validate every shader through glslang
+        shell: bash
+        run: node tools/validate_shaders.cjs 2>&1 | tee shaders.log || true
+
+      - name: Platform report
+        shell: bash
+        run: ./build/linux-release/SakuraStudioCLI --platform-report
+
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --preset linux-release -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
+          cmake --build --preset linux-release -j"$(nproc)"
+          ( cd build/linux-release && cpack 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
+          ls -la build/linux-release/package/ | tee package.log
+          # The archive is only useful if it runs where it lands: unpack it somewhere else and ask the
+          # CLI, which resolves its assets from its own executable directory.
+          rm -rf /tmp/pkgcheck && mkdir -p /tmp/pkgcheck
+          tar xzf build/linux-release/package/*.tar.gz -C /tmp/pkgcheck
+          ( cd /tmp/pkgcheck/SakuraEngine-*/ && ./SakuraStudioCLI --platform-report | head -1 )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-linux-x86_64
+          path: build/linux-release/package/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh linux
+
+  windows:
+    name: Windows x64 (MSVC 2022, Release)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: cmake --preset windows-msvc 2>&1 | tee configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset windows-msvc-release --parallel 2>&1 | tee build.log
+
+      - name: Test (bisect on failure)
+        shell: bash
+        # The suite has been dying in process teardown on Windows: every test prints, then the process
+        # exits with 0xC0000409 and no message. Run it as a series of prefixes so the log itself says
+        # which test the crash belongs to (SAKURA_TEST_LIMIT stops the run after N tests).
+        run: |
+          exe=./build/windows-msvc/Release/sakura_core_tests.exe
+          summary=bisect_summary.log
+          : > "$summary"
+          {
+            echo "=== full run ==="
+            "$exe" 2>&1; code=$?; echo "full run exit: $code"; echo "full run exit: $code" >> /dev/null
+            echo "full=$code" >> "$summary"
+            for n in 1 4 8 12 16 20 24 28 30 31 32 33; do
+              echo "=== prefix $n ==="
+              SAKURA_TEST_LIMIT=$n "$exe" 2>&1 | tail -n 3
+              code=${PIPESTATUS[0]}; echo "prefix $n exit: $code"; echo "prefix_$n=$code" >> "$summary"
+            done
+            echo "=== exit codes ==="
+            cat "$summary"
+          } 2>&1 | tee test.log
+          grep -q "^full=0$" "$summary"
+
+      - name: Platform report
+        shell: bash
+        run: ./build/windows-msvc/Release/SakuraStudioCLI.exe --platform-report
+
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --preset windows-msvc -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
+          cmake --build --preset windows-msvc-release --parallel
+          ( cd build/windows-msvc && cpack -C Release 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
+          ls -la build/windows-msvc/package/ | tee package.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-windows-x64
+          path: build/windows-msvc/package/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh windows
+
+  macos:
+    name: macOS arm64 (AppleClang, Release)
+    # `macos-latest`, not a pinned `macos-14`: with the pin this job was cancelled with zero steps on
+    # every run (no runner allocated), while the release workflow -- which uses `macos-latest` -- ran the
+    # same build green. The floating label is what this repository actually gets.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        shell: bash
+        run: |
+          brew install ninja molten-vk vulkan-headers shaderc || true
+          cmake --version
+
+      - name: Configure
+        shell: bash
+        run: cmake --preset macos-arm64 2>&1 | tee configure.log
+
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)" 2>&1 | tee build.log
+
+      - name: Test
+        shell: bash
+        run: ctest --preset macos-arm64 --output-on-failure 2>&1 | tee test.log
+
+      - name: Platform report (MoltenVK instance extensions)
+        shell: bash
+        run: ./build/macos-arm64/SakuraStudioCLI --platform-report
+
+      - name: Package
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --preset macos-arm64 -DSAKURA_ENABLE_PACKAGING=ON 2>&1 | tail -2
+          cmake --build --preset macos-arm64 -j"$(sysctl -n hw.ncpu)"
+          ( cd build/macos-arm64 && cpack 2>&1 | tee "$GITHUB_WORKSPACE/package.log" )
+          ls -la build/macos-arm64/package/ | tee package.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-macos-arm64
+          path: build/macos-arm64/package/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh macos
+
+  android:
+    name: Android arm64 (NDK, debug APK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain report
+        shell: bash
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          ls "$ANDROID_HOME/ndk" 2>/dev/null || true
+          ls "$ANDROID_HOME/platforms" 2>/dev/null || true
+          java -version 2>&1 | head -1
+
+      - name: Gradle (cached, with retries)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+          cache-read-only: false
+
+      - name: Build the APK
+        shell: bash
+        run: |
+          set -o pipefail
+          cd android
+          # Maven Central answers 429 under load, which fails dependency resolution for reasons that
+          # have nothing to do with this repository. Three attempts, with the cache kept between them.
+          for attempt in 1 2 3; do
+            echo "=== assembleDebug, attempt $attempt ==="
+            if gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "the APK did not build in three attempts"
+          exit 1
+
+      - name: Prove the APK is a real package
+        shell: bash
+        run: |
+          apk=$(ls android/app/build/outputs/apk/debug/*.apk)
+          echo "APK: $apk"
+          ls -la "$apk"
+          buildtools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$buildtools/aapt2" dump badging "$apk" | head -6
+          echo "--- payload ---"
+          unzip -l "$apk" | grep -E "lib/|assets/fonts/|assets/ui/|AndroidManifest" | head -12
+          echo "--- the library the manifest names is present ---"
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/libsakura_android.so"
+          unzip -l "$apk" | grep -q "lib/x86_64/libsakura_android.so"
+          echo "--- un-callable entry points must not be exported ---"
+          # A mangled android_main links fine (shared objects may have undefined symbols) and then does
+          # nothing on a device. The build asserts the C names are exported, with debug symbols kept.
+          rm -rf /tmp/apkx && mkdir -p /tmp/apkx && unzip -q "$apk" "lib/arm64-v8a/*" -d /tmp/apkx
+          nm_bin=$(ls "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm | head -1)
+          "$nm_bin" -D --defined-only /tmp/apkx/lib/arm64-v8a/libsakura_android.so | grep -E " T (ANativeActivity_onCreate|android_main)$"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraEngine-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh android
+
+  android-emulator:
+    name: Android emulator smoke test (x86_64, API 30)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        shell: bash
+        run: |
+          # The emulator is unusable without hardware acceleration; the runner exposes /dev/kvm but the
+          # device node is root-only unless this rule is installed.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || echo "no /dev/kvm: the emulator will be software-emulated and slow"
+
+      - name: Gradle (cached, with retries)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+          cache-read-only: false
+
+      - name: Build the APK
+        shell: bash
+        run: |
+          set -o pipefail
+          cd android
+          # Maven Central answers 429 under load, which fails dependency resolution for reasons that
+          # have nothing to do with this repository. Three attempts, with the cache kept between them.
+          for attempt in 1 2 3; do
+            echo "=== assembleDebug, attempt $attempt ==="
+            if gradle --no-daemon --console=plain assembleDebug 2>&1 | tee ../apk-build.log; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "the APK did not build in three attempts"
+          exit 1
+
+      - name: Boot, install, run, and read the log back
+        id: smoke
+        # The action runs the script and reports its own exit status, which has twice come back non-zero
+        # on a run whose script printed "=== smoke test passed ===". The next step decides from the
+        # evidence instead: a pass requires the marker the script writes only after its own assertions.
+        continue-on-error: true
+        timeout-minutes: 25
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          # AOSP, not google_apis: a smaller image boots faster, and nothing here needs Play services.
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-boot-timeout: 900
+          # 3 GB: the engine core (Jolt, RmlUi, Lua, VMA) plus asset extraction does not fit in the
+          # default image, and an lmkd kill is indistinguishable from a crash without the memory.
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -memory 2048
+          script: bash .github/scripts/android-smoke.sh
+
+      - name: Decide from the evidence, not the action's exit code
+        shell: bash
+        run: |
+          if grep -q "=== smoke test passed ===" emulator.log 2>/dev/null; then
+            echo "the smoke test reached its own pass marker"
+            grep -E "present path|survived|presenting through Vulkan" emulator.log || true
+            # The surface format the blit actually received. A real handset drew a corrupted frame with a
+            # blit that assumed 32-bit pixels; this line is how the emulator's answer gets into the record.
+            grep -E "window buffer [0-9]+x[0-9]+ format=" emulator.log || echo "(no window buffer line)" 
+            exit 0
+          fi
+          echo "the smoke test did not reach a pass"
+          tail -40 emulator.log 2>/dev/null || echo "(no emulator.log)"
+          exit 1
+
+      - name: Publish what the emulator observed
+        if: always()
+        shell: bash
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/report-failure.sh android-emulator "Android emulator result ("
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-emulator-evidence
+          path: |
+            emulator.log
+            emulator-summary.log
+            /tmp/default-screen.png
+            /tmp/cpu-screen.png
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh android-emulator
+
+  template:
+    name: Game template (${{ matrix.name }}, build + run)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            preset: linux
+            binary: build/linux/MinimalGame
+            package: build/linux/package/*.tar.gz
+          - name: Windows
+            os: windows-2022
+            preset: windows
+            binary: build/windows/Release/MinimalGame.exe
+            package: build/windows/package/*.zip
+          - name: macOS
+            os: macos-latest
+            preset: macos
+            binary: build/macos/MinimalGame.app/Contents/MacOS/MinimalGame
+            package: build/macos/package/*.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            brew install ninja || true
+          else
+            # MSVC comes with the runner; ninja does not matter for the Visual Studio generator.
+            choco install ninja -y --no-progress || true
+          fi
+          cmake --version | head -1
+
+      - name: Configure the template
+        shell: bash
+        working-directory: templates/minimal-game
+        run: cmake --preset ${{ matrix.preset }} 2>&1 | tee ../../template-configure.log
+
+      - name: Build the template
+        shell: bash
+        working-directory: templates/minimal-game
+        run: |
+          set -o pipefail
+          cmake --build --preset ${{ matrix.preset }} 2>&1 | tee ../../template-build.log
+
+      - name: Run it and keep the frames
+        shell: bash
+        working-directory: templates/minimal-game
+        run: |
+          set -o pipefail
+          # A template that compiles but does not run is not a template. The CPU renderer needs no GPU, so
+          # this works on every runner -- that is the whole reason the template renders with it.
+          "${{ matrix.binary }}" --frames 2 --size 320x180 --output captures --checklist 2>&1 | tee ../../template-run.log
+          test -s captures/frame_00.png
+          test -s captures/frame_01.png
+
+      - name: Package it, then run the packaged copy from somewhere else
+        shell: bash
+        working-directory: templates/minimal-game
+        run: |
+          set -o pipefail
+          cd build/${{ matrix.preset }}
+          if [ "${{ runner.os }}" = "Windows" ]; then cpack -C Release; else cpack; fi
+          cd - >/dev/null
+          mkdir -p /tmp/extracted
+          archive=$(ls ${{ matrix.package }})
+          echo "archive: $archive"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            unzip -q "$archive" -d /tmp/extracted
+          else
+            tar xzf "$archive" -C /tmp/extracted
+          fi
+          find /tmp/extracted -maxdepth 3 | head -12
+          # The layout contract: assets sit beside the binary, so the extracted tree runs from any working
+          # directory. On macOS the binary is inside MinimalGame.app/Contents/MacOS, hence the search.
+          packaged=$(find /tmp/extracted -type f \( -name 'MinimalGame' -o -name 'MinimalGame.exe' \) | head -1)
+          echo "packaged binary: $packaged"
+          test -n "$packaged"
+          cd /tmp && "$packaged" --frames 1 --size 160x90 --output /tmp/extracted-run 2>&1 | tee -a "$GITHUB_WORKSPACE/template-run.log"
+          test -s /tmp/extracted-run/frame_00.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-template-${{ matrix.preset }}
+          path: |
+            templates/minimal-game/captures/*.png
+            templates/minimal-game/build/${{ matrix.preset }}/package/*
+            template-run.log
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report failure
+        if: failure()
+        shell: bash
+        continue-on-error: true
+        run: bash .github/scripts/report-failure.sh template

@@ -1,0 +1,24 @@
+language: fr
+strings:
+  arena.victory: VICTOIRE PARFAITE! RANG S++ SOUVERAINE!
+  arena.wave_start: VAGUE ASTRALE // DEFENDEZ LE SANCTUAIRE!
+  ui.btn_chapters: CHAPITRES ET RENSEIGNEMENTS BOSS
+  ui.btn_credits: ARCHITECTURE DU MOTEUR
+  ui.btn_dialogue: DIALOGUE NARRATIF A CHOIX
+  ui.btn_exit: QUITTER VERS LE BUREAU
+  ui.btn_inventory: RELIQUES ET EXPRESSIONS VRM
+  ui.btn_settings: OPTIONS GRAPHIQUES ET AUDIO
+  ui.btn_start: ENTRER DANS L'ARENE DU SANCTUAIRE
+  ui.game_title: CHRONIQUES DU SANCTUAIRE SAKURA
+  ui.hdr_chapters: SELECTION DE CHAPITRE ET MISSIONS
+  ui.hdr_inventory: ARSENAL SPIRITUEL ET EXPRESSIONS
+  ui.hdr_settings: PAUSE ET CONFIGURATION VULKAN 1.3
+  ui.nav_brand: CHRONIQUES DE SAKURA // v0.8.0 [FR]
+  ui.nav_chapters: Chapitres
+  ui.nav_character: Heroine
+  ui.nav_credits: Credits
+  ui.nav_dialogue: Dialogue
+  ui.nav_exit: Quitter
+  ui.nav_hud: Combat
+  ui.nav_settings: Options
+  ui.nav_title: Accueil

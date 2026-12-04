@@ -1,0 +1,147 @@
+dialogue_graph: Shrine_Chronicles_Act1_Branching
+version: 0.6.0
+variables:
+  affection_victoria: 12
+  torii_wards_ready: 1
+  has_hairpin: 1
+nodes:
+  - id: 100
+    type: Start
+    title: "Act I: Arrival"
+    pos: [10, 18]
+    in_pin: 0
+    out_pins: [101]
+  - id: 102
+    type: Speech
+    title: Victoria Greeting
+    pos: [178, 18]
+    in_pin: 103
+    out_pins: [104]
+    speaker: VICTORIA RUBIN
+    speaker_role: Crimson Shrine Vanguard
+    emotion: Happy
+    camera_shot: PortraitClose
+    text: "\"The three Vermilion Torii wards are resonating! Kaguya and Homura have taken the flanks — how shall our party strike the Astral Komainu?\""
+  - id: 105
+    type: Choice
+    title: Tactical Shrine Branch
+    pos: [10, 206]
+    in_pin: 106
+    out_pins: []
+    speaker: VICTORIA RUBIN
+    speaker_role: Tactical Resonance Decision
+    emotion: Surprised
+    camera_shot: HeroThreeQuarter
+    text: "\"Choose our formation before the Eclipse Leyline surges! Each path channels a different Dragon-Vein blessing:\""
+    choices:
+      - pin: 107
+        text: Crimson Spirit Slash (+25 SP)
+        condition: ""
+        lua: SetEmotion('Happy'); BurstParticles(1, 36); backlog_post('[Dialogue->Lua] Activated Crimson Overdrive!')
+        affection: 5
+      - pin: 108
+        text: Kaguya Frost Ward [Hairpin]
+        condition: has_hairpin
+        lua: SetEmotion('Relaxed'); backlog_post('[Dialogue->Lua] Kaguya Frost Barrier Raised!')
+        affection: 8
+      - pin: 109
+        text: Homura Solar Vanguard Blitz!
+        condition: ""
+        lua: SetEmotion('Angry'); BurstParticles(0, 42); backlog_post('[Dialogue->Lua] Solar Vanguard Blitz!')
+        affection: 3
+  - id: 110
+    type: Action
+    title: "Lua: Empower Katana"
+    pos: [456, 24]
+    in_pin: 111
+    out_pins: [112]
+    set_flag_key: crimson_overdrive
+    set_flag_val: 1
+    lua_script: "ui_notify('Dragon-Vein Blessing: Spirit Burst +25%!')"
+  - id: 113
+    type: Condition
+    title: Check Shrine Wards
+    pos: [456, 194]
+    in_pin: 114
+    out_pins: [115, 116]
+    condition_key: torii_wards_ready
+    condition_min: 1
+  - id: 117
+    type: Speech
+    title: Homura Vanguard Reply
+    pos: [456, 352]
+    in_pin: 118
+    out_pins: [119]
+    speaker: HOMURA CRIMSON
+    speaker_role: Solar Halberd Captain
+    emotion: Angry
+    camera_shot: ActionSlash
+    text: "\"Hah! Stand back and watch my Solar Naginata shatter their Jolt barrier in a single shockwave!\""
+  - id: 120
+    type: Speech
+    title: Kaguya Resonance Reply
+    pos: [738, 58]
+    in_pin: 121
+    out_pins: [122]
+    speaker: KAGUYA AZURE
+    speaker_role: Frost Mirror Onmyoji
+    emotion: Relaxed
+    camera_shot: PartyWide
+    text: "\"Celestial Hairpin verified. I've woven an eight-fold frost prism around Victoria's blade — strike without hesitation!\""
+  - id: 123
+    type: End
+    title: Return to Shrine Combat
+    pos: [760, 310]
+    in_pin: 124
+    out_pins: []
+links:
+  - id: 125
+    from_node: 100
+    from_pin: 101
+    to_node: 102
+    to_pin: 103
+  - id: 126
+    from_node: 102
+    from_pin: 104
+    to_node: 105
+    to_pin: 106
+  - id: 127
+    from_node: 105
+    from_pin: 107
+    to_node: 110
+    to_pin: 111
+  - id: 128
+    from_node: 105
+    from_pin: 108
+    to_node: 113
+    to_pin: 114
+  - id: 129
+    from_node: 105
+    from_pin: 109
+    to_node: 117
+    to_pin: 118
+  - id: 130
+    from_node: 110
+    from_pin: 112
+    to_node: 120
+    to_pin: 121
+  - id: 131
+    from_node: 113
+    from_pin: 115
+    to_node: 120
+    to_pin: 121
+  - id: 132
+    from_node: 113
+    from_pin: 116
+    to_node: 117
+    to_pin: 118
+  - id: 133
+    from_node: 120
+    from_pin: 122
+    to_node: 123
+    to_pin: 124
+  - id: 134
+    from_node: 117
+    from_pin: 119
+    to_node: 123
+    to_pin: 124

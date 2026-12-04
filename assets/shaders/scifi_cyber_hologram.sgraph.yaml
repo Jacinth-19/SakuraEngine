@@ -1,0 +1,95 @@
+shader_graph: SciFi_CyberHologramScanline
+version: 0.8.0
+is_scifi: true
+blackboard:
+  - name: Hologram Cyan
+    reference_name: _HoloTint
+    type: 3
+    value: [0.0799999982, 0.920000017, 1, 1]
+    limits: [0, 2]
+    exposed: true
+  - name: Edge Glitch Magenta
+    reference_name: _HoloRim
+    type: 3
+    value: [1, 0.219999999, 0.860000014, 1]
+    limits: [0, 2]
+    exposed: true
+nodes:
+  - id: 1
+    type: 23
+    title: Screen Position
+    pos: [16, 26]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 3
+    type: 31
+    title: Scanline Frequency
+    pos: [216, 26]
+    param0: [1, 1, 0, 0]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 8
+    type: 53
+    title: Scanline Sawtooth
+    pos: [416, 26]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 11
+    type: 29
+    title: "Prop: Hologram Cyan"
+    string_param: _HoloTint
+    pos: [16, 168]
+    param0: [0.0799999982, 0.920000017, 1, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 13
+    type: 1
+    title: Normal Vector
+    pos: [16, 318]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 15
+    type: 2
+    title: View Direction
+    pos: [16, 424]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 17
+    type: 16
+    title: Glitch Rim
+    pos: [216, 300]
+    param0: [1, 0.219999999, 0.860000014, 2.20000005]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+  - id: 21
+    type: 71
+    title: Sci-Fi Hologram Master
+    pos: [416, 168]
+    param0: [1, 0.779999971, 0.720000029, 1]
+    param1: [0.850000024, 0.519999981, 0.5, 0.5]
+links:
+  - from_node: 1
+    from_pin: 0
+    to_node: 3
+    to_pin: 0
+  - from_node: 3
+    from_pin: 0
+    to_node: 8
+    to_pin: 0
+  - from_node: 13
+    from_pin: 0
+    to_node: 17
+    to_pin: 0
+  - from_node: 15
+    from_pin: 0
+    to_node: 17
+    to_pin: 1
+  - from_node: 11
+    from_pin: 0
+    to_node: 21
+    to_pin: 0
+  - from_node: 8
+    from_pin: 0
+    to_node: 21
+    to_pin: 1
+  - from_node: 17
+    from_pin: 0
+    to_node: 21
+    to_pin: 2

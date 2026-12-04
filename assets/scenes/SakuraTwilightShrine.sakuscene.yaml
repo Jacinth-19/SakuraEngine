@@ -1,0 +1,11 @@
+scene_name: SakuraTwilightShrine
+preset_id: 0
+sky_mood: 0
+sun_flare: true
+entities:
+  - SakuraTwilightShrine_Root
+  - Victoria_Heroine_VRM
+  - Vermilion_Torii_Gate
+  - Campfire_FireAndSmoke_VFX
+  - Sakura_Blossom_Canopy
+  - Directional_Sun_Light

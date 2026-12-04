@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A native activity, not a Java app: android:hasCode="false" and no classes.dex.
+  The platform loads libsakura_android.so and calls android_main(); everything the app does is in
+  src/android/AndroidApp.cpp.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+
+    <!--
+      hardwareAccelerated is off on purpose. This app draws to the ANativeWindow itself (Vulkan
+      swapchain, or a locked buffer when there is no Vulkan driver); it never uses the
+      hardware-accelerated canvas. Leaving HWUI on makes the platform spin up a RenderThread with an
+      EGL context against the emulator's software GPU, which aborts the process before android_main is
+      ever entered (seen as FORTIFY: pthread_mutex_lock called on a destroyed mutex).
+    -->
+    <application
+        android:label="SakuraEngine"
+        android:hasCode="false"
+        android:allowBackup="false"
+        android:hardwareAccelerated="false">
+
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode">
+
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="sakura_android" />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

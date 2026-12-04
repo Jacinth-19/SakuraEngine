@@ -1,0 +1,12 @@
+sakura_scene: SakuraShrineArena_Wave1
+version: 0.7.0
+instances:
+  - prefab: CrimsonOniWisp
+    pos: [-1.64999998, 0, -0.850000024]
+    yaw: 0.400000006
+  - prefab: CrimsonOniWisp
+    pos: [1.64999998, 0, -0.949999988]
+    yaw: -0.400000006
+  - prefab: SakuraHealCrystal
+    pos: [0, 0, 0.550000012]
+    yaw: 0

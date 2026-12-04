@@ -1,0 +1,24 @@
+language: zh
+strings:
+  arena.victory: 通关成功！S++ 龙脉之巫女！
+  arena.wave_start: 星辰来袭 // 守护神社！
+  ui.btn_chapters: 章节选择与首领情报
+  ui.btn_credits: 引擎架构与致谢
+  ui.btn_dialogue: 分支视觉小说对话
+  ui.btn_exit: 返回桌面
+  ui.btn_inventory: 角色 // 圣物 // 表情
+  ui.btn_settings: 图像与音频设置
+  ui.btn_start: 进入神社竞技场 (第一波)
+  ui.game_title: 樱花神社编年史
+  ui.hdr_chapters: 章节选择与战术简报
+  ui.hdr_inventory: 圣物装备与 VRM 表情
+  ui.hdr_settings: 暂停与 Vulkan 1.3 设置
+  ui.nav_brand: 樱花编年史 // v0.9.0 [ZH]
+  ui.nav_chapters: 章节
+  ui.nav_character: 装备
+  ui.nav_credits: 制作
+  ui.nav_dialogue: 对话
+  ui.nav_exit: 退出
+  ui.nav_hud: 战斗
+  ui.nav_settings: 设置
+  ui.nav_title: 开始

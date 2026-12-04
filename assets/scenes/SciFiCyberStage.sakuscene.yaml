@@ -1,0 +1,11 @@
+scene_name: SciFiCyberStage
+preset_id: 1
+sky_mood: 2
+sun_flare: true
+entities:
+  - SciFiCyberStage_Root
+  - Victoria_Heroine_VRM
+  - Cyber_Hologram_Pillar
+  - Plasma_Anomaly_VFX
+  - Hex_Forcefield_Dome
+  - SciFi_Orb_Preview

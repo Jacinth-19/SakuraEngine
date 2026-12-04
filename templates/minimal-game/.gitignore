@@ -1,0 +1,4 @@
+# Build output and captured frames, so a copied template starts with a clean tree.
+build/
+captures/
+*.png

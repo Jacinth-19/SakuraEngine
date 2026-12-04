@@ -1,0 +1,99 @@
+// SakuraEngine -- GPU virtual-texture sampling.
+//
+// Resolves the CPU's residency map (renderer::VirtualTextureTable::buildFlatPageTable) on the GPU and
+// writes the sampled colour: the page table is a flat array, one block per mip, and a miss walks up to
+// the finest resident ancestor exactly like renderer::vtResolveSample. Misses are appended to a
+// feedback buffer with an atomic counter, which is the half that used to be CPU-only: the renderer
+// drains it and marks those pages resident for the next frame.
+//
+// Bindings: 0 = physical atlas, 1 = flat page table, 2 = resolved colour, 3 = feedback list.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uAtlas;
+layout(set = 0, binding = 1) readonly buffer PageTable {
+    uint entries[];
+} pageTable;
+layout(set = 0, binding = 2, rgba8) uniform image2D oResolved;
+layout(set = 0, binding = 3) buffer FeedbackList {
+    uint count;
+    uint keys[];
+} feedback;
+
+layout(push_constant) uniform Push {
+    vec2 imageSize;
+    uint wantedMip;
+    uint pageSize;
+    uint tilesPerRow;
+    uint atlasSize;
+    uint maxFeedback;
+    uint pad0;
+} pc;
+
+const uint kMissingSlot = 0xFFFFFFFFu;
+
+uint pageAxis(uint mip) {
+    return 1u << min(mip, 10u);
+}
+
+uint mipOffset(uint mip) {
+    uint offset = 0u;
+    for (uint m = 0u; m < mip; ++m) {
+        const uint axis = pageAxis(m);
+        offset += axis * axis;
+    }
+    return offset;
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.imageSize.x) || pixel.y >= int(pc.imageSize.y)) return;
+
+    const vec2 uv = (vec2(pixel) + vec2(0.5)) / pc.imageSize;
+    const uint wanted = min(pc.wantedMip, 10u);
+
+    uint slot = kMissingSlot;
+    uint usedMip = wanted;
+    uint tileX = 0u;
+    uint tileY = 0u;
+    for (uint mip = wanted + 1u; mip-- > 0u;) {
+        const uint axis = pageAxis(mip);
+        const uint px = uint(uv.x * float(axis));
+        const uint py = uint(uv.y * float(axis));
+        const uint entry = pageTable.entries[mipOffset(mip) + py * axis + px];
+        if (entry == kMissingSlot) continue;
+        slot = entry;
+        usedMip = mip;
+        tileX = px;
+        tileY = py;
+        break;
+    }
+
+    if (slot == kMissingSlot) {
+        // Not resident at any mip: queue the finest wanted page for residency and draw a neutral
+        // placeholder, so the material keeps shading while the page streams in.
+        if (pc.wantedMip <= 10u) {
+            const uint axis = pageAxis(wanted);
+            const uint px = uint(uv.x * float(axis));
+            const uint py = uint(uv.y * float(axis));
+            const uint index = atomicAdd(feedback.count, 1u);
+            if (index < pc.maxFeedback && uv.x < 1.0 && uv.y < 1.0) {
+                feedback.keys[index] = (wanted << 20u) | (py << 10u) | px;
+            }
+        }
+        imageStore(oResolved, pixel, vec4(0.5, 0.5, 0.5, 1.0));
+        return;
+    }
+
+    // Page origin in the physical atlas + this sample's position inside the page.
+    const uint axis = pageAxis(usedMip);
+    const uint pageX = (slot % pc.tilesPerRow) * pc.pageSize;
+    const uint pageY = (slot / pc.tilesPerRow) * pc.pageSize;
+    const float localU = uv.x * float(axis) - float(tileX);
+    const float localV = uv.y * float(axis) - float(tileY);
+    const vec2 atlasUv = (vec2(pageX, pageY) + vec2(localU, localV) * float(pc.pageSize)) /
+                         float(pc.atlasSize);
+    const vec4 sampled = texture(uAtlas, atlasUv);
+    imageStore(oResolved, pixel, vec4(sampled.rgb, 1.0));
+}

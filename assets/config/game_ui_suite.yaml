@@ -1,0 +1,112 @@
+game_title: SAKURA SHRINE CHRONICLES
+version_badge: SakuraEngine v0.10.0 // Vulkan 1.3 + VMA + BC7
+settings:
+  vulkan13_bindless: true
+  four_cascade_csm: true
+  ddgi_probes: true
+  adaptive_vrs: true
+  hdr10_st2084_pq: false
+  tone_mapper: 1
+  master_volume: 92
+  bgm_volume: 78
+  voice_volume: 96
+  sfx_volume: 85
+chapters:
+  - code: ACT I // CH.01
+    title: Vermilion Torii Highlands
+    subtitle: Awakening of the Crimson Spirit Blade
+    boss_intel: "Guardian Construct: Astral Komainu (Lv.48)"
+    weather_time: Sakura Twilight // Wind 1.8 m/s
+    objective: Purify the three vermilion Torii wards, intercept the Astral Komainu vanguard, and stabilize the Dragon Vein shrine leyline.
+    reward: "+1,800 Spirit Crysts  |  Relic: Celestial Hairpin"
+    recommended_level: 45
+    unlocked: true
+    cleared: true
+  - code: ACT II // CH.02
+    title: Frost Mirror Sanctum
+    subtitle: Whispers Beneath the Glacial Bell
+    boss_intel: "Onmyo Sovereign: Yuki-Onna Mirage (Lv.54)"
+    weather_time: Moonlit Blizzard // Wind 3.4 m/s
+    objective: Escort Kaguya Azure across the shattered ice mirror terrace while deflecting spectral talismans with ArcSys parries.
+    reward: "+2,600 Spirit Crysts  |  Weapon: Frost Onmyoji Fan"
+    recommended_level: 52
+    unlocked: true
+    cleared: false
+  - code: ACT III // CH.03
+    title: Astral Eclipse Citadel
+    subtitle: Final Resonance of the Three Maidens
+    boss_intel: "Calamity Sovereign: Eclipse Orochi (Lv.60)"
+    weather_time: Crimson Eclipse // Zero-G Vortex
+    objective: Unite Victoria, Kaguya, and Homura in a 3-heroine resonance chain to seal the Astral Eclipse rift.
+    reward: "+5,000 Spirit Crysts  |  Mythic Crest: Dawnbreaker"
+    recommended_level: 60
+    unlocked: true
+    cleared: false
+inventory:
+  - id: katana_sakura
+    name: Sakura Spirit Katana
+    category: Weapon
+    rarity: SSR // Mythic
+    description: Forged in Dragon-Vein blossom fire; boosts ArcSys smear slash range and Kajiya-Kay aura.
+    atk: 185
+    def: 20
+    spirit: 35
+    quantity: 1
+    equipped: true
+  - id: fan_frost
+    name: Frost Onmyoji Tessens
+    category: Weapon
+    rarity: SR // Arcane
+    description: Kaguya's glacial folding fan; channels spirit frost barriers and DDGI cryo-radiance.
+    atk: 142
+    def: 38
+    spirit: 60
+    quantity: 1
+    equipped: false
+  - id: lance_solar
+    name: Homura Solar Naginata
+    category: Weapon
+    rarity: SSR // Mythic
+    description: Blazing polearm imbued with golden sunset embers and wide sweeping Jolt shockwaves.
+    atk: 210
+    def: 15
+    spirit: 25
+    quantity: 1
+    equipped: false
+  - id: relic_hairpin
+    name: Celestial Angel Hairpin
+    category: Relic
+    rarity: SSR // Sacred
+    description: Amplifies MatCap angel-ring sheen and restores +12% Spirit Burst gauge per combo rank.
+    atk: 25
+    def: 54
+    spirit: 48
+    quantity: 1
+    equipped: true
+  - id: charm_vermilion
+    name: Vermilion Torii Omamori
+    category: Talisman
+    rarity: SR // Ward
+    description: Woven shrine talisman granting 18% damage reduction and 2-frame parry window extension.
+    atk: 10
+    def: 72
+    spirit: 30
+    quantity: 2
+    equipped: true
+  - id: elixir_moon
+    name: Moonstone Blossom Dew
+    category: Consumable
+    rarity: R // Curative
+    description: Distilled twilight sakura nectar; restores 500 HP and clears astral corruption.
+    atk: 0
+    def: 0
+    spirit: 45
+    quantity: 5
+    equipped: false
+credits:
+  - SAKURA ENGINE v0.6.0 — OPEN ANIME 3D GAME ENGINE
+  - "Rendering & RHI: Vulkan 1.3 + volk + Bindless + DDGI + Path Tracer + SVGF + CSM + Meshlets + VRS + HDR10"
+  - "Character Pipeline: VRM 0.0/1.0 + Topology 2D SDF Face Baker + Full MToon 1.0 + 3-Heroine Party Instancing"
+  - "Physics & World: Jolt Physics v5 + SpringBone Collider Bridge + Highland Splatmap Terrain + NavMesh A*"
+  - "UI, Scripting & Tools: RmlUi 6.2 HTML/CSS + Lua 5.4 Coroutines + ImNodes + Phosphor Icons + Tracy + YAML"
+  - "Heroine Model: CC0 Victoria Rubin (VRoid / VRM Consortium Community Release)"

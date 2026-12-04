@@ -1,0 +1,9 @@
+ui_theme: 0
+external_ide: 0
+custom_ide_command: code -g "{file}:{line}"
+asset_thumbnail_size: 86
+show_grid: true
+clear_console_on_play: false
+collapse_logs: true
+auto_save_minutes: 5
+editor_locale: en

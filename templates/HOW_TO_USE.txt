@@ -1,0 +1,20 @@
+SakuraEngine game template
+==========================
+
+This archive is the template source from the SakuraEngine repository, without the engine itself.
+
+  1. Get the engine:   git clone https://github.com/Jacinth-19/SakuraEngine
+  2. Copy a template:  cp -r SakuraEngine-<version>-template/minimal-game ~/my-game
+  3. Build it:
+       cd ~/my-game
+       cmake --preset linux      # or: windows, macos
+       cmake --build --preset linux
+       ./build/linux/MinimalGame --frames 4 --size 960x540 --output captures
+  4. Package it:       cd build/linux && cpack     -> MinimalGame-0.1.0-Linux.tar.gz
+
+The template finds the engine through SAKURA_ENGINE_DIR (default: two directories up).
+If your game lives somewhere else:
+
+  cmake --preset linux -DSAKURA_ENGINE_DIR=/path/to/SakuraEngine
+
+Full instructions: templates/README.md and templates/minimal-game/README.md.

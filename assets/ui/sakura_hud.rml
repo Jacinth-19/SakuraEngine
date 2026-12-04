@@ -1,0 +1,47 @@
+<rml>
+<head>
+    <title>SakuraEngine Anime Action HUD</title>
+    <link type="text/rcss" href="sakura_hud.rcss"/>
+</head>
+<body data-model="combat_hud">
+    <div class="top-bar">
+        <div class="player-card">
+            <div class="hero-header">
+                <span class="hero-name">{{heroine_name}}</span>
+                <span class="hero-lv">LV.48 // {{anim_state}}</span>
+            </div>
+            <div class="bar-label-row">
+                <span>HP VITALITY</span>
+                <span>{{hp}} / {{max_hp}}</span>
+            </div>
+            <div class="gauge-track">
+                <div class="hp-fill" data-style-width="hp_percent_style"></div>
+            </div>
+            <div class="bar-label-row">
+                <span>SAKURA SPIRIT BURST</span>
+                <span>{{spirit}}%</span>
+            </div>
+            <div class="spirit-track">
+                <div class="spirit-fill" data-style-width="spirit_percent_style"></div>
+            </div>
+        </div>
+
+        <div class="telemetry-badge">
+            <div class="stage-tag">{{stage_title}}</div>
+            <div class="tech-line">{{bvh_rays_status}}</div>
+            <div class="tech-line">{{physics_nav_status}}</div>
+            <div class="tech-line">{{net_rollback_status}}</div>
+        </div>
+    </div>
+
+    <div class="combo-box" data-if="combo_hits > 0">
+        <div class="combo-count">{{combo_hits}} HITS!</div>
+        <div class="combo-rank">{{combo_rank}}</div>
+    </div>
+
+    <div class="dialogue-frame" data-if="show_dialogue">
+        <div class="speaker-pill">[ {{dialogue_speaker}} // RmlUi 6.2 HTML+CSS ]</div>
+        <div class="dialogue-text">{{dialogue_line}}</div>
+    </div>
+</body>
+</rml>
