@@ -19,8 +19,9 @@
 
 #include <algorithm>
 #include <array>
-#include <csetjmp>
 #include <csignal>
+#include <setjmp.h>
+#include <signal.h>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -39,7 +40,7 @@ sigjmp_buf gProbeJump;
 volatile std::sig_atomic_t gProbing = 0;
 
 void probeHandler(int) {
-    if (gProbing != 0) std::siglongjmp(gProbeJump, 1);
+    if (gProbing != 0) siglongjmp(gProbeJump, 1);
     std::abort();
 }
 
