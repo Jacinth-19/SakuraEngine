@@ -291,6 +291,15 @@ bool VulkanPresenter::createSwapchain() {
     result = vkCreateSwapchainKHR(device_, &swapInfo, nullptr, &swapchain_);
     if (result != VK_SUCCESS) return fail("vkCreateSwapchainKHR: " + describe(result));
 
+    // What the driver actually built, not what was requested: a format with fewer than four bytes per pixel
+    // would make an 8 MB upload run off the end of the image, which is the shape of the crash this is
+    // chasing.
+    logEvidence("vulkan swapchain: " + std::to_string(stageWidth_) + "x" + std::to_string(stageHeight_) +
+                " format " + std::to_string(static_cast<int>(chosen.format)) + " colourSpace " +
+                std::to_string(static_cast<int>(chosen.colorSpace)) + " transform " +
+                std::to_string(static_cast<int>(capabilities.currentTransform)) + " images " +
+                std::to_string(imageCount) + (bgra_ ? " bgra" : " rgba"));
+
     std::uint32_t swapImageCount = 0;
     vkGetSwapchainImagesKHR(device_, swapchain_, &swapImageCount, nullptr);
     images_.resize(swapImageCount);
@@ -391,6 +400,9 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
     // The emulator refuses this upload with a SIGSEGV inside memmove, and every value that could be wrong
     // here is a number -- so print them once. Whatever the next run says is worth more than another guess:
     // extent vs frame vs capacity, all from the same frame, all in the boot log a crash cannot eat.
+    static bool uploadDoneLogged = false;
+    static bool recordLogged = false;
+    static bool submitLogged = false;
     static bool uploadLogged = false;
     if (!uploadLogged) {
         uploadLogged = true;
@@ -435,6 +447,10 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
         }
     }
     vkUnmapMemory(device_, stagingMemory_);
+    if (!uploadDoneLogged) {
+        uploadDoneLogged = true;
+        logEvidence("vulkan upload: copied");
+    }
 
     vkResetCommandBuffer(commandBuffer_, 0);
     VkCommandBufferBeginInfo beginInfo{};
@@ -474,6 +490,10 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
                          nullptr, 0, nullptr, 1, &toPresent);
 
     if (vkEndCommandBuffer(commandBuffer_) != VK_SUCCESS) return false;
+    if (!recordLogged) {
+        recordLogged = true;
+        logEvidence("vulkan record: commands recorded");
+    }
 
     const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submitInfo{};
@@ -486,6 +506,10 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer_;
     if (vkQueueSubmit(queue_, 1, &submitInfo, fence_) != VK_SUCCESS) return false;
+    if (!submitLogged) {
+        submitLogged = true;
+        logEvidence("vulkan submit: returned");
+    }
 
     VkPresentInfoKHR presentInfo{};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
