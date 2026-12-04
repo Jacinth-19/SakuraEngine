@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -283,7 +284,15 @@ bool VulkanPresenter::createSwapchain() {
     swapInfo.imageArrayLayers = 1;
     swapInfo.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     swapInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    swapInfo.preTransform = capabilities.currentTransform;
+    // A ROTATE_90 surface hands back a swapchain image that is 1080 wide and 1920 tall in memory while the
+    // surface reports 1920x1080. A copy that walks rows at the reported pitch then writes each 7680-byte row
+    // into a 4320-byte pitch -- a corrupted frame at best. Identity is preferred whenever the surface allows
+    // it; the compositor still shows the frame the right way up.
+    const VkSurfaceTransformFlagBitsKHR requestedTransform =
+        (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : capabilities.currentTransform;
+    swapInfo.preTransform = requestedTransform;
     swapInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     // FIFO is supported by every surface and costs no tearing; the emulator's SwiftShader honours it.
     swapInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
@@ -297,7 +306,8 @@ bool VulkanPresenter::createSwapchain() {
     logEvidence("vulkan swapchain: " + std::to_string(stageWidth_) + "x" + std::to_string(stageHeight_) +
                 " format " + std::to_string(static_cast<int>(chosen.format)) + " colourSpace " +
                 std::to_string(static_cast<int>(chosen.colorSpace)) + " transform " +
-                std::to_string(static_cast<int>(capabilities.currentTransform)) + " images " +
+                std::to_string(static_cast<int>(capabilities.currentTransform)) + "/asked " +
+                std::to_string(static_cast<int>(requestedTransform)) + " images " +
                 std::to_string(imageCount) + (bgra_ ? " bgra" : " rgba"));
 
     std::uint32_t swapImageCount = 0;
@@ -428,7 +438,14 @@ bool VulkanPresenter::present(const sakura::renderer::ImageRGBA8& image) {
         return fail("the staging upload would write past the buffer: " + std::to_string(rowBytes) + " B rows, " +
                     std::to_string(bytes) + " B total");
     }
+    logEvidence("vulkan upload: mapping " + std::to_string(reinterpret_cast<std::uintptr_t>(mapped)) + " for " +
+                std::to_string(bytes) + " bytes, rows of " + std::to_string(rowBytes));
     for (std::uint32_t y = 0; y < stageHeight_; ++y) {
+        // A crash inside this loop leaves no trace of its own, so the progress marks below bound it: the last
+        // row printed is the last row that completed.
+        if (y % 256u == 0u) {
+            logEvidence("vulkan upload: row " + std::to_string(y) + " of " + std::to_string(stageHeight_));
+        }
         const std::uint32_t sourceY = static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * image.height / stageHeight_);
         const std::uint8_t* sourceRow = image.pixels.data() + static_cast<std::size_t>(sourceY) * image.width * 4u;
         std::uint8_t* destinationRow = destination + static_cast<std::size_t>(y) * rowBytes;
