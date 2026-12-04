@@ -184,12 +184,15 @@ The full, unflattering version — including what is only *tested* and what is n
   macOS in CI; turning it into an APK still means adding a shared-library target, a Gradle project and a
   present path of your own — `templates/minimal-game/README.md` says what that takes and points at the
   engine's own `android/` project as the reference.
-- **The Android Vulkan path is not stable.** `src/android/AndroidVulkanPresenter.cpp` creates a
-  `VkSurfaceKHR` from the `ANativeWindow`, picks a device by present support and runs a swapchain; on the
-  emulator it logs `presenting through Vulkan: SwiftShader Device (Subzero)` and then dies with a SIGSEGV
-  inside the upload after a few frames. It is therefore opt-in (`adb shell setprop debug.sakura.present
-  vulkan`), the shipped default is the window-buffer blit, and the crash is recorded on every run rather
-  than retried away. The GPU/GLSL renderer is still not ported to Android at all.
+- **The Android Vulkan path creates a real surface and swapchain, and cannot yet put a pixel through it.**
+  `src/android/AndroidVulkanPresenter.cpp` gets a `VkSurfaceKHR` from the `ANativeWindow`
+  (`VK_KHR_android_surface`), picks a device by present support and builds a swapchain — the emulator logs
+  `presenting through Vulkan: SwiftShader Device (Subzero)`. The upload then fails on that driver: it hands
+  back a staging mapping (`0x810000` for 8 294 400 bytes) whose first page is not mapped, so writing the
+  frame through it was a SIGSEGV. It is now probed first, the failure is logged, and the app falls back to
+  the window-buffer blit and keeps drawing instead of dying. It remains opt-in
+  (`adb shell setprop debug.sakura.present vulkan`) and unverified on a real driver. The GPU/GLSL renderer is
+  still not ported to Android at all.
 - **The Windows and macOS rows are build-and-test facts, not play-tests.** Both platforms compile the
   engine, link the binaries and pass all 33 suites in CI. Nobody has launched the editor on either,
   because there is no GPU behind those runners.

@@ -185,9 +185,11 @@ grep -q "present mode: window buffer" emulator-summary.log || fail "the default 
 say "present path (default): window-buffer blit, survived 25 s"
 if grep -q "presenting through Vulkan" emulator-summary.log; then
     say "present path (opt-in): Vulkan swapchain created via VK_KHR_android_surface and presented"
+    if grep -q "Vulkan present failed" emulator-summary.log; then
+        say "note: the Vulkan run fell back to the window buffer and stayed alive: $(grep -m1 -o 'Vulkan present failed.*' emulator-summary.log)"
+    fi
     if grep -q "vulkan: dead" emulator-summary.log; then
-        say "note: the Vulkan run then died natively (known defect in this presenter on SwiftShader; the"
-        say "      default path is used on devices, and this run is recorded, not ignored)"
+        say "note: the Vulkan run then died natively (a defect this run records rather than hides)"
     fi
 else
     fail "the Vulkan run never reported a surface: debug.sakura.present=vulkan produced no presentation"

@@ -718,12 +718,14 @@ What is not true here:
   installs the APK, starts the native activity and asserts that `android_main` ran, the platform line was
   logged and a present path was recorded; the app's own boot log, logcat, exit reasons and screenshots are
   posted as a commit comment. A software GPU is not a phone.
-- **The Android Vulkan surface exists but is not stable.** `src/android/AndroidVulkanPresenter.cpp`
-  creates a `VkSurfaceKHR` from the `ANativeWindow` (`VK_KHR_android_surface`), selects a device and queue
-  family by present support, and presents the CPU frame through a swapchain; on the CI emulator it logs
-  `presenting through Vulkan: SwiftShader Device (Subzero)` and then dies with a SIGSEGV inside its upload,
-  so it is opt-in and the window-buffer blit is the default. What has *not* changed: the GPU/GLSL renderer
-  is not ported to Android, so the phone still shows the software frame.
+- **The Android Vulkan surface exists; the upload does not work on SwiftShader.** `src/android/
+  AndroidVulkanPresenter.cpp` creates a `VkSurfaceKHR` from the `ANativeWindow` (`VK_KHR_android_surface`),
+  selects a device and queue family by present support and builds a swapchain — the CI emulator logs
+  `presenting through Vulkan: SwiftShader Device (Subzero)`. The staging upload then fails because the driver
+  returns a mapping whose first page is not mapped (`0x810000` for 8 294 400 bytes); the presenter probes the
+  mapping, logs the failure and falls back to the window-buffer blit for the rest of the run instead of
+  dying. Opt-in, and unverified on a real driver. What has *not* changed: the GPU/GLSL renderer is not ported
+  to Android, so the phone still shows the software frame.
 - **No iOS build at all.** The IPA writer is a container writer; iOS needs `CMAKE_SYSTEM_NAME=iOS`, an
   Xcode toolchain, provisioning profiles and a signing identity.
 - **Nothing is signed for distribution**, on any platform: debug keystore on Android, unsigned `.app` on
