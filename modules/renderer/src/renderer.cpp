@@ -1,8 +1,10 @@
 #include "sakura/renderer/renderer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <unordered_map>
 #include <utility>
 
@@ -241,6 +243,102 @@ float quantize_toon_ramp(float value, ToonRamp ramp) {
   return band / static_cast<float>(steps - 1);
 }
 
+float oren_nayar(float no_v, float no_l, float vo_l, float roughness) {
+  constexpr float pi = 3.14159265358979323846F;
+  const float alpha = std::clamp(roughness, 0.0F, 1.0F);
+  const float s = vo_l - no_v * no_l;
+  const float denominator = std::max(std::max(no_v, no_l), 1.0e-4F);
+  const float s_over_t = std::max(s / denominator, s);
+  const float constant = 0.5F - 2.0F / (3.0F * pi);
+  const float normalization = 1.0F - alpha * (1.0F - 1.0F / (1.0F + constant));
+  return std::max(0.0F, normalization * (1.0F + alpha * s_over_t));
+}
+
+glm::vec3 advanced_tangent(const glm::vec3& normal, const glm::vec3& requested) {
+  glm::vec3 tangent = requested - normal * glm::dot(normal, requested);
+  if (glm::length(tangent) <= 1.0e-6F) {
+    tangent = glm::cross(normal, glm::vec3(0.0F, 1.0F, 0.0F));
+  }
+  if (glm::length(tangent) <= 1.0e-6F) {
+    tangent = glm::cross(normal, glm::vec3(1.0F, 0.0F, 0.0F));
+  }
+  if (glm::length(tangent) <= 1.0e-6F) {
+    return glm::vec3(1.0F, 0.0F, 0.0F);
+  }
+  return glm::normalize(tangent);
+}
+
+// Evaluate the direct-light response for the opt-in character models. The
+// light color and distance attenuation are applied by the caller. These compact
+// CPU models follow the same visual roles as IllusionRP's skin, Kajiya-Kay hair,
+// and anisotropic/Oren-Nayar fabric shaders without requiring Unity or HLSL.
+glm::vec3 evaluate_advanced_material(const Material& material, const glm::vec3& base,
+                                     const glm::vec3& normal, const glm::vec3& view,
+                                     const glm::vec3& toward_light, float shininess,
+                                     float specular_strength) {
+  const AdvancedMaterialSettings& advanced = material.advanced;
+  const glm::vec3 half_vector = glm::length(toward_light + view) > 1.0e-8F
+                                    ? glm::normalize(toward_light + view)
+                                    : normal;
+  const float no_l = glm::dot(normal, toward_light);
+  const float no_v = std::clamp(glm::dot(normal, view), 0.0F, 1.0F);
+  const float no_h = std::clamp(glm::dot(normal, half_vector), 0.0F, 1.0F);
+  const float vo_l = glm::dot(toward_light, view);
+
+  if (advanced.model == SurfaceModel::Skin) {
+    constexpr float wrap = 0.35F;
+    const float diffuse = std::max(0.0F, (no_l + wrap) / (1.0F + wrap));
+    const float transmission_amount = std::max(0.0F, -no_l);
+    const glm::vec3 radius = glm::max(advanced.subsurface_radius, glm::vec3(0.001F));
+    const glm::vec3 transmission = advanced.subsurface_color *
+                                   glm::exp(-radius * (0.25F + transmission_amount));
+    glm::vec3 response = base * diffuse * (1.0F - material.metallic);
+    response += transmission * (advanced.subsurface_strength * transmission_amount * 0.5F);
+    const float primary = std::pow(no_h, std::max(2.0F, shininess));
+    const float secondary = std::pow(no_h, std::max(2.0F, shininess * 0.25F));
+    response += glm::vec3(glm::mix(primary, secondary, 0.35F) * specular_strength);
+    return response;
+  }
+
+  if (advanced.model == SurfaceModel::Hair) {
+    const glm::vec3 tangent = advanced_tangent(normal, advanced.tangent);
+    const float tangent_dot_half = glm::dot(tangent, half_vector);
+    const float sin_squared = std::clamp(1.0F - tangent_dot_half * tangent_dot_half, 0.0F, 1.0F);
+    const float broad = 0.1F * std::pow(sin_squared, 50.0F);
+    const float sharp = 0.12F *
+                        std::pow(sin_squared, std::max(1.0F, advanced.hair_specular_power * 4.0F));
+    const float specular = advanced.hair_specular_strength * (broad + sharp);
+    const float backlit = std::pow(std::max(0.0F, -vo_l), 4.0F);
+    glm::vec3 response = base * ((0.5F + 0.5F * std::abs(no_l)) * (1.0F - material.metallic));
+    response += glm::vec3(specular);
+    response += advanced.subsurface_color * (advanced.subsurface_strength * backlit);
+    return response;
+  }
+
+  if (advanced.model == SurfaceModel::Fabric) {
+    const glm::vec3 tangent = advanced_tangent(normal, advanced.tangent);
+    const glm::vec3 bitangent = glm::normalize(glm::cross(normal, tangent));
+    const float diffuse = std::max(0.0F, no_l) *
+                          oren_nayar(no_v, std::max(0.0F, no_l), vo_l, material.roughness);
+    const float exponent = glm::mix(8.0F, 256.0F, 1.0F - material.roughness);
+    const float tangent_half = glm::dot(tangent, half_vector);
+    const float bitangent_half = glm::dot(bitangent, half_vector);
+    const float anisotropy = 1.0F + advanced.anisotropy *
+                                      (tangent_half * tangent_half -
+                                       bitangent_half * bitangent_half);
+    const float specular = std::pow(no_h, exponent) * specular_strength *
+                           std::max(0.1F, anisotropy);
+    const float sheen_exponent = 2.0F / std::max(0.01F, advanced.sheen_roughness *
+                                                              advanced.sheen_roughness);
+    const float sheen = advanced.sheen_strength * std::pow(1.0F - no_h, sheen_exponent);
+    glm::vec3 response = base * diffuse * (1.0F - material.metallic);
+    response += glm::vec3(specular) + advanced.sheen_color * sheen;
+    return response;
+  }
+
+  return glm::vec3(0.0F);
+}
+
 glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_position,
                          glm::vec2 uv, const Material& material, const Texture* texture,
                          const Camera& camera, const RenderOptions& options) {
@@ -298,6 +396,12 @@ glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_positio
     const float diffuse = std::max(0.0F, glm::dot(n, toward_light));
     glm::vec3 half_vector = toward_light + view;
     const glm::vec3 light_color = light.color * (light.intensity * attenuation);
+    if (material.advanced.enabled && material.advanced.model != SurfaceModel::Standard) {
+      color += light_color *
+               evaluate_advanced_material(material, base, n, view, toward_light, shininess,
+                                          specular_strength);
+      return;
+    }
     if (toon) {
       float specular = 0.0F;
       if (glm::length(half_vector) > 1.0e-8F) {
@@ -340,9 +444,31 @@ glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_positio
   return glm::vec4(color, alpha);
 }
 
+enum class RasterPass { Single, Opaque, Transparent };
+
+struct OitBuffer {
+  explicit OitBuffer(std::size_t count)
+      : accumulation(count, glm::vec4(0.0F)), revealage(count, 1.0F) {}
+
+  std::vector<glm::vec4> accumulation;
+  std::vector<float> revealage;
+};
+
+float oit_weight(const glm::vec4& color, float depth) {
+  const float alpha = std::clamp(color.a, 0.0F, 1.0F);
+  const float color_alpha = std::max({color.x, color.y, color.z}) * alpha;
+  const float adjusted_alpha = std::max(std::min(1.0F, color_alpha), alpha);
+  const float z = std::max(0.0F, depth);
+  const float denominator = 1.0e-5F + std::pow(z / 5.0F, 2.0F) +
+                            std::pow(z / 200.0F, 6.0F);
+  const float depth_factor = std::clamp(10.0F / denominator, 1.0e-2F, 3.0e3F);
+  return adjusted_alpha * depth_factor;
+}
+
 void rasterize_triangle(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
                         const Material& material, const Texture* texture, const Camera& camera,
-                        const RenderOptions& options, RenderTarget& target) {
+                        const RenderOptions& options, RenderTarget& target, RasterPass pass,
+                        OitBuffer* oit) {
   const float area = edge(a, b, c.x, c.y);
   if (!std::isfinite(area) || std::abs(area) <= 1.0e-8F) {
     return;
@@ -422,8 +548,31 @@ void rasterize_triangle(const ScreenVertex& a, const ScreenVertex& b, const Scre
                                         weight_b * b.world_position * b.inverse_w +
                                         weight_c * c.world_position * c.inverse_w) /
                                        inverse_w;
-      target.color[pixel] = shade_fragment(normal, world_position, uv, material, texture, camera,
-                                           options);
+      const glm::vec4 fragment = shade_fragment(normal, world_position, uv, material, texture,
+                                                camera, options);
+      const bool translucent = fragment.a < 1.0F;
+      if ((pass == RasterPass::Opaque && translucent) ||
+          (pass == RasterPass::Transparent && !translucent)) {
+        continue;
+      }
+      if (pass == RasterPass::Transparent) {
+        const float alpha = std::clamp(fragment.a, 0.0F, 1.0F);
+        if (oit != nullptr) {
+          const float weight = oit_weight(fragment, depth);
+          oit->accumulation[pixel] +=
+              glm::vec4(fragment.x * weight, fragment.y * weight, fragment.z * weight, weight);
+          oit->revealage[pixel] *= 1.0F - alpha;
+        } else {
+          const glm::vec4& background = target.color[pixel];
+          target.color[pixel] = glm::vec4(
+              glm::vec3(fragment) * alpha + glm::vec3(background) * (1.0F - alpha),
+              alpha + background.a * (1.0F - alpha));
+        }
+        // Transparent passes never write depth, so they cannot hide later
+        // translucent fragments or change the opaque depth buffer.
+        continue;
+      }
+      target.color[pixel] = fragment;
       target.depth[pixel] = depth;
     }
   }
@@ -452,14 +601,185 @@ ClipVertex make_clip_vertex(const Vertex& vertex, const PreparedCommand& command
   return result;
 }
 
+float luminance(const glm::vec3& color) {
+  return 0.2126F * color.x + 0.7152F * color.y + 0.0722F * color.z;
+}
+
+float weight_f(float x, float e0, float e1) {
+  if (x <= e0) {
+    return 0.0F;
+  }
+  if (x >= e1) {
+    return 1.0F;
+  }
+  const float a = (x - e0) / (e1 - e0);
+  return a * a * (3.0F - 2.0F * a);
+}
+
+float linear_weight_f(float x, float e0, float e1) {
+  if (x <= e0) {
+    return 0.0F;
+  }
+  if (x >= e1) {
+    return 1.0F;
+  }
+  return (x - e0) / (e1 - e0);
+}
+
+float gran_turismo_tonemap(float x) {
+  if (x <= 0.0F) {
+    return 0.0F;
+  }
+  // Default artist controls from IllusionRP's GranTurismoTonemapping.hlsl:
+  // brightness=1, contrast=1, linear start=.22, linear length=.4.
+  constexpr float e = 2.71828F;
+  constexpr float brightness = 1.0F;
+  constexpr float contrast = 1.0F;
+  constexpr float linear_start = 0.22F;
+  constexpr float linear_length = 0.4F;
+  constexpr float shoulder = 1.33F;
+  const float l0 = (brightness - linear_start) * linear_length / contrast;
+  const float linear_x = linear_start + contrast * (x - linear_start);
+  const float toe_x = linear_start * std::pow(x / linear_start, shoulder);
+  const float s0 = linear_start + l0;
+  const float s1 = linear_start + contrast * l0;
+  const float c2 = contrast * brightness / (brightness - s1);
+  const float shoulder_x =
+      brightness - (brightness - s1) * std::pow(e, -(c2 * (x - s0) / brightness));
+  const float w0 = 1.0F - weight_f(x, 0.0F, linear_start);
+  const float w2 = linear_weight_f(x, linear_start + l0, linear_start + l0);
+  const float w1 = 1.0F - w0 - w2;
+  return std::max(0.0F, toe_x * w0 + linear_x * w1 + shoulder_x * w2);
+}
+
+void apply_bloom(RenderTarget& target, const RenderOptions& options) {
+  const std::size_t count = target.color.size();
+  std::vector<glm::vec3> bright(count, glm::vec3(0.0F));
+  for (std::size_t index = 0; index < count; ++index) {
+    const glm::vec3 rgb = glm::max(glm::vec3(target.color[index]), glm::vec3(0.0F));
+    const float l = luminance(rgb);
+    const float contribution = l > options.bloom_threshold
+                                   ? (l - options.bloom_threshold) / std::max(l, 1.0e-4F)
+                                   : 0.0F;
+    bright[index] = rgb * contribution;
+  }
+  const int radius = std::max(1, static_cast<int>(std::ceil(options.bloom_radius)));
+  const float sigma = std::max(1.0F, options.bloom_radius);
+  std::vector<glm::vec3> horizontal(count, glm::vec3(0.0F));
+  std::vector<glm::vec3> blurred(count, glm::vec3(0.0F));
+  for (std::uint32_t y = 0; y < target.height; ++y) {
+    for (std::uint32_t x = 0; x < target.width; ++x) {
+      glm::vec3 sum(0.0F);
+      float weight_sum = 0.0F;
+      for (int dx = -radius; dx <= radius; ++dx) {
+        const int sx = std::clamp(static_cast<int>(x) + dx, 0,
+                                  static_cast<int>(target.width) - 1);
+        const float weight = std::exp(-static_cast<float>(dx * dx) / (2.0F * sigma * sigma));
+        sum += bright[static_cast<std::size_t>(y) * target.width +
+                      static_cast<std::size_t>(sx)] * weight;
+        weight_sum += weight;
+      }
+      horizontal[static_cast<std::size_t>(y) * target.width + x] = sum / weight_sum;
+    }
+  }
+  for (std::uint32_t y = 0; y < target.height; ++y) {
+    for (std::uint32_t x = 0; x < target.width; ++x) {
+      glm::vec3 sum(0.0F);
+      float weight_sum = 0.0F;
+      for (int dy = -radius; dy <= radius; ++dy) {
+        const int sy = std::clamp(static_cast<int>(y) + dy, 0,
+                                  static_cast<int>(target.height) - 1);
+        const float weight = std::exp(-static_cast<float>(dy * dy) / (2.0F * sigma * sigma));
+        sum += horizontal[static_cast<std::size_t>(sy) * target.width + x] * weight;
+        weight_sum += weight;
+      }
+      blurred[static_cast<std::size_t>(y) * target.width + x] = sum / weight_sum;
+    }
+  }
+  for (std::size_t index = 0; index < count; ++index) {
+    target.color[index] = glm::vec4(glm::vec3(target.color[index]) +
+                                        blurred[index] * options.bloom_strength,
+                                    target.color[index].a);
+  }
+}
+
+void apply_volumetric(RenderTarget& target, const RenderOptions& options,
+                      const std::vector<glm::vec4>& source) {
+  for (std::uint32_t y = 0; y < target.height; ++y) {
+    for (std::uint32_t x = 0; x < target.width; ++x) {
+      const glm::vec2 uv((static_cast<float>(x) + 0.5F) / target.width,
+                         (static_cast<float>(y) + 0.5F) / target.height);
+      glm::vec3 scatter(0.0F);
+      float weight_sum = 0.0F;
+      for (int step = 1; step <= 8; ++step) {
+        const float t = static_cast<float>(step) / 8.0F;
+        const glm::vec2 sample_uv = glm::mix(uv, options.volumetric_light_uv, t);
+        const int sx = std::clamp(static_cast<int>(sample_uv.x * target.width), 0,
+                                  static_cast<int>(target.width) - 1);
+        const int sy = std::clamp(static_cast<int>(sample_uv.y * target.height), 0,
+                                  static_cast<int>(target.height) - 1);
+        const glm::vec3 rgb = glm::max(glm::vec3(source[static_cast<std::size_t>(sy) *
+                                                        target.width + sx]),
+                                       glm::vec3(0.0F));
+        const float l = luminance(rgb);
+        const float bright = std::max(0.0F, l - options.bloom_threshold * 0.5F) /
+                             std::max(l, 1.0e-4F);
+        const float distance = glm::length(sample_uv - uv);
+        const float weight = std::exp(-distance * distance /
+                                      (2.0F * options.volumetric_radius *
+                                       options.volumetric_radius));
+        scatter += rgb * (bright * weight);
+        weight_sum += weight;
+      }
+      const std::size_t index = static_cast<std::size_t>(y) * target.width + x;
+      target.color[index] = glm::vec4(
+          glm::vec3(target.color[index]) +
+              options.volumetric_color *
+                  (options.volumetric_strength * scatter / std::max(weight_sum, 1.0e-4F) *
+                   0.05F),
+          target.color[index].a);
+    }
+  }
+}
+
 void post_process(RenderTarget& target, const RenderOptions& options) {
-  if (options.tone_mapping == ToneMapping::None && !options.output_srgb) {
+  const bool has_bloom = options.bloom_strength > 0.0F;
+  const bool has_volumetric = options.volumetric_strength > 0.0F;
+  if (options.tone_mapping == ToneMapping::None &&
+      options.advanced_tone_mapping == AdvancedToneMapping::None && !options.output_srgb &&
+      !options.automatic_exposure && !has_bloom && !has_volumetric) {
     return;
   }
+
+  float exposure = options.exposure;
+  if (options.automatic_exposure) {
+    double total = 0.0;
+    for (const glm::vec4& color : target.color) {
+      total += luminance(glm::max(glm::vec3(color), glm::vec3(0.0F)));
+    }
+    const float average = static_cast<float>(total / std::max<std::size_t>(target.color.size(), 1U));
+    exposure *= std::clamp(0.18F / std::max(average, 1.0e-4F), 0.01F, 100.0F);
+  }
+
+  std::vector<glm::vec4> source;
+  if (has_volumetric) {
+    source = target.color;
+  }
+  if (has_bloom) {
+    apply_bloom(target, options);
+  }
+  if (has_volumetric) {
+    apply_volumetric(target, options, source);
+  }
+
   for (glm::vec4& color : target.color) {
-    glm::vec3 rgb(color.x, color.y, color.z);
-    rgb = glm::max(rgb, glm::vec3(0.0F)) * options.exposure;
-    if (options.tone_mapping == ToneMapping::Reinhard) {
+    glm::vec3 rgb = glm::max(glm::vec3(color), glm::vec3(0.0F)) * exposure;
+    if (options.advanced_tone_mapping == AdvancedToneMapping::GranTurismo) {
+      rgb = {gran_turismo_tonemap(rgb.x), gran_turismo_tonemap(rgb.y),
+             gran_turismo_tonemap(rgb.z)};
+    } else if (options.advanced_tone_mapping == AdvancedToneMapping::FilmicACES) {
+      rgb = {aces_tonemap(rgb.x), aces_tonemap(rgb.y), aces_tonemap(rgb.z)};
+    } else if (options.tone_mapping == ToneMapping::Reinhard) {
       rgb = rgb / (glm::vec3(1.0F) + rgb);
     } else if (options.tone_mapping == ToneMapping::ACES) {
       rgb = {aces_tonemap(rgb.x), aces_tonemap(rgb.y), aces_tonemap(rgb.z)};
@@ -471,6 +791,238 @@ void post_process(RenderTarget& target, const RenderOptions& options) {
     }
     color = glm::vec4(rgb, color.a);
   }
+}
+
+struct PathVertex {
+  glm::vec3 position{0.0F};
+  glm::vec3 normal{0.0F, 0.0F, 1.0F};
+  glm::vec2 uv{0.0F};
+};
+
+struct PathTriangle {
+  PathVertex a;
+  PathVertex b;
+  PathVertex c;
+  const Material* material{nullptr};
+  const Texture* texture{nullptr};
+};
+
+struct PathHit {
+  const PathTriangle* triangle{nullptr};
+  float distance{0.0F};
+  float u{0.0F};
+  float v{0.0F};
+  glm::vec3 position{0.0F};
+  glm::vec3 normal{0.0F, 0.0F, 1.0F};
+  glm::vec2 uv{0.0F};
+};
+
+PathVertex make_path_vertex(const Vertex& vertex, const PreparedCommand& command) {
+  const glm::vec4 world = command.model * glm::vec4(vertex.position, 1.0F);
+  PathVertex result;
+  result.position = glm::vec3(world);
+  result.normal = command.normal_matrix * vertex.normal;
+  result.uv = vertex.uv;
+  return result;
+}
+
+std::vector<PathTriangle> make_path_triangles(const std::vector<PreparedCommand>& commands) {
+  std::vector<PathTriangle> triangles;
+  for (const PreparedCommand& command : commands) {
+    const Mesh& mesh = *command.mesh;
+    for (std::size_t index = 0; index < mesh.indices.size(); index += 3U) {
+      PathTriangle triangle;
+      triangle.a = make_path_vertex(mesh.vertices[mesh.indices[index]], command);
+      triangle.b = make_path_vertex(mesh.vertices[mesh.indices[index + 1U]], command);
+      triangle.c = make_path_vertex(mesh.vertices[mesh.indices[index + 2U]], command);
+      triangle.material = command.material;
+      triangle.texture = command.texture;
+      triangles.push_back(std::move(triangle));
+    }
+  }
+  return triangles;
+}
+
+bool intersect_path_triangle(const glm::vec3& origin, const glm::vec3& direction,
+                             const PathTriangle& triangle, float& distance, float& u,
+                             float& v) {
+  const glm::vec3 edge1 = triangle.b.position - triangle.a.position;
+  const glm::vec3 edge2 = triangle.c.position - triangle.a.position;
+  const glm::vec3 p = glm::cross(direction, edge2);
+  const float determinant = glm::dot(edge1, p);
+  if (std::abs(determinant) <= 1.0e-8F ||
+      (determinant < 0.0F && !triangle.material->double_sided)) {
+    return false;
+  }
+  const float inverse_determinant = 1.0F / determinant;
+  const glm::vec3 t = origin - triangle.a.position;
+  u = glm::dot(t, p) * inverse_determinant;
+  if (u < 0.0F || u > 1.0F) {
+    return false;
+  }
+  const glm::vec3 q = glm::cross(t, edge1);
+  v = glm::dot(direction, q) * inverse_determinant;
+  if (v < 0.0F || u + v > 1.0F) {
+    return false;
+  }
+  distance = glm::dot(edge2, q) * inverse_determinant;
+  return std::isfinite(distance) && distance > 1.0e-4F;
+}
+
+bool trace_path_ray(const std::vector<PathTriangle>& triangles, const glm::vec3& origin,
+                    const glm::vec3& direction, PathHit& hit) {
+  float nearest = std::numeric_limits<float>::infinity();
+  const PathTriangle* nearest_triangle = nullptr;
+  float nearest_u = 0.0F;
+  float nearest_v = 0.0F;
+  for (const PathTriangle& triangle : triangles) {
+    float distance = 0.0F;
+    float u = 0.0F;
+    float v = 0.0F;
+    if (intersect_path_triangle(origin, direction, triangle, distance, u, v) &&
+        distance < nearest) {
+      nearest = distance;
+      nearest_triangle = &triangle;
+      nearest_u = u;
+      nearest_v = v;
+    }
+  }
+  if (nearest_triangle == nullptr) {
+    return false;
+  }
+  const float w = 1.0F - nearest_u - nearest_v;
+  hit.triangle = nearest_triangle;
+  hit.distance = nearest;
+  hit.u = nearest_u;
+  hit.v = nearest_v;
+  hit.position = origin + direction * nearest;
+  const glm::vec3 interpolated_normal = nearest_triangle->a.normal * w +
+                                        nearest_triangle->b.normal * nearest_u +
+                                        nearest_triangle->c.normal * nearest_v;
+  hit.normal = glm::length(interpolated_normal) > 1.0e-8F
+                   ? glm::normalize(interpolated_normal)
+                   : glm::vec3(0.0F);
+  if (glm::length(hit.normal) <= 1.0e-8F) {
+    const glm::vec3 geometric =
+        glm::cross(nearest_triangle->b.position - nearest_triangle->a.position,
+                   nearest_triangle->c.position - nearest_triangle->a.position);
+    hit.normal = glm::length(geometric) > 1.0e-8F ? glm::normalize(geometric) : -direction;
+  }
+  if (glm::dot(hit.normal, direction) > 0.0F) {
+    hit.normal = -hit.normal;
+  }
+  hit.uv = nearest_triangle->a.uv * w + nearest_triangle->b.uv * nearest_u +
+           nearest_triangle->c.uv * nearest_v;
+  return true;
+}
+
+glm::vec3 cosine_hemisphere(const glm::vec3& normal, std::mt19937& random) {
+  std::uniform_real_distribution<float> distribution(0.0F, 1.0F);
+  const float r1 = distribution(random);
+  const float r2 = distribution(random);
+  const float radius = std::sqrt(r2);
+  const float phi = 6.28318530717958647692F * r1;
+  const float x = radius * std::cos(phi);
+  const float y = radius * std::sin(phi);
+  const float z = std::sqrt(std::max(0.0F, 1.0F - r2));
+  glm::vec3 tangent = advanced_tangent(normal, glm::vec3(1.0F, 0.0F, 0.0F));
+  const glm::vec3 bitangent = glm::normalize(glm::cross(normal, tangent));
+  return glm::normalize(tangent * x + bitangent * y + normal * z);
+}
+
+glm::vec3 trace_path(const std::vector<PathTriangle>& triangles, glm::vec3 origin,
+                     glm::vec3 direction, const RenderOptions& options,
+                     const PathTracingOptions& path_options, const glm::vec3& background,
+                     std::mt19937& random) {
+  glm::vec3 radiance(0.0F);
+  glm::vec3 throughput(1.0F);
+  std::uniform_real_distribution<float> distribution(0.0F, 1.0F);
+  std::uint32_t bounce = 0;
+  while (bounce < path_options.max_bounces) {
+    PathHit hit;
+    if (!trace_path_ray(triangles, origin, direction, hit)) {
+      radiance += throughput * background;
+      break;
+    }
+    const Material& material = *hit.triangle->material;
+    glm::vec4 texel(1.0F);
+    if (hit.triangle->texture != nullptr) {
+      texel = sample_texture(*hit.triangle->texture, hit.uv);
+    }
+    const glm::vec3 base = glm::vec3(material.base_color) * glm::vec3(texel);
+    const float alpha = std::clamp(material.base_color.a * texel.a, 0.0F, 1.0F);
+    if (alpha <= 0.0F || (alpha < 1.0F && distribution(random) > alpha)) {
+      // Stochastic transparency: continue through the surface without adding
+      // its emission or direct lighting. Unlike a scattering bounce, this does
+      // not consume the path's bounce budget, so the background remains reachable.
+      origin = hit.position + direction * 1.0e-4F;
+      continue;
+    }
+    if (alpha < 1.0F) {
+      throughput /= alpha;
+    }
+    radiance += throughput * material.emissive;
+    if (material.unlit) {
+      radiance += throughput * base;
+      break;
+    }
+
+    glm::vec3 direct = base * path_options.ambient;
+    const glm::vec3 view = -direction;
+    const float shininess = glm::mix(2.0F, 256.0F, 1.0F - material.roughness);
+    const float specular_strength = glm::mix(0.04F, 1.0F, material.metallic) *
+                                    (1.0F - 0.5F * material.roughness);
+    auto accumulate_direct = [&](const Light& light) {
+      glm::vec3 toward_light;
+      float attenuation = 1.0F;
+      if (light.type == LightType::Directional) {
+        toward_light = glm::normalize(light.direction);
+      } else if (light.type == LightType::Point) {
+        const glm::vec3 delta = light.position - hit.position;
+        const float distance = glm::length(delta);
+        if (distance <= 1.0e-8F || distance >= light.range) {
+          return;
+        }
+        toward_light = delta / distance;
+        attenuation = 1.0F - distance / light.range;
+      } else {
+        return;
+      }
+      const float diffuse = std::max(0.0F, glm::dot(hit.normal, toward_light));
+      const glm::vec3 light_color = light.color * (light.intensity * attenuation);
+      glm::vec3 specular(0.0F);
+      if (glm::length(toward_light + view) > 1.0e-8F) {
+        const glm::vec3 half_vector = glm::normalize(toward_light + view);
+        specular = glm::vec3(std::pow(std::max(0.0F, glm::dot(hit.normal, half_vector)),
+                                      shininess) *
+                             specular_strength);
+      }
+      direct += light_color *
+                (base * (diffuse * (1.0F - material.metallic)) + specular);
+    };
+    if (options.lights.empty()) {
+      Light legacy;
+      legacy.direction = glm::normalize(glm::vec3(-0.4F, 0.8F, 0.6F));
+      accumulate_direct(legacy);
+    } else {
+      for (const Light& light : options.lights) {
+        accumulate_direct(light);
+      }
+    }
+    radiance += throughput * direct;
+
+    if (bounce + 1U >= path_options.max_bounces) {
+      break;
+    }
+    if (bounce >= 2U && distribution(random) > path_options.russian_roulette) {
+      break;
+    }
+    throughput *= base;
+    direction = cosine_hemisphere(hit.normal, random);
+    origin = hit.position + hit.normal * 1.0e-4F;
+    ++bounce;
+  }
+  return glm::max(radiance, glm::vec3(0.0F));
 }
 
 }  // namespace
@@ -533,8 +1085,31 @@ void ToonSettings::validate() const {
   }
 }
 
+void AdvancedMaterialSettings::validate() const {
+  if (model != SurfaceModel::Standard && model != SurfaceModel::Skin &&
+      model != SurfaceModel::Hair && model != SurfaceModel::Fabric) {
+    throw RendererError("advanced surface model is invalid");
+  }
+  if (!finite(tangent) || !finite(subsurface_color) || !finite(subsurface_radius) ||
+      !finite(sheen_color) || !nonnegative(subsurface_color) ||
+      !nonnegative(subsurface_radius) || !nonnegative(sheen_color) ||
+      !std::isfinite(subsurface_strength) || !std::isfinite(anisotropy) ||
+      !std::isfinite(sheen_strength) || !std::isfinite(sheen_roughness) ||
+      !std::isfinite(hair_specular_strength) || !std::isfinite(hair_specular_power) ||
+      subsurface_strength < 0.0F || subsurface_strength > 1.0F || anisotropy < -1.0F ||
+      anisotropy > 1.0F || sheen_strength < 0.0F || sheen_strength > 1.0F ||
+      sheen_roughness <= 0.0F || hair_specular_strength < 0.0F ||
+      hair_specular_power <= 0.0F || subsurface_radius.x <= 0.0F ||
+      subsurface_radius.y <= 0.0F || subsurface_radius.z <= 0.0F ||
+      (enabled && (model == SurfaceModel::Hair || model == SurfaceModel::Fabric) &&
+       glm::length(tangent) <= 1.0e-6F)) {
+    throw RendererError("advanced material values or tangent are invalid");
+  }
+}
+
 void Material::validate() const {
   toon.validate();
+  advanced.validate();
   if (!finite(base_color) || !finite(emissive) || !std::isfinite(roughness) ||
       !std::isfinite(metallic) || base_color.x < 0.0F || base_color.y < 0.0F ||
       base_color.z < 0.0F || base_color.a < 0.0F || base_color.a > 1.0F ||
@@ -579,8 +1154,37 @@ void RenderOptions::validate() const {
       tone_mapping != ToneMapping::ACES) {
     throw RendererError("tone mapping mode is invalid");
   }
+  if (advanced_tone_mapping != AdvancedToneMapping::None &&
+      advanced_tone_mapping != AdvancedToneMapping::GranTurismo &&
+      advanced_tone_mapping != AdvancedToneMapping::FilmicACES) {
+    throw RendererError("advanced tone mapping mode is invalid");
+  }
+  if (transparency != TransparencyMode::DepthWrite &&
+      transparency != TransparencyMode::AlphaBlend &&
+      transparency != TransparencyMode::WeightedBlendedOIT) {
+    throw RendererError("transparency mode is invalid");
+  }
+  if (!std::isfinite(bloom_strength) || !std::isfinite(bloom_threshold) ||
+      !std::isfinite(bloom_radius) || !std::isfinite(volumetric_strength) ||
+      !std::isfinite(volumetric_radius) || !finite(volumetric_color) ||
+      !nonnegative(volumetric_color) || !finite(volumetric_light_uv) ||
+      bloom_strength < 0.0F || bloom_threshold < 0.0F || bloom_radius <= 0.0F ||
+      bloom_radius > 64.0F || volumetric_strength < 0.0F || volumetric_radius <= 0.0F ||
+      volumetric_radius > 4.0F ||
+      volumetric_light_uv.x < 0.0F || volumetric_light_uv.x > 1.0F ||
+      volumetric_light_uv.y < 0.0F || volumetric_light_uv.y > 1.0F) {
+    throw RendererError("post-processing values are invalid");
+  }
   for (const Light& light : lights) {
     light.validate();
+  }
+}
+
+void PathTracingOptions::validate() const {
+  if (samples_per_pixel == 0U || max_bounces == 0U || !std::isfinite(russian_roulette) ||
+      russian_roulette <= 0.0F || russian_roulette > 1.0F || !finite(ambient) ||
+      !nonnegative(ambient)) {
+    throw RendererError("path tracing sample, bounce, roulette, or ambient values are invalid");
   }
 }
 
@@ -713,30 +1317,151 @@ class SoftwareRenderer::Impl {
     constexpr ClipPlane planes[] = {ClipPlane::PositiveW, ClipPlane::Left, ClipPlane::Right,
                                     ClipPlane::Bottom, ClipPlane::Top, ClipPlane::Near,
                                     ClipPlane::Far};
-    for (const PreparedCommand& command : prepared) {
-      const Mesh& mesh = *command.mesh;
-      for (std::size_t index = 0; index < mesh.indices.size(); index += 3U) {
-        std::vector<ClipVertex> polygon;
-        polygon.reserve(3U);
-        for (std::size_t corner = 0; corner < 3U; ++corner) {
-          polygon.push_back(make_clip_vertex(mesh.vertices[mesh.indices[index + corner]], command));
-        }
-        for (const ClipPlane plane : planes) {
-          polygon = clip_polygon(polygon, plane);
+    auto draw_pass = [&](RasterPass pass, OitBuffer* oit) {
+      for (const PreparedCommand& command : prepared) {
+        const Mesh& mesh = *command.mesh;
+        for (std::size_t index = 0; index < mesh.indices.size(); index += 3U) {
+          std::vector<ClipVertex> polygon;
+          polygon.reserve(3U);
+          for (std::size_t corner = 0; corner < 3U; ++corner) {
+            polygon.push_back(
+                make_clip_vertex(mesh.vertices[mesh.indices[index + corner]], command));
+          }
+          for (const ClipPlane plane : planes) {
+            polygon = clip_polygon(polygon, plane);
+            if (polygon.size() < 3U) {
+              break;
+            }
+          }
           if (polygon.size() < 3U) {
-            break;
+            continue;
+          }
+          for (std::size_t corner = 1; corner + 1U < polygon.size(); ++corner) {
+            const ScreenVertex a = make_screen_vertex(polygon[0], target.width, target.height);
+            const ScreenVertex b = make_screen_vertex(polygon[corner], target.width, target.height);
+            const ScreenVertex c = make_screen_vertex(polygon[corner + 1U], target.width,
+                                                       target.height);
+            rasterize_triangle(a, b, c, *command.material, command.texture, camera, options,
+                               target, pass, oit);
           }
         }
-        if (polygon.size() < 3U) {
-          continue;
+      }
+    };
+
+    if (options.transparency == TransparencyMode::DepthWrite) {
+      draw_pass(RasterPass::Single, nullptr);
+    } else {
+      // Opaque geometry establishes the depth buffer first. Translucent
+      // geometry is then evaluated without changing that depth buffer.
+      draw_pass(RasterPass::Opaque, nullptr);
+      if (options.transparency == TransparencyMode::WeightedBlendedOIT) {
+        OitBuffer oit(target.color.size());
+        draw_pass(RasterPass::Transparent, &oit);
+        for (std::size_t pixel = 0; pixel < target.color.size(); ++pixel) {
+          const glm::vec4& accumulated = oit.accumulation[pixel];
+          const float revealage = std::clamp(oit.revealage[pixel], 0.0F, 1.0F);
+          const glm::vec3 average =
+              glm::vec3(accumulated) / std::clamp(accumulated.a, 1.0e-4F, 5.0e4F);
+          const glm::vec3 background = glm::vec3(target.color[pixel]);
+          target.color[pixel] = glm::vec4(
+              average * (1.0F - revealage) + background * revealage,
+              (1.0F - revealage) + target.color[pixel].a * revealage);
         }
-        for (std::size_t corner = 1; corner + 1U < polygon.size(); ++corner) {
-          const ScreenVertex a = make_screen_vertex(polygon[0], target.width, target.height);
-          const ScreenVertex b = make_screen_vertex(polygon[corner], target.width, target.height);
-          const ScreenVertex c = make_screen_vertex(polygon[corner + 1U], target.width,
-                                                     target.height);
-          rasterize_triangle(a, b, c, *command.material, command.texture, camera, options, target);
+      } else {
+        draw_pass(RasterPass::Transparent, nullptr);
+      }
+    }
+    post_process(target, options);
+  }
+
+  void path_trace(const Camera& camera, const std::vector<DrawCommand>& commands,
+                  RenderTarget& target, const PathTracingOptions& path_options,
+                  const RenderOptions& options, const glm::vec4& clear_color) const {
+    camera.validate();
+    path_options.validate();
+    options.validate();
+    target.validate();
+    if (!finite(clear_color)) {
+      throw RendererError("clear color must be finite");
+    }
+
+    const glm::vec3 forward = glm::normalize(camera.forward);
+    glm::vec3 up = camera.up - forward * glm::dot(camera.up, forward);
+    if (glm::length(up) <= 1.0e-6F) {
+      throw RendererError("camera forward/up vectors cannot be parallel");
+    }
+    up = glm::normalize(up);
+    const glm::mat4 view = glm::lookAt(camera.position, camera.position + forward, up);
+    const glm::mat4 projection =
+        glm::perspective(camera.field_of_view_y, camera.aspect_ratio, camera.near_plane,
+                         camera.far_plane);
+    const glm::mat4 view_projection = projection * view;
+    const glm::mat4 inverse_view_projection = glm::inverse(view_projection);
+    if (!finite(view_projection) || !finite(inverse_view_projection)) {
+      throw RendererError("camera produced a non-finite view-projection matrix");
+    }
+
+    std::vector<PreparedCommand> prepared;
+    prepared.reserve(commands.size());
+    for (const DrawCommand& command : commands) {
+      const auto mesh_it = meshes.find(command.mesh);
+      const auto material_it = materials.find(command.material);
+      if (mesh_it == meshes.end() || material_it == materials.end()) {
+        throw RendererError("draw command references an unknown mesh or material");
+      }
+      const Texture* texture = nullptr;
+      if (material_it->second.texture != invalid_texture) {
+        const auto texture_it = textures.find(material_it->second.texture);
+        if (texture_it == textures.end()) {
+          throw RendererError("material references an unknown texture");
         }
+        texture = &texture_it->second;
+      }
+      if (!finite(command.transform)) {
+        throw RendererError("draw transform must be finite");
+      }
+      const glm::mat3 normal_matrix =
+          glm::transpose(glm::inverse(glm::mat3(command.transform)));
+      if (!finite(normal_matrix)) {
+        throw RendererError("draw transform must be invertible");
+      }
+      prepared.push_back(PreparedCommand{&mesh_it->second, &material_it->second, texture,
+                                         command.transform, view_projection, normal_matrix});
+    }
+    const std::vector<PathTriangle> triangles = make_path_triangles(prepared);
+
+    std::fill(target.color.begin(), target.color.end(), clear_color);
+    std::fill(target.depth.begin(), target.depth.end(),
+              std::numeric_limits<float>::infinity());
+    for (std::uint32_t y = 0; y < target.height; ++y) {
+      for (std::uint32_t x = 0; x < target.width; ++x) {
+        const std::size_t pixel = static_cast<std::size_t>(y) * target.width + x;
+        std::mt19937 random(path_options.seed +
+                            static_cast<std::uint32_t>(pixel * 0x9E3779B9U));
+        std::uniform_real_distribution<float> jitter(0.0F, 1.0F);
+        glm::vec3 accumulated(0.0F);
+        for (std::uint32_t sample = 0; sample < path_options.samples_per_pixel; ++sample) {
+          const float screen_x = (static_cast<float>(x) + jitter(random)) /
+                                 static_cast<float>(target.width);
+          const float screen_y = (static_cast<float>(y) + jitter(random)) /
+                                 static_cast<float>(target.height);
+          const float ndc_x = screen_x * 2.0F - 1.0F;
+          const float ndc_y = 1.0F - screen_y * 2.0F;
+          const glm::vec4 near_clip = inverse_view_projection *
+                                      glm::vec4(ndc_x, ndc_y, -1.0F, 1.0F);
+          const glm::vec4 far_clip = inverse_view_projection *
+                                     glm::vec4(ndc_x, ndc_y, 1.0F, 1.0F);
+          if (std::abs(near_clip.w) <= 1.0e-8F || std::abs(far_clip.w) <= 1.0e-8F) {
+            throw RendererError("camera ray produced an invalid clip coordinate");
+          }
+          const glm::vec3 ray_origin = glm::vec3(near_clip) / near_clip.w;
+          const glm::vec3 ray_end = glm::vec3(far_clip) / far_clip.w;
+          const glm::vec3 direction = glm::normalize(ray_end - ray_origin);
+          accumulated += trace_path(triangles, ray_origin, direction, options, path_options,
+                                    glm::vec3(clear_color), random);
+        }
+        target.color[pixel] = glm::vec4(
+            accumulated / static_cast<float>(path_options.samples_per_pixel), clear_color.a);
       }
     }
     post_process(target, options);
@@ -812,6 +1537,15 @@ void SoftwareRenderer::render_with_options(const Camera& camera,
                                            RenderTarget& target, const RenderOptions& options,
                                            const glm::vec4& clear_color) const {
   impl_->render(camera, commands, target, options, clear_color);
+}
+
+void SoftwareRenderer::path_trace(const Camera& camera,
+                                  const std::vector<DrawCommand>& commands,
+                                  RenderTarget& target,
+                                  const PathTracingOptions& path_options,
+                                  const RenderOptions& options,
+                                  const glm::vec4& clear_color) const {
+  impl_->path_trace(camera, commands, target, path_options, options, clear_color);
 }
 
 }  // namespace sakura::renderer

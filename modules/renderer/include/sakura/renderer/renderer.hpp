@@ -71,6 +71,30 @@ struct ToonSettings {
   bool operator==(const ToonSettings&) const = default;
 };
 
+enum class SurfaceModel { Standard, Skin, Hair, Fabric };
+
+// Opt-in character/material response inspired by the IllusionRP material
+// models. These are backend-independent CPU approximations, not compiled HLSL.
+// The tangent is a material-space direction used by hair and anisotropic fabric
+// shading; a zero tangent is rejected when advanced shading is enabled.
+struct AdvancedMaterialSettings {
+  bool enabled{false};
+  SurfaceModel model{SurfaceModel::Standard};
+  glm::vec3 tangent{1.0F, 0.0F, 0.0F};
+  float subsurface_strength{0.25F};
+  glm::vec3 subsurface_color{1.0F};
+  glm::vec3 subsurface_radius{1.0F};
+  float anisotropy{0.0F};
+  float sheen_strength{0.0F};
+  glm::vec3 sheen_color{1.0F};
+  float sheen_roughness{0.5F};
+  float hair_specular_strength{0.5F};
+  float hair_specular_power{32.0F};
+
+  void validate() const;
+  bool operator==(const AdvancedMaterialSettings&) const = default;
+};
+
 struct Material {
   glm::vec4 base_color{0.8F, 0.8F, 0.8F, 1.0F};
   glm::vec3 emissive{0.0F};
@@ -80,6 +104,7 @@ struct Material {
   bool double_sided{false};
   bool unlit{false};
   ToonSettings toon{};
+  AdvancedMaterialSettings advanced{};
 
   void validate() const;
   bool operator==(const Material&) const = default;
@@ -126,6 +151,8 @@ struct Light {
 };
 
 enum class ToneMapping { None, Reinhard, ACES };
+enum class AdvancedToneMapping { None, GranTurismo, FilmicACES };
+enum class TransparencyMode { DepthWrite, AlphaBlend, WeightedBlendedOIT };
 
 struct RenderOptions {
   // An empty light list selects the legacy single directional light. Supplying
@@ -133,10 +160,38 @@ struct RenderOptions {
   std::vector<Light> lights;
   glm::vec3 ambient{0.2F};
   ToneMapping tone_mapping{ToneMapping::None};
+  AdvancedToneMapping advanced_tone_mapping{AdvancedToneMapping::None};
   float exposure{1.0F};
   // When true, RGB is encoded with the sRGB transfer function after optional
   // tone mapping. Depth and alpha are not transformed.
   bool output_srgb{false};
+
+  // DepthWrite preserves the original opaque/alpha-stored behavior. AlphaBlend
+  // composites translucent fragments in command order without writing depth.
+  // WeightedBlendedOIT accumulates translucent fragments independently of their
+  // submission order and composites them after the opaque pass.
+  TransparencyMode transparency{TransparencyMode::DepthWrite};
+  bool automatic_exposure{false};
+  float bloom_strength{0.0F};
+  float bloom_threshold{1.0F};
+  float bloom_radius{1.0F};
+  float volumetric_strength{0.0F};
+  float volumetric_radius{0.25F};
+  glm::vec3 volumetric_color{1.0F};
+  glm::vec2 volumetric_light_uv{0.5F, 0.5F};
+
+  void validate() const;
+};
+
+struct PathTracingOptions {
+  std::uint32_t samples_per_pixel{16};
+  // Maximum scattering bounces; stochastic transparent intersections do not
+  // consume this budget.
+  std::uint32_t max_bounces{4};
+  std::uint32_t seed{0};
+  // Probability of continuing a path after the first two bounces.
+  float russian_roulette{0.85F};
+  glm::vec3 ambient{0.05F};
 
   void validate() const;
 };
@@ -152,14 +207,15 @@ struct DrawCommand {
   glm::mat4 transform{1.0F};
 };
 
-// A deterministic CPU reference backend. It renders indexed, single-pass
-// opaque triangles into a RenderTarget with a depth buffer. It supports
-// nearest/linear texture sampling, simple multi-light Lambert/specular shading,
-// opt-in quantized CPU toon ramps/specular/rim lighting, emissive materials,
-// optional tone mapping and sRGB output. Alpha is stored
-// but not blended. This is not a Vulkan/OpenGL backend and does not provide GPU
-// synchronization, shader compilation, shadows, IBL, a render graph, or hardware
-// presentation. The class is not thread-safe.
+// A deterministic CPU reference backend. It renders indexed triangles into a
+// RenderTarget with a depth buffer. It supports nearest/linear texture sampling,
+// simple multi-light Lambert/specular shading, opt-in quantized CPU toon
+// ramps/specular/rim lighting, emissive materials, optional tone mapping and
+// sRGB output, opt-in advanced character materials, alpha blending, weighted
+// blended OIT, and deterministic CPU path tracing. This is not a Vulkan/OpenGL
+// backend and does not provide GPU synchronization, shader compilation,
+// shadows, IBL, a render graph, or hardware presentation. The class is not
+// thread-safe.
 class SoftwareRenderer {
  public:
   SoftwareRenderer();
@@ -189,6 +245,15 @@ class SoftwareRenderer {
   void render_with_options(const Camera& camera, const std::vector<DrawCommand>& commands,
                            RenderTarget& target, const RenderOptions& options,
                            const glm::vec4& clear_color = glm::vec4(0.0F)) const;
+
+  // Deterministic CPU path tracing over the same owned mesh/material resources.
+  // It uses emissive/Lambertian response, stochastic alpha pass-through, and
+  // cosine-weighted hemisphere bounces. Advanced material models are a
+  // rasterizer feature; this path tracer does not evaluate skin/hair/fabric BRDFs.
+  void path_trace(const Camera& camera, const std::vector<DrawCommand>& commands,
+                  RenderTarget& target, const PathTracingOptions& path_options,
+                  const RenderOptions& options,
+                  const glm::vec4& clear_color = glm::vec4(0.0F)) const;
 
  private:
   class Impl;

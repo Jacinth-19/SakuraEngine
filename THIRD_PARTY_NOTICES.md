@@ -35,6 +35,17 @@ DanbaidongRP Unity Companion License sources, or unlicensed PBR_Toon_Shading
 sources are included. These HLSL/Unity files are not executed by the original
 CPU renderer and do not provide GPU rendering.
 
+## IllusionRP source reference
+
+`docs/reference/illusionrp/` contains a pinned, source-only snapshot of
+IllusionRP commit `3d20aa9e1b74447639313972fb81a01001fd41a0`, imported with the
+user's confirmed permission. The repository's Unity Companion License and the
+included third-party notices remain applicable to those files. The snapshot is
+not a CMake dependency and does not grant rights to AIChara demo assets or
+NVIDIA/Unity SDK binaries. The native CPU material, OIT, post-processing, and
+path-tracing implementations are separate Sakura code with the provenance and
+limitations documented in `docs/reference/illusionrp/README.md`.
+
 Dependencies are fetched with CMake FetchContent. GLFW is not fetched or built when `SAKURA_ENABLE_WINDOWING=OFF`; Jolt is required by the always-present physics module, miniaudio is required by the always-present audio module, and the official Lua source is built as a private VM with only safe standard libraries opened by `SakuraScripting`. Before adding or upgrading a dependency, review its source and license and update this table.
 
 Full license texts are available in the dependency source directories after fetching, under their respective license files.

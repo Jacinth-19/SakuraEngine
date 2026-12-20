@@ -304,6 +304,35 @@ void validate_material(const MaterialComponent& material) {
   }
 }
 
+void validate_advanced_material(const AdvancedMaterialComponent& advanced) {
+  if (advanced.model != AdvancedSurfaceModel::Standard &&
+      advanced.model != AdvancedSurfaceModel::Skin &&
+      advanced.model != AdvancedSurfaceModel::Hair &&
+      advanced.model != AdvancedSurfaceModel::Fabric) {
+    throw SceneError("advanced surface model is invalid");
+  }
+  const auto invalid_color = [](const glm::vec3& value) {
+    return !finite_vec3(value) || value.x < 0.0F || value.y < 0.0F || value.z < 0.0F;
+  };
+  if (!finite_vec3(advanced.tangent) || invalid_color(advanced.subsurface_color) ||
+      invalid_color(advanced.subsurface_radius) || invalid_color(advanced.sheen_color) ||
+      !std::isfinite(advanced.subsurface_strength) || !std::isfinite(advanced.anisotropy) ||
+      !std::isfinite(advanced.sheen_strength) || !std::isfinite(advanced.sheen_roughness) ||
+      !std::isfinite(advanced.hair_specular_strength) ||
+      !std::isfinite(advanced.hair_specular_power) || advanced.subsurface_strength < 0.0F ||
+      advanced.subsurface_strength > 1.0F || advanced.anisotropy < -1.0F ||
+      advanced.anisotropy > 1.0F || advanced.sheen_strength < 0.0F ||
+      advanced.sheen_strength > 1.0F || advanced.sheen_roughness <= 0.0F ||
+      advanced.hair_specular_strength < 0.0F || advanced.hair_specular_power <= 0.0F ||
+      advanced.subsurface_radius.x <= 0.0F || advanced.subsurface_radius.y <= 0.0F ||
+      advanced.subsurface_radius.z <= 0.0F ||
+      ((advanced.model == AdvancedSurfaceModel::Hair ||
+        advanced.model == AdvancedSurfaceModel::Fabric) &&
+       glm::length(advanced.tangent) <= 1.0e-6F)) {
+    throw SceneError("advanced material values or tangent are invalid");
+  }
+}
+
 void validate_camera(const CameraComponent& camera) {
   constexpr float pi = 3.14159265358979323846F;
   if (!std::isfinite(camera.field_of_view_y) || !std::isfinite(camera.aspect_ratio) ||
@@ -468,6 +497,85 @@ Json material_to_json(const MaterialComponent& material) {
           {"double_sided", material.double_sided},
           {"unlit", material.unlit},
           {"toon", toon_to_json(material.toon)}};
+}
+
+const char* advanced_model_to_string(AdvancedSurfaceModel model) {
+  switch (model) {
+    case AdvancedSurfaceModel::Standard:
+      return "standard";
+    case AdvancedSurfaceModel::Skin:
+      return "skin";
+    case AdvancedSurfaceModel::Hair:
+      return "hair";
+    case AdvancedSurfaceModel::Fabric:
+      return "fabric";
+  }
+  throw SceneError("unknown advanced surface model");
+}
+
+AdvancedSurfaceModel parse_advanced_model(const Json& value) {
+  if (!value.is_string()) {
+    throw SceneError("advanced_material.model must be a string");
+  }
+  const std::string model = value.get<std::string>();
+  if (model == "standard") {
+    return AdvancedSurfaceModel::Standard;
+  }
+  if (model == "skin") {
+    return AdvancedSurfaceModel::Skin;
+  }
+  if (model == "hair") {
+    return AdvancedSurfaceModel::Hair;
+  }
+  if (model == "fabric") {
+    return AdvancedSurfaceModel::Fabric;
+  }
+  throw SceneError("unknown advanced surface model '" + model + "'");
+}
+
+AdvancedMaterialComponent parse_advanced_material(const Json& value) {
+  require_object(value, "entity advanced_material");
+  reject_unknown_fields(value,
+                        {"model", "tangent", "subsurface_strength", "subsurface_color",
+                         "subsurface_radius", "anisotropy", "sheen_strength", "sheen_color",
+                         "sheen_roughness", "hair_specular_strength", "hair_specular_power"},
+                        "advanced_material");
+  AdvancedMaterialComponent advanced;
+  advanced.model = parse_advanced_model(value.at("model"));
+  advanced.tangent = parse_vec3(value.at("tangent"), "advanced_material.tangent");
+  advanced.subsurface_strength =
+      parse_float(value.at("subsurface_strength"), "advanced_material.subsurface_strength");
+  advanced.subsurface_color =
+      parse_vec3(value.at("subsurface_color"), "advanced_material.subsurface_color");
+  advanced.subsurface_radius =
+      parse_vec3(value.at("subsurface_radius"), "advanced_material.subsurface_radius");
+  advanced.anisotropy = parse_float(value.at("anisotropy"), "advanced_material.anisotropy");
+  advanced.sheen_strength =
+      parse_float(value.at("sheen_strength"), "advanced_material.sheen_strength");
+  advanced.sheen_color = parse_vec3(value.at("sheen_color"), "advanced_material.sheen_color");
+  advanced.sheen_roughness =
+      parse_float(value.at("sheen_roughness"), "advanced_material.sheen_roughness");
+  advanced.hair_specular_strength = parse_float(
+      value.at("hair_specular_strength"), "advanced_material.hair_specular_strength");
+  advanced.hair_specular_power =
+      parse_float(value.at("hair_specular_power"), "advanced_material.hair_specular_power");
+  validate_advanced_material(advanced);
+  return advanced;
+}
+
+Json advanced_material_to_json(const AdvancedMaterialComponent& advanced) {
+  validate_advanced_material(advanced);
+  return {{"model", advanced_model_to_string(advanced.model)},
+          {"tangent", vec3_to_json(advanced.tangent)},
+          {"subsurface_strength", advanced.subsurface_strength},
+          {"subsurface_color", vec3_to_json(advanced.subsurface_color)},
+          {"subsurface_radius", vec3_to_json(advanced.subsurface_radius)},
+          {"anisotropy", advanced.anisotropy},
+          {"sheen_strength", advanced.sheen_strength},
+          {"sheen_color", vec3_to_json(advanced.sheen_color)},
+          {"sheen_roughness", advanced.sheen_roughness},
+          {"hair_specular_strength", advanced.hair_specular_strength},
+          {"hair_specular_power", advanced.hair_specular_power}};
 }
 
 CameraComponent parse_camera(const Json& value) {
@@ -988,6 +1096,10 @@ Scene::Json Scene::to_json() const {
           material != nullptr) {
         item["material"] = material_to_json(*material);
       }
+      if (const auto* advanced = registry_.try_get<AdvancedMaterialComponent>(entity);
+          advanced != nullptr) {
+        item["advanced_material"] = advanced_material_to_json(*advanced);
+      }
       if (const auto* camera = registry_.try_get<CameraComponent>(entity); camera != nullptr) {
         item["camera"] = camera_to_json(*camera);
       }
@@ -1051,7 +1163,8 @@ Scene Scene::from_json(const Json& root) {
       require_object(item, "scene entity");
       reject_unknown_fields(item,
                             {"id", "name", "transform", "parent", "audio_source", "audio_listener",
-                             "mesh", "material", "camera", "light", "rigid_body", "physics_constraint"},
+                             "mesh", "material", "advanced_material", "camera", "light",
+                             "rigid_body", "physics_constraint"},
                             "entity");
       const auto requested = parse_entity_id(item.at("id"));
       if (!seen.insert(entt::to_integral(requested)).second) {
@@ -1086,6 +1199,10 @@ Scene Scene::from_json(const Json& root) {
       }
       if (item.contains("material")) {
         scene.add_component<MaterialComponent>(entity, parse_material(item.at("material")));
+      }
+      if (item.contains("advanced_material")) {
+        scene.add_component<AdvancedMaterialComponent>(
+            entity, parse_advanced_material(item.at("advanced_material")));
       }
       if (item.contains("camera")) {
         scene.add_component<CameraComponent>(entity, parse_camera(item.at("camera")));

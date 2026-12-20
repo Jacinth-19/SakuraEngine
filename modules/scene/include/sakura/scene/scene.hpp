@@ -125,8 +125,10 @@ class Scene {
     if constexpr (std::is_same_v<T, Name> || std::is_same_v<T, Transform> ||
                   std::is_same_v<T, Parent> || std::is_same_v<T, AudioSource> ||
                   std::is_same_v<T, AudioListener> || std::is_same_v<T, MeshComponent> ||
-                  std::is_same_v<T, MaterialComponent> || std::is_same_v<T, CameraComponent> ||
-                  std::is_same_v<T, LightComponent> || std::is_same_v<T, RigidBodyComponent> ||
+                  std::is_same_v<T, MaterialComponent> ||
+                  std::is_same_v<T, AdvancedMaterialComponent> ||
+                  std::is_same_v<T, CameraComponent> || std::is_same_v<T, LightComponent> ||
+                  std::is_same_v<T, RigidBodyComponent> ||
                   std::is_same_v<T, PhysicsConstraintComponent>) {
       return;
     } else {

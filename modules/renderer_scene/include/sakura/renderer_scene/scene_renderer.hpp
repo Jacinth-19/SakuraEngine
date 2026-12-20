@@ -45,6 +45,15 @@ class SceneRenderer {
                            const RenderOptions& options,
                            const glm::vec4& clear_color = glm::vec4(0.0F));
 
+  // Path-tracing counterpart of render_with_options. The active Scene camera,
+  // meshes, and lights are resolved through the same bridge as rasterization.
+  void path_trace(scene::Scene& scene, RenderTarget& target,
+                  const PathTracingOptions& path_options, const RenderOptions& options,
+                  const glm::vec4& clear_color = glm::vec4(0.0F));
+  void path_trace(scene::Scene& scene, RenderTarget& target,
+                  const PathTracingOptions& path_options,
+                  const glm::vec4& clear_color = glm::vec4(0.0F));
+
   // Removes only renderer resources owned by this bridge.
   void clear() noexcept;
   std::size_t draw_count() const noexcept;

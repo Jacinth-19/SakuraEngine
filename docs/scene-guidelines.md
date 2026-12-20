@@ -73,6 +73,16 @@ and `rim_color`, and positive `rim_power`. When present, all toon fields are
 required and unknown fields are rejected; older version-1 material objects without
 `toon` use the default disabled style. `unlit` bypasses toon lighting.
 
+The optional entity `advanced_material` object enables the native advanced
+material response when present. It requires `model` (`standard`, `skin`, `hair`,
+or `fabric`), `tangent`, `subsurface_strength`, `subsurface_color`,
+`subsurface_radius`, `anisotropy`, `sheen_strength`, `sheen_color`,
+`sheen_roughness`, `hair_specular_strength`, and `hair_specular_power`, with the
+same finite/range validation as the renderer. Hair and fabric require a non-zero
+tangent. The component is backend-independent declarative data, is included in
+strict JSON round trips and deep-copy prefabs, and is omitted without changing
+the original material path.
+
 `camera` contains finite `field_of_view_y` in `(0, pi)`, non-negative
 `aspect_ratio` (zero means automatic), positive `near_plane`, a larger
 `far_plane`, and an `active` boolean.
@@ -108,8 +118,9 @@ dedicated entity. Runtime Jolt body/constraint handles, contact queues, and solv
 warm-start state are not serialized.
 
 All current component types—`Name`, `Transform`, `Parent`, `AudioSource`,
-`AudioListener`, `MeshComponent`, `MaterialComponent`, `CameraComponent`,
-`LightComponent`, `RigidBodyComponent`, and `PhysicsConstraintComponent`—have
+`AudioListener`, `MeshComponent`, `MaterialComponent`, `AdvancedMaterialComponent`,
+`CameraComponent`, `LightComponent`, `RigidBodyComponent`, and
+`PhysicsConstraintComponent`—have
 JSON codecs. If any other component type is present, `to_json` and `save` throw
 `SceneError` rather
 than silently dropping it. Removing the unsupported component
@@ -142,6 +153,6 @@ unsupported components, hierarchy cycles/detachment, nested prefab instantiation
 and deep component copying, prefab failure rollback, and real file save/load/
 reload. Physics JSON/prefab reference remapping and the explicit physics bridge
 are covered by `physics_scene_bridge_integration`; toon material and light JSON/
-prefab copying and renderer forwarding are covered by the renderer tests. Renderer,
+prefab copying, advanced-material JSON/prefab copying, and renderer forwarding are covered by the renderer tests. Renderer,
 editor, prefab asset serialization, and audio have separate tests and explicit
 bridge boundaries.

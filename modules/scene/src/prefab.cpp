@@ -160,6 +160,10 @@ Entity PrefabLibrary::instantiate_impl(Scene& target,
       target.add_component<MaterialComponent>(destination,
                                                source.get_component<MaterialComponent>(source_entity));
     }
+    if (source.has_component<AdvancedMaterialComponent>(source_entity)) {
+      target.add_component<AdvancedMaterialComponent>(
+          destination, source.get_component<AdvancedMaterialComponent>(source_entity));
+    }
     if (source.has_component<CameraComponent>(source_entity)) {
       target.add_component<CameraComponent>(destination,
                                              source.get_component<CameraComponent>(source_entity));

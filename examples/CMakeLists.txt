@@ -9,3 +9,7 @@ sakura_configure_target(sakura_scene_info)
 add_executable(sakura_renderer_demo renderer_demo.cpp)
 target_link_libraries(sakura_renderer_demo PRIVATE Sakura::RendererScene)
 sakura_configure_target(sakura_renderer_demo)
+
+add_executable(sakura_illusion_renderer_demo illusion_renderer_demo.cpp)
+target_link_libraries(sakura_illusion_renderer_demo PRIVATE Sakura::Renderer)
+sakura_configure_target(sakura_illusion_renderer_demo)

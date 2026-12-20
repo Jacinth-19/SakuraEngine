@@ -114,6 +114,39 @@ ToonSettings convert_toon(const scene::ToonSettings& source) {
   return result;
 }
 
+AdvancedMaterialSettings convert_advanced(const scene::AdvancedMaterialComponent& source) {
+  AdvancedMaterialSettings result;
+  result.enabled = true;
+  switch (source.model) {
+    case scene::AdvancedSurfaceModel::Standard:
+      result.model = SurfaceModel::Standard;
+      break;
+    case scene::AdvancedSurfaceModel::Skin:
+      result.model = SurfaceModel::Skin;
+      break;
+    case scene::AdvancedSurfaceModel::Hair:
+      result.model = SurfaceModel::Hair;
+      break;
+    case scene::AdvancedSurfaceModel::Fabric:
+      result.model = SurfaceModel::Fabric;
+      break;
+    default:
+      throw RendererError("scene advanced surface model is invalid");
+  }
+  result.tangent = source.tangent;
+  result.subsurface_strength = source.subsurface_strength;
+  result.subsurface_color = source.subsurface_color;
+  result.subsurface_radius = source.subsurface_radius;
+  result.anisotropy = source.anisotropy;
+  result.sheen_strength = source.sheen_strength;
+  result.sheen_color = source.sheen_color;
+  result.sheen_roughness = source.sheen_roughness;
+  result.hair_specular_strength = source.hair_specular_strength;
+  result.hair_specular_power = source.hair_specular_power;
+  result.validate();
+  return result;
+}
+
 Light convert_light(const scene::LightComponent& source) {
   Light result;
   switch (source.type) {
@@ -237,8 +270,12 @@ class SceneRenderer::Impl {
                       ? convert_mesh(scene.get_component<scene::MeshComponent>(entity))
                       : convert_skinned_mesh(
                             scene.get_component<animation::SkeletalMeshComponent>(entity));
-      requests.push_back(RenderRequest{entity, std::move(mesh),
-                                       convert_material(material_component),
+      Material material = convert_material(material_component);
+      if (scene.has_component<scene::AdvancedMaterialComponent>(entity)) {
+        material.advanced =
+            convert_advanced(scene.get_component<scene::AdvancedMaterialComponent>(entity));
+      }
+      requests.push_back(RenderRequest{entity, std::move(mesh), std::move(material),
                                        transform_matrix(transform)});
       current_meshes.insert(entt::to_integral(entity));
     }
@@ -334,6 +371,29 @@ class SceneRenderer::Impl {
     }
   }
 
+  void path_trace(RenderTarget& target, const PathTracingOptions& path_options,
+                  const RenderOptions* options, const glm::vec4& clear_color) {
+    if (target.width == 0 || target.height == 0) {
+      throw RendererError("render target dimensions must be positive");
+    }
+    Camera camera;
+    if (active_camera_.has_value()) {
+      camera = active_camera_->camera;
+      if (active_camera_->automatic_aspect) {
+        camera.aspect_ratio = static_cast<float>(target.width) / static_cast<float>(target.height);
+      }
+    } else {
+      camera.aspect_ratio = static_cast<float>(target.width) / static_cast<float>(target.height);
+    }
+    RenderOptions resolved;
+    if (options != nullptr) {
+      resolved = *options;
+    }
+    resolved.lights.insert(resolved.lights.end(), scene_lights_.begin(), scene_lights_.end());
+    resolved.validate();
+    renderer_.path_trace(camera, commands_, target, path_options, resolved, clear_color);
+  }
+
   void clear() noexcept {
     for (const auto& [entity, binding] : bindings_) {
       (void)entity;
@@ -389,6 +449,21 @@ void SceneRenderer::render_with_options(scene::Scene& scene, RenderTarget& targe
                                         const glm::vec4& clear_color) {
   impl_->update(scene);
   impl_->render(target, clear_color, &options);
+}
+
+void SceneRenderer::path_trace(scene::Scene& scene, RenderTarget& target,
+                               const PathTracingOptions& path_options,
+                               const RenderOptions& options,
+                               const glm::vec4& clear_color) {
+  impl_->update(scene);
+  impl_->path_trace(target, path_options, &options, clear_color);
+}
+
+void SceneRenderer::path_trace(scene::Scene& scene, RenderTarget& target,
+                               const PathTracingOptions& path_options,
+                               const glm::vec4& clear_color) {
+  impl_->update(scene);
+  impl_->path_trace(target, path_options, nullptr, clear_color);
 }
 
 void SceneRenderer::clear() noexcept {

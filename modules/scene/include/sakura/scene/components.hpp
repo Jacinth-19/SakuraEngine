@@ -99,6 +99,28 @@ struct MaterialComponent {
   bool operator==(const MaterialComponent&) const = default;
 };
 
+enum class AdvancedSurfaceModel { Standard, Skin, Hair, Fabric };
+
+// Optional Scene counterpart of renderer::AdvancedMaterialSettings. Presence of
+// this component enables the advanced response; omitting it preserves the
+// original material path. The component is declarative and has no renderer
+// dependency, so Scene JSON and prefab copying remain backend-independent.
+struct AdvancedMaterialComponent {
+  AdvancedSurfaceModel model{AdvancedSurfaceModel::Standard};
+  glm::vec3 tangent{1.0F, 0.0F, 0.0F};
+  float subsurface_strength{0.25F};
+  glm::vec3 subsurface_color{1.0F};
+  glm::vec3 subsurface_radius{1.0F};
+  float anisotropy{0.0F};
+  float sheen_strength{0.0F};
+  glm::vec3 sheen_color{1.0F};
+  float sheen_roughness{0.5F};
+  float hair_specular_strength{0.5F};
+  float hair_specular_power{32.0F};
+
+  bool operator==(const AdvancedMaterialComponent&) const = default;
+};
+
 struct CameraComponent {
   float field_of_view_y{1.0471975512F};
   // Zero selects the render target's aspect ratio automatically.

@@ -15,7 +15,12 @@ clamp wrapping, emissive materials, simple multi-light Lambert/specular shading,
 roughness/metallic parameters, optional Reinhard/ACES tone mapping, exposure,
 and optional sRGB output. An opt-in original CPU toon path provides 2/3/4-band
 quantized diffuse ramps, shadow/highlight tints, hard specular highlights, and
-view-dependent rim lighting. The original `render()` path retains the legacy
+view-dependent rim lighting. The opt-in advanced path adds skin transmission and
+dual-lobe specular, Kajiya-Kay-style hair highlights, anisotropic/Oren-Nayar
+fabric response, sheen, ordered alpha blending, weighted blended OIT, automatic
+exposure, bloom, screen-space volumetric scattering, Gran-Turismo/Filmic ACES,
+and deterministic CPU path tracing with stochastic alpha. The original
+`render()` path retains the legacy
 single directional light when a Scene has no active lights; `render_with_options()`
 enables explicit directional/point lights and post-processing. Scene materials
 carry the backend-independent emissive/roughness/metallic and toon values, and
@@ -23,10 +28,10 @@ Scene `LightComponent` values, through `SceneRenderer`.
 
 It does **not** implement Vulkan or OpenGL device/swapchain management, GPU
 command buffers, descriptors, shader compilation/caching, GPU memory, a render
-graph, shadows, IBL, outline passes, advanced stylized/atmosphere passes, Nishita
-atmosphere, asset-backed texture resolution, quality presets, or hardware
-presentation. Those remain later roadmap work.
-Alpha is still stored but not blended; current draws are opaque/depth-writing.
+graph, cast shadows, IBL, outline passes, advanced atmosphere/Nishita passes,
+asset-backed texture resolution, quality presets, or hardware presentation.
+Those remain later roadmap work. Alpha is stored without blending only in the
+default `DepthWrite` mode; `AlphaBlend` and `WeightedBlendedOIT` are opt-in.
 
 ## Public data and ownership
 
@@ -41,13 +46,19 @@ Alpha is still stored but not blended; current draws are opaque/depth-writing.
   `FourStep` ramp, non-negative `shadow_color` and `highlight_color` multipliers,
   hard-cutoff `specular_strength`/`specular_color`, and `rim_strength`/`rim_color`/
   `rim_power`. Toon shading is bypassed by `unlit`; existing materials default to
-  the unchanged PBR/Lambert path.
+  the unchanged PBR/Lambert path. `Material::advanced` is disabled by default and
+  enables the native skin/hair/fabric models with tangent, subsurface, anisotropy,
+  sheen, and hair-highlight controls. Advanced shading uses sampled texture color.
 - `Texture` owns a float RGBA pixel buffer and nearest/linear filtering with
   repeat/clamp wrapping. Pixels use linear color and may contain HDR values.
-- `RenderOptions` owns explicit lights and post-processing settings. Directional
-  lights use a direction toward the light; point lights use position, range,
-  and linear attenuation. An empty light list selects the legacy light. Tone
-  mapping/exposure and sRGB encoding are applied after rasterization.
+- `RenderOptions` owns explicit lights, transparency, and post-processing
+  settings. Directional lights use a direction toward the light; point lights use
+  position, range, and linear attenuation. An empty light list selects the legacy
+  light. `DepthWrite` preserves the original behavior, `AlphaBlend` composites in
+  command order without transparent depth writes, and `WeightedBlendedOIT`
+  accumulates translucent fragments after the opaque pass. Tone mapping/exposure,
+  optional automatic exposure/bloom/volumetric scattering, and sRGB encoding are
+  applied after rasterization or path tracing.
 - Scene `LightComponent` values are world-space directional/point light data
   with an `active` flag. The bridge ignores inactive lights and appends active
   lights after explicitly supplied `RenderOptions::lights`; plain `render()`
@@ -60,7 +71,10 @@ Alpha is still stored but not blended; current draws are opaque/depth-writing.
   the top-left and pixel centers are sampled at half-integer coordinates.
 - `SoftwareRenderer` copies resources into its own maps. Resource IDs are not
   reused after removal. Draw commands are evaluated in vector order, with depth
-  determining the final visible fragment for opaque geometry.
+  determining the final visible fragment for opaque geometry. `path_trace()` uses
+  the same resources for deterministic CPU triangle intersection, direct
+  lighting/emission, stochastic alpha pass-through, and cosine-weighted bounces;
+  it does not evaluate the advanced skin/hair/fabric BRDFs.
 - `SceneRenderer` borrows a `SoftwareRenderer`; the renderer must outlive the
   bridge. The bridge owns only resources it created and removes them on entity
   removal, replacement, or `clear()`. It is not thread-safe.
@@ -78,11 +92,14 @@ reuse an old binding. Only one active camera is supported. A camera aspect ratio
 of zero selects the target aspect ratio; otherwise the component value is used.
 
 Scene JSON has strict version-1 codecs for static mesh vertices/indices/visibility,
-material color/PBR and declarative toon fields, camera projection/active settings,
-and world-space light components. These codecs round-trip real render data and
-reject malformed indices or invalid values. `SceneRenderer` explicitly converts
-toon ramp, tint, specular, and rim settings into the renderer material and active
-lights into the render options; it does not compile HLSL or invoke a GPU shader.
+material color/PBR and declarative toon fields, optional `advanced_material`
+component data, camera projection/active settings, and world-space light
+components. These codecs round-trip real render data and reject malformed indices
+or invalid values. `AdvancedMaterialComponent` is copied by in-memory prefabs and
+is forwarded by `SceneRenderer`; omitting it preserves the original material path.
+`SceneRenderer` explicitly converts toon, advanced-material, and active-light
+settings into renderer data and also exposes Scene-driven `path_trace()`. It does
+not compile HLSL or invoke a GPU shader.
 Mesh/material asset files and texture GUID references remain separate future
 work. `SkeletalMeshComponent` currently has no Scene JSON
 or prefab codec; scenes containing it throw `SceneError` instead of silently
@@ -103,13 +120,27 @@ capture. It needs no GLFW window, Vulkan loader, or audio device. The PPM is a
 software-render capture, not a hardware screenshot, editor capture, or
 hardware-validation result.
 
+The IllusionRP-inspired example additionally writes real raster and path-traced
+captures:
+
+```sh
+./build/examples/sakura_illusion_renderer_demo /tmp/illusion-raster.ppm /tmp/illusion-path.ppm
+```
+
+Its PNG previews and provenance are documented in `docs/media/README.md`. The
+pinned Unity source snapshot and its license/notices are under
+`docs/reference/illusionrp/`; those HLSL/C# files are not executed by this demo.
+
 ## Validation and limitations
 
 The renderer unit tests exercise validation, resource/texture lifecycle, actual
 pixels, clear/depth behavior, draw order, nearest/linear texture sampling,
 unknown-resource errors, numeric directional/point lighting, original CPU toon
 ramp bands/tints/specular/rim output and invalid toon/PBR/light/options values,
-Reinhard/sRGB output. The Scene bridge integration tests exercise real Scene
+Reinhard/sRGB output. Advanced renderer tests exercise skin/hair/fabric response
+and validation, OIT order independence, alpha blending, bloom/exposure/volumetric
+and advanced tone mapping, path-traced emission/determinism/backgrounds, stochastic
+alpha, and error handling. The Scene bridge integration tests exercise real Scene
 rendering, transform/material/camera updates, visibility, active-camera fallback,
 recycled entity IDs, cleanup, PBR/light and toon options crossing the bridge,
 Scene directional/point lights, inactive-light filtering, attenuation, and
@@ -127,3 +158,8 @@ post-processing are CPU reference features, not a claim of complete physically
 based rendering or a full post-processing stack. The initial toon slice does not
 provide an outline pass, cast shadows, GPU shader compilation, or visual parity
 with the reference-only Unity/HLSL sources in `docs/reference/toon/`.
+The IllusionRP-inspired CPU models are approximations, not complete IllusionRP
+feature parity: area lights/LTC, cast/contact/PCSS shadows, SSR/SSGI/PRTGI/RTGI,
+water/wet surfaces, VRS, DLSS/neural rendering, and Unity editor/build integration
+remain unimplemented. The pinned source snapshot in `docs/reference/illusionrp/`
+is review material only and does not provide those GPU or Unity backends.
