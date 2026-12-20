@@ -84,7 +84,7 @@ Current limitations are no constraints, character controllers, physics serializa
 
 `SakuraAnimation` provides validated keyframe clips and a `TransformAnimator` that writes sampled position, rotation, and scale into real Scene components. Optional tracks preserve unspecified channels. Playback supports looping, non-looping completion, scrubbing, shortest-path quaternion interpolation, and batch updates. Full EnTT identifiers are required so recycled entity versions cannot be confused. The animator does not own the Scene and is not thread-safe.
 
-The CPU `SkeletalMesh` slice evaluates parent bone hierarchies, inverse bind matrices, normalized weighted vertices, positions, and inverse-transpose normals with validation and rollback. It is standalone data, not a Scene/renderer bridge. Skeletal clip playback, clip files, animation graphs, clip blending, retargeting, root motion, and an animation editor remain unimplemented. See `docs/animation-guidelines.md` for the exact contract and validation scope.
+The CPU `SkeletalMesh` slice evaluates parent bone hierarchies, inverse bind matrices, normalized weighted vertices, positions, and inverse-transpose normals with validation and rollback. `SkeletalAnimator` plays validated named bone TRS clips on explicitly bound meshes with looping, completion, scrubbing, and fallback-pose preservation. These are standalone data/playback paths, not a Scene/renderer bridge. Clip files, animation graphs, clip blending, retargeting, root motion, and an animation editor remain unimplemented. See `docs/animation-guidelines.md` for the exact contract and validation scope.
 
 ### Gameplay movement
 

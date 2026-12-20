@@ -53,6 +53,12 @@ target_include_directories(sakura_skinning_unit_tests PRIVATE ${CMAKE_CURRENT_SO
 sakura_configure_target(sakura_skinning_unit_tests)
 add_test(NAME skinning_unit COMMAND sakura_skinning_unit_tests)
 
+add_executable(sakura_skeletal_animation_unit_tests unit/skeletal_animation_tests.cpp)
+target_link_libraries(sakura_skeletal_animation_unit_tests PRIVATE Sakura::Animation)
+target_include_directories(sakura_skeletal_animation_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+sakura_configure_target(sakura_skeletal_animation_unit_tests)
+add_test(NAME skeletal_animation_unit COMMAND sakura_skeletal_animation_unit_tests)
+
 add_executable(sakura_audio_unit_tests unit/audio_tests.cpp)
 target_link_libraries(sakura_audio_unit_tests PRIVATE Sakura::Audio)
 target_include_directories(sakura_audio_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
