@@ -7,8 +7,9 @@ Sakura Engine is an original, modular C++20 game-engine project. Its goal is a c
 Sakura Engine has tested vertical slices for:
 
 - **Core:** application lifecycle, logging, events, input, configuration, platform utilities, and an optional GLFW window backend.
-- **Scene:** EnTT entities, `Name`/`Transform`/`Parent`, audio and render components, versioned JSON round trips, parent hierarchies, and in-memory nested prefabs with deep component copying.
+- **Scene:** EnTT entities, `Name`/`Transform`/`Parent`, audio, render, and declarative physics components, versioned JSON round trips, parent hierarchies, and in-memory nested prefabs with deep component copying and physics-reference remapping.
 - **Physics:** Jolt rigid bodies, shapes, collision masks, fixed stepping, forces, raycasts, fixed/point constraints, versioned JSON world snapshots, and post-update solid/sensor contact events with validation and lifecycle tests.
+- **Physics–Scene bridge:** declarative rigid-body/fixed/point-constraint Scene components, strict JSON/prefab support, and explicit `ScenePhysicsSync` pose/velocity update and simulated write-back; stepping remains caller-driven.
 - **Animation:** keyframed Transform clips with interpolation, looping, scrubbing, Scene write-back, a tested CPU skeletal bone/inverse-bind/weighted-skinning runtime, named bone-TRS clip playback, weighted crossfades, explicit bone-name retargeting, and timed animation graphs. Automatic retargeting and GPU renderer integration remain planned.
 - **Audio:** incremental WAV streaming, WAV input/output, mono/stereo mixing, resampling, looping, spatialization, and miniaudio playback backends.
 - **Audio–Scene bridge:** declarative audio source/listener components, JSON persistence, prefab copying, and explicit mixer/Transform synchronization.
@@ -28,7 +29,7 @@ The build and CTest pipeline is part of the foundation. Headless, integration, a
 
 ## Still planned
 
-The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport and visual animation timelines, skeletal clip authoring, prefab asset serialization/asset GUID references, automatic retargeting/root motion/GPU renderer integration, audio editor integration and playable audio examples, advanced script lifecycle/asset integration, advanced physics joint types/character controllers/gameplay systems, runtime UI, VFX Scene/renderer integration and visual editors, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include advanced joint types, character controllers, Scene physics component codecs, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
+The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport and visual animation timelines, skeletal clip authoring, prefab asset serialization/asset GUID references, automatic retargeting/root motion/GPU renderer integration, audio editor integration and playable audio examples, advanced script lifecycle/asset integration, advanced physics joint types/character controllers/gameplay systems, runtime UI, VFX Scene/renderer integration and visual editors, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include advanced joint types or character controllers; declarative Scene physics codecs and the explicit `SakuraPhysicsScene` bridge are implemented, while automatic scene synchronization remains planned. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
 
 No claim in this repository should be read as validation of an unimplemented subsystem or of hardware that was not tested.
 
@@ -54,9 +55,10 @@ The headless option builds and tests the platform-independent core, scene, physi
 | SakuraCore | Lifecycle, logging, events, input, configuration, platform and window abstraction | Foundation implemented; tests in `tests/` |
 | SakuraRenderer | Deterministic software triangle renderer, textures, simple multi-light/PBR shading and post-processing | Initial CPU expansion implemented; Vulkan/OpenGL, shadows, IBL and render graph planned |
 | SakuraRendererScene | Explicit static and CPU-skinned Scene mesh/material/camera-to-renderer bridges | Implemented and tested; skeletal JSON/prefab codecs planned |
-| SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render components, JSON scenes, hierarchies and in-memory prefabs | Current component codecs and deep-copy prefabs implemented; prefab assets/GUIDs planned |
+| SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render/physics components, JSON scenes, hierarchies and in-memory prefabs | Current component codecs and deep-copy prefabs implemented; prefab assets/GUIDs planned |
 | SakuraEditor | Headless Scene commands and Transform-clip/keyframe authoring with undo/redo and Scene previews | Initial controller and animation editor implemented and tested; visual editor planned |
-| SakuraPhysics | Jolt rigid bodies, collision masks, fixed stepping, raycasts, fixed/point constraints, versioned JSON snapshots and contact/sensor events | Initial implementation and tests; Scene bridge/advanced joints/character controllers planned |
+| SakuraPhysics | Jolt rigid bodies, collision masks, fixed stepping, raycasts, fixed/point constraints, versioned JSON snapshots and contact/sensor events | Initial implementation and tests; advanced joints/character controllers planned |
+| SakuraPhysicsScene | Explicit declarative Scene physics binding and pose/velocity write-back | Implemented and tested; automatic synchronization/advanced physics planned |
 | SakuraAnimation | Keyframed Transform clips, CPU skeletal skinning, named-TRS playback, crossfades, retargeting, and graphs | Initial implementation and tests; automatic retargeting/GPU renderer integration planned |
 | SakuraGameplay | Input-driven movement settings and batched Scene Transform updates | Initial controller implemented and tested; physics/scripting integration planned |
 | SakuraAudio | Incremental WAV streaming, WAV I/O, spatial mixing, and miniaudio playback | Streaming/mixer tests pass; hardware playback unverified |

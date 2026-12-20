@@ -509,6 +509,24 @@ class World::Impl {
     physics.GetBodyInterface().SetLinearVelocity(record.jolt_id, to_vec3(velocity));
   }
 
+  glm::vec3 angular_velocity(BodyId id) const {
+    const BodyRecord& record = require_body(id);
+    if (record.type == BodyType::Static) {
+      return glm::vec3(0.0F);
+    }
+    return from_vec3(physics.GetBodyInterface().GetAngularVelocity(record.jolt_id));
+  }
+
+  void set_angular_velocity(BodyId id, const glm::vec3& velocity) {
+    require_not_dispatching();
+    require_finite_vector(velocity, "body angular velocity");
+    const BodyRecord& record = require_body(id);
+    if (record.type == BodyType::Static) {
+      throw PhysicsError("static bodies cannot have an angular velocity");
+    }
+    physics.GetBodyInterface().SetAngularVelocity(record.jolt_id, to_vec3(velocity));
+  }
+
   void add_force(BodyId id, const glm::vec3& force) {
     require_not_dispatching();
     require_finite_vector(force, "force");
@@ -957,6 +975,14 @@ void World::set_linear_velocity(BodyId body, const glm::vec3& velocity) {
   impl_->set_linear_velocity(body, velocity);
 }
 
+glm::vec3 World::angular_velocity(BodyId body) const {
+  return impl_->angular_velocity(body);
+}
+
+void World::set_angular_velocity(BodyId body, const glm::vec3& velocity) {
+  impl_->set_angular_velocity(body, velocity);
+}
+
 void World::add_force(BodyId body, const glm::vec3& force) {
   impl_->add_force(body, force);
 }
@@ -989,10 +1015,7 @@ WorldState World::snapshot() const {
     body.type = record.type;
     body.transform = impl_->transform(id);
     body.linear_velocity = impl_->linear_velocity(id);
-    body.angular_velocity = record.type == BodyType::Static
-                                ? glm::vec3(0.0F)
-                                : from_vec3(impl_->physics.GetBodyInterface().GetAngularVelocity(
-                                      record.jolt_id));
+    body.angular_velocity = impl_->angular_velocity(id);
     body.mass = record.mass;
     body.friction = record.friction;
     body.restitution = record.restitution;
@@ -1082,8 +1105,7 @@ void World::restore(const WorldState& state) {
     description.collision_mask = body.collision_mask;
     const BodyId id = replacement->add_body(description);
     if (body.type != BodyType::Static) {
-      replacement->physics.GetBodyInterface().SetAngularVelocity(
-          replacement->require_body(id).jolt_id, to_vec3(body.angular_velocity));
+      replacement->set_angular_velocity(id, body.angular_velocity);
     }
     if (!body_ids.emplace(body.entity, id).second) {
       throw PhysicsError("duplicate entity in physics snapshot");

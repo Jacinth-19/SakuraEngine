@@ -91,4 +91,50 @@ struct CameraComponent {
   bool operator==(const CameraComponent&) const = default;
 };
 
+// Declarative physics data. Position and rotation come from the entity's
+// Transform; runtime Jolt bodies and constraint handles remain in SakuraPhysics.
+enum class PhysicsBodyType { Static, Dynamic, Kinematic };
+enum class PhysicsShapeType { Box, Sphere, Capsule };
+
+struct PhysicsShape {
+  PhysicsShapeType type{PhysicsShapeType::Box};
+  glm::vec3 half_extents{0.5F};
+  float radius{0.5F};
+  float half_height{0.5F};
+
+  bool operator==(const PhysicsShape&) const = default;
+};
+
+struct RigidBodyComponent {
+  PhysicsShape shape{};
+  PhysicsBodyType type{PhysicsBodyType::Dynamic};
+  glm::vec3 linear_velocity{0.0F};
+  glm::vec3 angular_velocity{0.0F};
+  float mass{1.0F};
+  float friction{0.5F};
+  float restitution{0.0F};
+  bool sensor{false};
+  std::uint32_t collision_group{1};
+  std::uint32_t collision_mask{0xFFFFFFFFU};
+
+  bool operator==(const RigidBodyComponent&) const = default;
+};
+
+// A constraint component may be attached to a dedicated entity or to one of
+// its bodies. body1/body2 are full Scene entity IDs, not runtime physics IDs.
+// Point values are world-space bind-time anchors; fixed constraints ignore them.
+struct PhysicsConstraintComponent {
+  enum class Type { Fixed, Point };
+
+  Type type{Type::Fixed};
+  Entity body1{null_entity};
+  Entity body2{null_entity};
+  bool enabled{true};
+  bool shared_point{true};
+  glm::vec3 point1{0.0F};
+  glm::vec3 point2{0.0F};
+
+  bool operator==(const PhysicsConstraintComponent&) const = default;
+};
+
 }  // namespace sakura::scene

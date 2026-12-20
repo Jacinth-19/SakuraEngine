@@ -198,6 +198,8 @@ class World {
   void set_transform(BodyId body, const Transform& transform);
   glm::vec3 linear_velocity(BodyId body) const;
   void set_linear_velocity(BodyId body, const glm::vec3& velocity);
+  glm::vec3 angular_velocity(BodyId body) const;
+  void set_angular_velocity(BodyId body, const glm::vec3& velocity);
   void add_force(BodyId body, const glm::vec3& force);
   void add_impulse(BodyId body, const glm::vec3& impulse);
 

@@ -8,7 +8,7 @@ Implemented body features:
 
 - static, dynamic, and kinematic motion types
 - box, sphere, and capsule shapes with validated dimensions
-- position/rotation transforms and linear velocity
+- position/rotation transforms and linear/angular velocity
 - configurable mass for non-static bodies, friction, restitution, and sensor flags
 - 32-bit collision group/mask values mapped to Jolt's 64-bit object-layer representation
 - fixed-step simulation with a preserved fractional-time accumulator
@@ -69,9 +69,10 @@ so invalid input leaves the original world unchanged and preserves its contact
 handler while clearing transient event queues.
 
 The codec does not serialize contact queues, solver warm-start impulses, asset
-paths, or Scene components. Scene physics components and an explicit Scene
-bridge are separate integration work; this snapshot API is not an automatic
-Scene synchronization system or a physics asset pipeline.
+paths, or Scene components. `SakuraScene` stores declarative rigid-body and
+constraint components separately; `SakuraPhysicsScene` provides the explicit
+Scene bridge described below. Neither API is an automatic Scene synchronization
+system or a physics asset pipeline.
 
 ## Contact and sensor events
 
@@ -101,14 +102,42 @@ this is not a gameplay trigger/asset system or a serialized event format.
 
 ## Scene integration
 
-The physics module deliberately does not own a `Scene`. An integration consumer maps a full scene entity ID to `BodyDescription::entity`, creates a body from the scene `Transform`, steps the world, and copies the resulting transform back to the scene component. When the scene entity is destroyed, the consumer calls `World::remove_entity` with the same mapped ID. `tests/integration/physics_scene_integration_tests.cpp` executes this bridge.
+The lower-level physics module deliberately does not own a `Scene`. The separate
+`SakuraPhysicsScene` module provides `sakura::physics::ScenePhysicsSync`, an
+explicit consumer bridge for declarative `RigidBodyComponent` and
+`PhysicsConstraintComponent` values. Scene JSON and in-memory prefabs preserve
+these components and remap constraint body references during prefab copying.
 
-Automatic transform synchronization, scene component codecs for physics bodies, and prefab-aware body creation are not implemented yet.
+`ScenePhysicsSync::update(scene)` validates the complete Scene batch before
+changing bindings, then creates or reconciles real Jolt bodies and fixed/point
+constraints. Full versioned EnTT identifiers are used as portable entity IDs.
+Scene Transform position/rotation drive body pose; scale is not applied to
+collider dimensions. Linear/angular velocity changes and pose changes update
+existing bodies where possible. Shape, motion-type, mass, material, sensor, or
+collision-setting changes replace the affected body and its attached bindings.
+Fixed constraints are reconstructed for explicit Scene pose edits; point anchors
+remain explicit world-space configuration. Invalid references, malformed values,
+and pairs without a dynamic body are rejected before binding changes.
+
+Call `world.step(...)` separately, then `write_back(scene)` to copy simulated
+position, rotation, and linear/angular velocity into the real Scene components.
+Write-back preserves Transform scale. The bridge does not step automatically,
+own the World, or provide automatic synchronization. The World must outlive the
+bridge; neither object is thread-safe, and World mutation from a contact callback
+is rejected. `clear()` removes only bindings owned by the bridge; removing a
+World body also removes every constraint attached to it, including constraints
+created by other consumers. Advanced joints, character controllers, solver
+warm-start serialization, and multithreaded stepping remain unimplemented.
+
+`tests/integration/physics_scene_integration_tests.cpp` covers the lower-level
+manual mapping pattern. `tests/integration/physics_scene_bridge_integration_tests.cpp`
+covers real bridge synchronization, constraint replacement, invalid-batch
+rejection, Scene JSON round trips, and prefab reference remapping.
 
 ## Validation and known limitations
 
-Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, fixed-pose and point-anchor constraints, enable/disable and removal, invalid constraint/body/point validation, automatic body-removal cleanup, versioned JSON snapshot round trips after simulation, angular/linear velocity and current point-anchor preservation, subsequent-motion comparisons, malformed input and transactional restore, lifecycle validation, solid and sensor contact events, persisted/removed delivery, body-removal cache handling, collision-mask event filtering, callback exceptions, reentrant/mutation rejection, multiple worlds, concurrent independent-world lifetimes, and scene integration. Normal and ASan/UBSan runs are required before claiming changes.
+Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, fixed-pose and point-anchor constraints, enable/disable and removal, invalid constraint/body/point validation, automatic body-removal cleanup, versioned JSON snapshot round trips after simulation, angular/linear velocity and current point-anchor preservation, subsequent-motion comparisons, malformed input and transactional restore, lifecycle validation, solid and sensor contact events, persisted/removed delivery, body-removal cache handling, collision-mask event filtering, callback exceptions, reentrant/mutation rejection, multiple worlds, concurrent independent-world lifetimes, manual scene integration, explicit Scene bridge synchronization, constraint replacement, invalid-batch rejection, physics JSON/prefab references, and prefab remapping. Normal and ASan/UBSan runs are required before claiming changes.
 
-Not yet implemented: hinge/slider/gear/pulley and other advanced joint types, motors/limits/breakable constraints, character controllers, mesh/height-field/terrain colliders, Scene physics component codecs and automatic Scene/prefab synchronization, broad-phase optimization policy, multithreaded job system, and deterministic cross-platform simulation guarantees. Contact events do not expose contact impulses, subshape IDs, custom validation filters, or persistent event queues.
+Not yet implemented: hinge/slider/gear/pulley and other advanced joint types, motors/limits/breakable constraints, character controllers, mesh/height-field/terrain colliders, automatic Scene/prefab synchronization, broad-phase optimization policy, multithreaded job system, and deterministic cross-platform simulation guarantees. Declarative Scene physics codecs, prefab copying, and the explicit `SakuraPhysicsScene` bridge are implemented as described above. Contact events do not expose contact impulses, subshape IDs, custom validation filters, or persistent event queues.
 
 The current raycast returns the nearest hit and does not yet expose a surface-normal/filter-options API. No hardware-specific physics performance claim is made.

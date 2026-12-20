@@ -37,8 +37,10 @@ movement in the default bindings.
 
 Movement is a simple transform controller, not a Jolt character controller. It
 does not perform collision response, gravity, constraints, contact events,
-physics serialization, animation blending, or automatic Scene synchronization.
-Movement settings are runtime state rather than versioned Scene data. Lua
+animation blending, or automatic Scene synchronization. Physics world snapshots
+and declarative Scene physics components are provided by the separate physics
+and `SakuraPhysicsScene` modules; `MovementSystem` does not serialize or drive
+them. Movement settings are runtime state rather than versioned Scene data. Lua
 scripting, script components, reload lifecycle, and script-driven gameplay are
 separate future milestones. No playable game or hardware input validation is
 claimed; tests use the backend-independent `core::Input` API headlessly.

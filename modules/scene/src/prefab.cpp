@@ -164,14 +164,34 @@ Entity PrefabLibrary::instantiate_impl(Scene& target,
       target.add_component<CameraComponent>(destination,
                                              source.get_component<CameraComponent>(source_entity));
     }
+    if (source.has_component<RigidBodyComponent>(source_entity)) {
+      target.add_component<RigidBodyComponent>(
+          destination, source.get_component<RigidBodyComponent>(source_entity));
+    }
+    if (source.has_component<PhysicsConstraintComponent>(source_entity)) {
+      target.add_component<PhysicsConstraintComponent>(
+          destination, source.get_component<PhysicsConstraintComponent>(source_entity));
+    }
   }
 
   for (const auto source_entity : source.entities()) {
+    const auto destination = mapping.at(entt::to_integral(source_entity));
+    if (target.has_component<PhysicsConstraintComponent>(destination)) {
+      auto& constraint = target.get_component<PhysicsConstraintComponent>(destination);
+      const auto remap = [&](Entity source_id) {
+        const auto found = mapping.find(entt::to_integral(source_id));
+        if (found == mapping.end()) {
+          throw PrefabError("physics constraint references an entity outside the prefab");
+        }
+        return found->second;
+      };
+      constraint.body1 = remap(constraint.body1);
+      constraint.body2 = remap(constraint.body2);
+    }
     const auto source_parent = source.parent_of(source_entity);
     if (source_parent == null_entity) {
       continue;
     }
-    const auto destination = mapping.at(entt::to_integral(source_entity));
     const auto destination_parent = mapping.at(entt::to_integral(source_parent));
     target.set_parent(destination, destination_parent);
   }

@@ -92,6 +92,15 @@ Entity parse_entity_id(const Json& value) {
   return static_cast<Entity>(static_cast<EntityId>(raw));
 }
 
+std::uint32_t parse_u32(const Json& value, const char* field) {
+  const Entity parsed = parse_entity_id(value);
+  const std::uint64_t raw = static_cast<std::uint64_t>(entt::to_integral(parsed));
+  if (raw > std::numeric_limits<std::uint32_t>::max()) {
+    throw SceneError(std::string(field) + " exceeds the 32-bit range");
+  }
+  return static_cast<std::uint32_t>(raw);
+}
+
 float parse_float(const Json& value, const char* field) {
   if (!value.is_number()) {
     throw SceneError(std::string(field) + " must contain numbers");
@@ -398,6 +407,227 @@ Json camera_to_json(const CameraComponent& camera) {
           {"active", camera.active}};
 }
 
+void validate_physics_shape(const PhysicsShape& shape) {
+  if (!finite_vec3(shape.half_extents) || !std::isfinite(shape.radius) ||
+      !std::isfinite(shape.half_height)) {
+    throw SceneError("physics shape values must be finite");
+  }
+  if (shape.type != PhysicsShapeType::Box && shape.type != PhysicsShapeType::Sphere &&
+      shape.type != PhysicsShapeType::Capsule) {
+    throw SceneError("unknown physics shape type");
+  }
+  switch (shape.type) {
+    case PhysicsShapeType::Box:
+      if (shape.half_extents.x <= 0.0F || shape.half_extents.y <= 0.0F ||
+          shape.half_extents.z <= 0.0F) {
+        throw SceneError("physics box half extents must be positive");
+      }
+      break;
+    case PhysicsShapeType::Sphere:
+      if (shape.radius <= 0.0F) {
+        throw SceneError("physics sphere radius must be positive");
+      }
+      break;
+    case PhysicsShapeType::Capsule:
+      if (shape.radius <= 0.0F || shape.half_height < 0.0F) {
+        throw SceneError("physics capsule dimensions are invalid");
+      }
+      break;
+  }
+}
+
+const char* physics_body_type_to_string(PhysicsBodyType type) {
+  switch (type) {
+    case PhysicsBodyType::Static:
+      return "static";
+    case PhysicsBodyType::Dynamic:
+      return "dynamic";
+    case PhysicsBodyType::Kinematic:
+      return "kinematic";
+  }
+  throw SceneError("unknown physics body type");
+}
+
+PhysicsBodyType parse_physics_body_type(const Json& value) {
+  if (!value.is_string()) {
+    throw SceneError("rigid_body.type must be a string");
+  }
+  const std::string type = value.get<std::string>();
+  if (type == "static") {
+    return PhysicsBodyType::Static;
+  }
+  if (type == "dynamic") {
+    return PhysicsBodyType::Dynamic;
+  }
+  if (type == "kinematic") {
+    return PhysicsBodyType::Kinematic;
+  }
+  throw SceneError("unknown rigid body type '" + type + "'");
+}
+
+const char* physics_shape_type_to_string(PhysicsShapeType type) {
+  switch (type) {
+    case PhysicsShapeType::Box:
+      return "box";
+    case PhysicsShapeType::Sphere:
+      return "sphere";
+    case PhysicsShapeType::Capsule:
+      return "capsule";
+  }
+  throw SceneError("unknown physics shape type");
+}
+
+PhysicsShape parse_physics_shape(const Json& value) {
+  require_object(value, "rigid_body.shape");
+  reject_unknown_fields(value, {"type", "half_extents", "radius", "half_height"},
+                        "rigid_body.shape");
+  if (!value.at("type").is_string()) {
+    throw SceneError("rigid_body.shape.type must be a string");
+  }
+  const std::string type = value.at("type").get<std::string>();
+  PhysicsShape result;
+  if (type == "box") {
+    result.type = PhysicsShapeType::Box;
+  } else if (type == "sphere") {
+    result.type = PhysicsShapeType::Sphere;
+  } else if (type == "capsule") {
+    result.type = PhysicsShapeType::Capsule;
+  } else {
+    throw SceneError("unknown physics shape type '" + type + "'");
+  }
+  result.half_extents = parse_vec3(value.at("half_extents"), "rigid_body.shape.half_extents");
+  result.radius = parse_float(value.at("radius"), "rigid_body.shape.radius");
+  result.half_height = parse_float(value.at("half_height"), "rigid_body.shape.half_height");
+  validate_physics_shape(result);
+  return result;
+}
+
+Json physics_shape_to_json(const PhysicsShape& shape) {
+  validate_physics_shape(shape);
+  return {{"type", physics_shape_type_to_string(shape.type)},
+          {"half_extents", vec3_to_json(shape.half_extents)},
+          {"radius", shape.radius},
+          {"half_height", shape.half_height}};
+}
+
+void validate_rigid_body(const RigidBodyComponent& body) {
+  validate_physics_shape(body.shape);
+  if (body.type != PhysicsBodyType::Static && body.type != PhysicsBodyType::Dynamic &&
+      body.type != PhysicsBodyType::Kinematic) {
+    throw SceneError("unknown physics body type");
+  }
+  if (!finite_vec3(body.linear_velocity) || !finite_vec3(body.angular_velocity) ||
+      !std::isfinite(body.mass) || !std::isfinite(body.friction) ||
+      !std::isfinite(body.restitution) || body.friction < 0.0F || body.restitution < 0.0F ||
+      (body.type != PhysicsBodyType::Static && body.mass <= 0.0F) ||
+      (body.type == PhysicsBodyType::Static &&
+       (glm::length(body.linear_velocity) > 1.0e-6F ||
+        glm::length(body.angular_velocity) > 1.0e-6F))) {
+    throw SceneError("rigid body settings or velocities are invalid");
+  }
+}
+
+RigidBodyComponent parse_rigid_body(const Json& value) {
+  require_object(value, "entity rigid_body");
+  reject_unknown_fields(value,
+                        {"shape", "type", "linear_velocity", "angular_velocity", "mass",
+                         "friction", "restitution", "sensor", "collision_group",
+                         "collision_mask"},
+                        "rigid_body");
+  RigidBodyComponent result;
+  result.shape = parse_physics_shape(value.at("shape"));
+  result.type = parse_physics_body_type(value.at("type"));
+  result.linear_velocity =
+      parse_vec3(value.at("linear_velocity"), "rigid_body.linear_velocity");
+  result.angular_velocity =
+      parse_vec3(value.at("angular_velocity"), "rigid_body.angular_velocity");
+  result.mass = parse_float(value.at("mass"), "rigid_body.mass");
+  result.friction = parse_float(value.at("friction"), "rigid_body.friction");
+  result.restitution = parse_float(value.at("restitution"), "rigid_body.restitution");
+  result.sensor = parse_bool(value.at("sensor"), "rigid_body.sensor");
+  result.collision_group =
+      parse_u32(value.at("collision_group"), "rigid_body.collision_group");
+  result.collision_mask =
+      parse_u32(value.at("collision_mask"), "rigid_body.collision_mask");
+  validate_rigid_body(result);
+  return result;
+}
+
+Json rigid_body_to_json(const RigidBodyComponent& body) {
+  validate_rigid_body(body);
+  return {{"shape", physics_shape_to_json(body.shape)},
+          {"type", physics_body_type_to_string(body.type)},
+          {"linear_velocity", vec3_to_json(body.linear_velocity)},
+          {"angular_velocity", vec3_to_json(body.angular_velocity)},
+          {"mass", body.mass},
+          {"friction", body.friction},
+          {"restitution", body.restitution},
+          {"sensor", body.sensor},
+          {"collision_group", body.collision_group},
+          {"collision_mask", body.collision_mask}};
+}
+
+void validate_physics_constraint(const PhysicsConstraintComponent& constraint) {
+  if (constraint.type != PhysicsConstraintComponent::Type::Fixed &&
+      constraint.type != PhysicsConstraintComponent::Type::Point) {
+    throw SceneError("unknown physics constraint type");
+  }
+  if (constraint.body1 == null_entity || constraint.body2 == null_entity ||
+      constraint.body1 == constraint.body2 ||
+      (constraint.type == PhysicsConstraintComponent::Type::Point &&
+       (!finite_vec3(constraint.point1) || !finite_vec3(constraint.point2)))) {
+    throw SceneError("physics constraint body references or points are invalid");
+  }
+}
+
+PhysicsConstraintComponent parse_physics_constraint(const Json& value) {
+  require_object(value, "entity physics_constraint");
+  if (!value.at("type").is_string()) {
+    throw SceneError("physics_constraint.type must be a string");
+  }
+  const std::string type = value.at("type").get<std::string>();
+  PhysicsConstraintComponent result;
+  if (type == "fixed") {
+    result.type = PhysicsConstraintComponent::Type::Fixed;
+    reject_unknown_fields(value, {"type", "body1", "body2", "enabled"},
+                          "physics_constraint");
+  } else if (type == "point") {
+    result.type = PhysicsConstraintComponent::Type::Point;
+    reject_unknown_fields(value,
+                          {"type", "body1", "body2", "enabled", "shared_point", "point1",
+                           "point2"},
+                          "physics_constraint");
+  } else {
+    throw SceneError("unknown physics constraint type '" + type + "'");
+  }
+  result.body1 = parse_entity_id(value.at("body1"));
+  result.body2 = parse_entity_id(value.at("body2"));
+  result.enabled = parse_bool(value.at("enabled"), "physics_constraint.enabled");
+  if (result.type == PhysicsConstraintComponent::Type::Point) {
+    result.shared_point =
+        parse_bool(value.at("shared_point"), "physics_constraint.shared_point");
+    result.point1 = parse_vec3(value.at("point1"), "physics_constraint.point1");
+    result.point2 = parse_vec3(value.at("point2"), "physics_constraint.point2");
+  }
+  validate_physics_constraint(result);
+  return result;
+}
+
+Json physics_constraint_to_json(const PhysicsConstraintComponent& constraint) {
+  validate_physics_constraint(constraint);
+  Json result = {{"type", constraint.type == PhysicsConstraintComponent::Type::Fixed ? "fixed"
+                                                                                   : "point"},
+                 {"body1", static_cast<std::uint64_t>(entt::to_integral(constraint.body1))},
+                 {"body2", static_cast<std::uint64_t>(entt::to_integral(constraint.body2))},
+                 {"enabled", constraint.enabled}};
+  if (constraint.type == PhysicsConstraintComponent::Type::Point) {
+    result["shared_point"] = constraint.shared_point;
+    result["point1"] = vec3_to_json(constraint.point1);
+    result["point2"] = vec3_to_json(constraint.point2);
+  }
+  return result;
+}
+
 }  // namespace
 
 Scene::Scene() : name_("Untitled") {}
@@ -609,6 +839,28 @@ Scene::Json Scene::to_json() const {
       if (const auto* camera = registry_.try_get<CameraComponent>(entity); camera != nullptr) {
         item["camera"] = camera_to_json(*camera);
       }
+      if (const auto* body = registry_.try_get<RigidBodyComponent>(entity); body != nullptr) {
+        if (!registry_.valid(entity) || !has_component<Transform>(entity)) {
+          throw SceneError("rigid body entities require a Transform component");
+        }
+        item["rigid_body"] = rigid_body_to_json(*body);
+      }
+      if (const auto* constraint = registry_.try_get<PhysicsConstraintComponent>(entity);
+          constraint != nullptr) {
+        validate_physics_constraint(*constraint);
+        if (!valid(constraint->body1) || !valid(constraint->body2) ||
+            !has_component<RigidBodyComponent>(constraint->body1) ||
+            !has_component<RigidBodyComponent>(constraint->body2)) {
+          throw SceneError("physics constraint references a missing rigid body");
+        }
+        const auto& first_body = get_component<RigidBodyComponent>(constraint->body1);
+        const auto& second_body = get_component<RigidBodyComponent>(constraint->body2);
+        if (first_body.type != PhysicsBodyType::Dynamic &&
+            second_body.type != PhysicsBodyType::Dynamic) {
+          throw SceneError("physics constraint requires at least one dynamic body");
+        }
+        item["physics_constraint"] = physics_constraint_to_json(*constraint);
+      }
       root["entities"].push_back(std::move(item));
     }
   }
@@ -644,7 +896,7 @@ Scene Scene::from_json(const Json& root) {
       require_object(item, "scene entity");
       reject_unknown_fields(item,
                             {"id", "name", "transform", "parent", "audio_source", "audio_listener",
-                             "mesh", "material", "camera"},
+                             "mesh", "material", "camera", "rigid_body", "physics_constraint"},
                             "entity");
       const auto requested = parse_entity_id(item.at("id"));
       if (!seen.insert(entt::to_integral(requested)).second) {
@@ -683,8 +935,38 @@ Scene Scene::from_json(const Json& root) {
       if (item.contains("camera")) {
         scene.add_component<CameraComponent>(entity, parse_camera(item.at("camera")));
       }
+      if (item.contains("rigid_body")) {
+        scene.add_component<RigidBodyComponent>(entity, parse_rigid_body(item.at("rigid_body")));
+      }
+      if (item.contains("physics_constraint")) {
+        scene.add_component<PhysicsConstraintComponent>(
+            entity, parse_physics_constraint(item.at("physics_constraint")));
+      }
       if (item.contains("parent")) {
         pending_parents.push_back({entity, parse_entity_id(item.at("parent"))});
+      }
+    }
+    // Physics references are resolved only after the complete entity batch has
+    // been created, just like parent references.
+    for (const auto entity : scene.entities()) {
+      if (scene.has_component<RigidBodyComponent>(entity) &&
+          !scene.has_component<Transform>(entity)) {
+        throw SceneError("rigid body entities require a Transform component");
+      }
+      if (scene.has_component<PhysicsConstraintComponent>(entity)) {
+        const auto& constraint = scene.get_component<PhysicsConstraintComponent>(entity);
+        validate_physics_constraint(constraint);
+        if (!scene.valid(constraint.body1) || !scene.valid(constraint.body2) ||
+            !scene.has_component<RigidBodyComponent>(constraint.body1) ||
+            !scene.has_component<RigidBodyComponent>(constraint.body2)) {
+          throw SceneError("physics constraint references a missing rigid body");
+        }
+        const auto& first_body = scene.get_component<RigidBodyComponent>(constraint.body1);
+        const auto& second_body = scene.get_component<RigidBodyComponent>(constraint.body2);
+        if (first_body.type != PhysicsBodyType::Dynamic &&
+            second_body.type != PhysicsBodyType::Dynamic) {
+          throw SceneError("physics constraint requires at least one dynamic body");
+        }
       }
     }
     // Parent references are applied after every entity exists, so forward

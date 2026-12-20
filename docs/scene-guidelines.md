@@ -4,13 +4,15 @@
 
 The scene module provides EnTT-backed entities, `Name`, `Transform`, `Parent`,
 declarative `AudioSource`/`AudioListener` components, in-memory mesh/material/
-camera components, validated component access, entity views, versioned JSON
-scene load/save, parent-child hierarchies, and in-memory prefabs. Prefabs support
-deep component copying (including audio and render components), nested
-instantiation, cycle detection, and rollback on failed instantiation. Prefab
-asset files, asset GUID references, Scene-owned animation components, skeletal
-JSON/prefab codecs, and editor integration are not yet implemented. Runtime audio binding is provided separately by
-`SakuraAudioScene`; rendering is provided separately by `SakuraRendererScene`.
+camera and declarative physics components, validated component access, entity
+views, versioned JSON scene load/save, parent-child hierarchies, and in-memory
+prefabs. Prefabs support deep component copying (including audio, render, and
+physics components), nested instantiation, cycle detection, and rollback on
+failed instantiation. Prefab asset files, asset GUID references, Scene-owned
+animation components, skeletal JSON/prefab codecs, and editor integration are
+not yet implemented. Runtime audio binding is provided separately by
+`SakuraAudioScene`; rendering is provided separately by `SakuraRendererScene`;
+physics binding is provided separately by `SakuraPhysicsScene`.
 
 ## Entity, hierarchy, and component rules
 
@@ -35,8 +37,8 @@ JSON/prefab codecs, and editor integration are not yet implemented. Runtime audi
 The root format is `sakura.scene`, version `1`. The root contains `format`,
 `version`, `name`, and `entities`. Each entity contains an integer `id` and may
 contain `name`, `transform`, `parent`, `audio_source`, `audio_listener`, `mesh`,
-`material`, and `camera` fields. New optional fields are backward-compatible
-with version `1` files that do not contain them.
+`material`, `camera`, `rigid_body`, and `physics_constraint` fields. New optional
+fields are backward-compatible with version `1` files that do not contain them.
 
 A `transform` contains:
 
@@ -67,9 +69,30 @@ non-negative RGB and alpha in `[0,1]`, non-negative `emissive` `[r,g,b]`,
 `aspect_ratio` (zero means automatic), positive `near_plane`, a larger
 `far_plane`, and an `active` boolean.
 
+A `rigid_body` object requires an entity `transform` and contains `shape`, `type`,
+`linear_velocity`, `angular_velocity`, `mass`, `friction`, `restitution`, `sensor`,
+`collision_group`, and `collision_mask`. `shape` contains `type` (`box`, `sphere`,
+or `capsule`), finite `half_extents`, `radius`, and `half_height`; box half extents
+and sphere/capsule radii must be positive, and capsule half height is non-negative.
+`type` is `static`, `dynamic`, or `kinematic`. Velocities are finite three-element
+arrays; dynamic/kinematic mass is finite and positive, friction and restitution are
+finite and non-negative, and static bodies have zero linear and angular velocity.
+`sensor` is a boolean and collision group/mask are unsigned 32-bit integers.
+Scene scale is declarative render/transform data and is not applied to collider
+dimensions.
+
+A `physics_constraint` object contains `type` (`fixed` or `point`), full Scene
+entity identifiers `body1` and `body2`, and `enabled`. Both references must name
+distinct existing `rigid_body` entities, and at least one connected body must be
+dynamic. A point constraint also contains `shared_point` and finite `point1` and
+`point2` world-space arrays. A fixed constraint welds the current relative pose
+and ignores point fields. A constraint may be attached to a body entity or a
+dedicated entity. Runtime Jolt body/constraint handles, contact queues, and solver
+warm-start state are not serialized.
+
 All current component types—`Name`, `Transform`, `Parent`, `AudioSource`,
-`AudioListener`, `MeshComponent`, `MaterialComponent`, and `CameraComponent`—have
-JSON codecs. If any other component type is present, `to_json` and `save` throw
+`AudioListener`, `MeshComponent`, `MaterialComponent`, `CameraComponent`,
+`RigidBodyComponent`, and `PhysicsConstraintComponent`—have JSON codecs. If any other component type is present, `to_json` and `save` throw
 `SceneError` rather than silently dropping it. Removing the unsupported component
 makes the scene serializable again. In particular, the animation module's
 `SkeletalMeshComponent` is intentionally unsupported by the current JSON and
@@ -77,6 +100,16 @@ prefab paths; the CPU renderer bridge does not change that boundary. Custom
 component codecs must be designed and tested before adding them to the format.
 Texture asset references and asset GUID resolution are not part of these codecs
 yet.
+
+`sakura::physics::ScenePhysicsSync` (module `SakuraPhysicsScene`) is the explicit runtime bridge for these
+components. Call `update(scene)` to reconcile Scene bodies/constraints with a
+real `physics::World`, step that world separately, and call `write_back(scene)`
+to copy simulated positions, rotations, and linear/angular velocities into the
+Scene. The bridge preserves Transform scale and owns only its bindings. It does
+not step the world automatically, provide a character controller, or serialize
+solver state. Fixed constraints are reconstructed for explicit Scene pose edits;
+point anchors remain explicit world-space configuration. See
+`docs/physics-guidelines.md` for lifetime and validation rules.
 
 Saves use a temporary file and rename; they do not provide cross-process locking
 or multi-file transactions. In-memory `Prefab` and `PrefabLibrary` objects are
@@ -88,6 +121,6 @@ Tests cover entity creation/destruction, component validation, JSON round trips
 (including audio, render components, and recycled IDs), malformed input,
 unsupported components, hierarchy cycles/detachment, nested prefab instantiation
 and deep component copying, prefab failure rollback, and real file save/load/
-reload. Renderer, editor, prefab asset serialization, and physics integration
-require their own tests; physics and audio have separate explicit scene bridge
-tests.
+reload. Physics JSON/prefab reference remapping and the explicit physics bridge
+are covered by `physics_scene_bridge_integration`; renderer, editor, prefab asset
+serialization, and audio have separate tests and explicit bridge boundaries.
