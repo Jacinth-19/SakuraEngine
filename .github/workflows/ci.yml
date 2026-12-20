@@ -1,0 +1,73 @@
+name: Sakura Engine CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    name: Headless core and sanitizers
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++
+      - name: Configure headless Debug build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DSAKURA_ENABLE_WINDOWING=OFF \
+            -DSAKURA_BUILD_TESTS=ON \
+            -DSAKURA_BUILD_EXAMPLES=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.cache/fetchcontent-core"
+      - name: Build headless Debug
+        run: cmake --build build --parallel 2
+      - name: Run headless tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Verify offline reconfigure
+        run: |
+          cmake -S . -B build \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+            -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
+      - name: Configure sanitizer build
+        run: |
+          cmake -S . -B build-sanitize -G Ninja \
+            -DSAKURA_ENABLE_WINDOWING=OFF \
+            -DSAKURA_BUILD_TESTS=ON \
+            -DSAKURA_BUILD_EXAMPLES=OFF \
+            -DSAKURA_ENABLE_SANITIZERS=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.cache/fetchcontent-sanitize"
+      - name: Build and test with sanitizers
+        run: |
+          cmake --build build-sanitize --parallel 2
+          ctest --test-dir build-sanitize --output-on-failure
+
+  desktop-window:
+    name: GLFW window integration under Xvfb
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install desktop build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build g++ xvfb xauth \
+            libx11-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libxext-dev libgl1-mesa-dev
+      - name: Configure desktop build
+        run: |
+          cmake -S . -B build-desktop -G Ninja \
+            -DSAKURA_ENABLE_WINDOWING=ON \
+            -DSAKURA_BUILD_TESTS=ON \
+            -DSAKURA_BUILD_EXAMPLES=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DGLFW_BUILD_X11=ON \
+            -DGLFW_BUILD_WAYLAND=OFF \
+            -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.cache/fetchcontent-desktop"
+      - name: Build desktop targets
+        run: cmake --build build-desktop --parallel 2
+      - name: Run tests with a virtual display
+        run: xvfb-run -a ctest --test-dir build-desktop --output-on-failure

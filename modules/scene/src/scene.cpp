@@ -1,0 +1,365 @@
+#include "sakura/scene/scene.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <initializer_list>
+#include <limits>
+#include <system_error>
+#include <unordered_set>
+#include <utility>
+
+namespace sakura::scene {
+namespace {
+
+using Json = nlohmann::json;
+
+constexpr const char* scene_format = "sakura.scene";
+
+class TemporaryFile {
+ public:
+  explicit TemporaryFile(std::filesystem::path path) : path_(std::move(path)) {}
+  ~TemporaryFile() {
+    if (!path_.empty()) {
+      std::error_code error;
+      std::filesystem::remove(path_, error);
+    }
+  }
+
+  TemporaryFile(const TemporaryFile&) = delete;
+  TemporaryFile& operator=(const TemporaryFile&) = delete;
+
+  const std::filesystem::path& path() const noexcept {
+    return path_;
+  }
+
+  void release() noexcept {
+    path_.clear();
+  }
+
+ private:
+  std::filesystem::path path_;
+};
+
+void require_object(const Json& value, const char* context) {
+  if (!value.is_object()) {
+    throw SceneError(std::string(context) + " must be a JSON object");
+  }
+}
+
+void require_array(const Json& value, const char* context) {
+  if (!value.is_array()) {
+    throw SceneError(std::string(context) + " must be a JSON array");
+  }
+}
+
+void reject_unknown_fields(const Json& object,
+                           std::initializer_list<const char*> allowed,
+                           const char* context) {
+  for (auto it = object.begin(); it != object.end(); ++it) {
+    bool known = false;
+    for (const char* field : allowed) {
+      if (it.key() == field) {
+        known = true;
+        break;
+      }
+    }
+    if (!known) {
+      throw SceneError(std::string("unknown ") + context + " field '" + it.key() + "'");
+    }
+  }
+}
+
+Entity parse_entity_id(const Json& value) {
+  if (!value.is_number_integer() && !value.is_number_unsigned()) {
+    throw SceneError("entity id must be a non-negative integer");
+  }
+
+  std::uint64_t raw = 0;
+  if (value.is_number_unsigned()) {
+    raw = value.get<std::uint64_t>();
+  } else {
+    const auto signed_value = value.get<std::int64_t>();
+    if (signed_value < 0) {
+      throw SceneError("entity id must be a non-negative integer");
+    }
+    raw = static_cast<std::uint64_t>(signed_value);
+  }
+
+  if (raw > static_cast<std::uint64_t>(std::numeric_limits<EntityId>::max())) {
+    throw SceneError("entity id exceeds the EnTT identifier range");
+  }
+  return static_cast<Entity>(static_cast<EntityId>(raw));
+}
+
+float parse_float(const Json& value, const char* field) {
+  if (!value.is_number()) {
+    throw SceneError(std::string(field) + " must contain numbers");
+  }
+  const float result = value.get<float>();
+  if (!std::isfinite(result)) {
+    throw SceneError(std::string(field) + " must contain finite numbers");
+  }
+  return result;
+}
+
+glm::vec3 parse_vec3(const Json& value, const char* field) {
+  require_array(value, field);
+  if (value.size() != 3U) {
+    throw SceneError(std::string(field) + " must have three elements");
+  }
+  return {parse_float(value.at(0), field), parse_float(value.at(1), field), parse_float(value.at(2), field)};
+}
+
+glm::quat parse_quaternion(const Json& value) {
+  require_array(value, "transform.rotation");
+  if (value.size() != 4U) {
+    throw SceneError("transform.rotation must have four elements in x, y, z, w order");
+  }
+  // JSON uses x, y, z, w; GLM's constructor uses w, x, y, z.
+  return {parse_float(value.at(3), "transform.rotation"),
+          parse_float(value.at(0), "transform.rotation"),
+          parse_float(value.at(1), "transform.rotation"),
+          parse_float(value.at(2), "transform.rotation")};
+}
+
+Json vec3_to_json(const glm::vec3& value) {
+  Json result = Json::array();
+  result.push_back(value.x);
+  result.push_back(value.y);
+  result.push_back(value.z);
+  return result;
+}
+
+Json quaternion_to_json(const glm::quat& value) {
+  Json result = Json::array();
+  result.push_back(value.x);
+  result.push_back(value.y);
+  result.push_back(value.z);
+  result.push_back(value.w);
+  return result;
+}
+
+Json transform_to_json(const Transform& transform) {
+  return {{"position", vec3_to_json(transform.position)},
+          {"rotation", quaternion_to_json(transform.rotation)},
+          {"scale", vec3_to_json(transform.scale)}};
+}
+
+}  // namespace
+
+Scene::Scene() : name_("Untitled") {}
+
+Scene::Scene(std::string name) : name_(std::move(name)) {}
+
+Entity Scene::create_entity(std::string name) {
+  const auto entity = registry_.create();
+  if (!name.empty()) {
+    try {
+      registry_.emplace<Name>(entity, Name{std::move(name)});
+    } catch (...) {
+      registry_.destroy(entity);
+      throw;
+    }
+  }
+  return entity;
+}
+
+bool Scene::destroy_entity(Entity entity) {
+  if (!valid(entity)) {
+    return false;
+  }
+  registry_.destroy(entity);
+  return true;
+}
+
+void Scene::clear() {
+  registry_.clear();
+}
+
+bool Scene::valid(Entity entity) const {
+  return entity != entt::null && entity != entt::tombstone && registry_.valid(entity);
+}
+
+std::size_t Scene::entity_count() const {
+  return entities().size();
+}
+
+std::vector<Entity> Scene::entities() const {
+  std::vector<Entity> result;
+  const auto* storage = registry_.storage<entt::entity>();
+  if (storage != nullptr) {
+    for (const auto entity : *storage) {
+      if (valid(entity)) {
+        result.push_back(entity);
+      }
+    }
+  }
+  return result;
+}
+
+void Scene::require_valid(Entity entity) const {
+  if (!valid(entity)) {
+    throw SceneError("invalid entity identifier");
+  }
+}
+
+Entity Scene::create_entity_with_id(Entity requested) {
+  if (requested == entt::null || requested == entt::tombstone) {
+    throw SceneError("null and tombstone entity identifiers are not valid scene entities");
+  }
+  if (registry_.valid(requested)) {
+    throw SceneError("duplicate entity identifier in scene JSON");
+  }
+
+  const auto created = registry_.create(requested);
+  if (created != requested) {
+    throw SceneError("could not preserve the requested entity identifier");
+  }
+  return created;
+}
+
+const std::string& Scene::name() const noexcept {
+  return name_;
+}
+
+void Scene::set_name(std::string name) {
+  name_ = std::move(name);
+}
+
+void Scene::ensure_serializable() const {
+  for (const auto& [type, present] : component_presence_) {
+    if (present(registry_)) {
+      throw SceneError("component type '" + std::string(type.name()) + "' has no JSON serializer");
+    }
+  }
+}
+
+Scene::Json Scene::to_json() const {
+  ensure_serializable();
+  Json root = {{"format", scene_format},
+               {"version", serialization_version},
+               {"name", name_},
+               {"entities", Json::array()}};
+
+  const auto* storage = registry_.storage<entt::entity>();
+  if (storage != nullptr) {
+    for (const auto entity : *storage) {
+      if (!valid(entity)) {
+        continue;
+      }
+      Json item = {{"id", static_cast<std::uint64_t>(entt::to_integral(entity))}};
+      if (const auto* name = registry_.try_get<Name>(entity); name != nullptr) {
+        item["name"] = name->value;
+      }
+      if (const auto* transform = registry_.try_get<Transform>(entity); transform != nullptr) {
+        item["transform"] = transform_to_json(*transform);
+      }
+      root["entities"].push_back(std::move(item));
+    }
+  }
+  return root;
+}
+
+Scene Scene::from_json(const Json& root) {
+  try {
+    require_object(root, "scene");
+    reject_unknown_fields(root, {"format", "version", "name", "entities"}, "scene");
+    if (!root.at("format").is_string() || root.at("format").get<std::string>() != scene_format) {
+      throw SceneError("scene format must be 'sakura.scene'");
+    }
+    const auto& version = root.at("version");
+    if ((!version.is_number_integer() && !version.is_number_unsigned()) ||
+        version.get<std::int64_t>() != static_cast<std::int64_t>(serialization_version)) {
+      throw SceneError("unsupported scene serialization version");
+    }
+    if (!root.at("name").is_string()) {
+      throw SceneError("scene name must be a string");
+    }
+    const auto& entity_array = root.at("entities");
+    require_array(entity_array, "scene.entities");
+
+    Scene scene(root.at("name").get<std::string>());
+    std::unordered_set<EntityId> seen;
+    for (const auto& item : entity_array) {
+      require_object(item, "scene entity");
+      reject_unknown_fields(item, {"id", "name", "transform"}, "entity");
+      const auto requested = parse_entity_id(item.at("id"));
+      if (!seen.insert(entt::to_integral(requested)).second) {
+        throw SceneError("duplicate entity identifier in scene JSON");
+      }
+      const auto entity = scene.create_entity_with_id(requested);
+
+      if (item.contains("name")) {
+        if (!item.at("name").is_string()) {
+          throw SceneError("entity name must be a string");
+        }
+        scene.add_component<Name>(entity, Name{item.at("name").get<std::string>()});
+      }
+      if (item.contains("transform")) {
+        const auto& transform_json = item.at("transform");
+        require_object(transform_json, "entity transform");
+        reject_unknown_fields(transform_json, {"position", "rotation", "scale"}, "transform");
+        Transform transform;
+        transform.position = parse_vec3(transform_json.at("position"), "transform.position");
+        transform.rotation = parse_quaternion(transform_json.at("rotation"));
+        transform.scale = parse_vec3(transform_json.at("scale"), "transform.scale");
+        scene.add_component<Transform>(entity, std::move(transform));
+      }
+    }
+    return scene;
+  } catch (const SceneError&) {
+    throw;
+  } catch (const std::exception& error) {
+    throw SceneError("invalid scene JSON: " + std::string(error.what()));
+  }
+}
+
+void Scene::save(const std::filesystem::path& path) const {
+  const std::string serialized = to_json().dump(2) + '\n';
+  const auto parent = path.parent_path();
+  if (!parent.empty()) {
+    std::error_code error;
+    std::filesystem::create_directories(parent, error);
+    if (error) {
+      throw SceneError("cannot create scene directory '" + parent.string() + "': " + error.message());
+    }
+  }
+
+  auto temporary_path = path;
+  temporary_path += ".tmp";
+  TemporaryFile temporary(temporary_path);
+  {
+    std::ofstream output(temporary.path(), std::ios::trunc);
+    if (!output) {
+      throw SceneError("cannot open temporary scene for writing: " + temporary.path().string());
+    }
+    output << serialized;
+    output.flush();
+    if (!output) {
+      throw SceneError("cannot write temporary scene: " + temporary.path().string());
+    }
+  }
+
+  std::error_code error;
+  std::filesystem::rename(temporary.path(), path, error);
+  if (error) {
+    throw SceneError("cannot replace scene '" + path.string() + "': " + error.message());
+  }
+  temporary.release();
+}
+
+Scene Scene::load(const std::filesystem::path& path) {
+  std::ifstream input(path);
+  if (!input) {
+    throw SceneError("cannot open scene for reading: " + path.string());
+  }
+  try {
+    return from_json(Json::parse(input));
+  } catch (const SceneError& error) {
+    throw SceneError("cannot load scene '" + path.string() + "': " + error.what());
+  } catch (const std::exception& error) {
+    throw SceneError("cannot parse scene '" + path.string() + "': " + error.what());
+  }
+}
+
+}  // namespace sakura::scene

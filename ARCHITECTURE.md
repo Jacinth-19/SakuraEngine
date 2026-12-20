@@ -1,0 +1,94 @@
+# Sakura Engine Architecture
+
+## 1. Design goals
+
+Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
+
+The engine is being developed incrementally. The current milestone is Phase 1 (foundations); later modules are architectural targets, not claims of current functionality.
+
+## 2. Module layout
+
+Each eventual module lives under `modules/<module-name>/` with its own `CMakeLists.txt`, public headers, private sources, and tests where appropriate.
+
+| Module | Responsibilities | Allowed dependencies |
+| --- | --- | --- |
+| `SakuraCore` | Application loop, logging, events, input state, configuration, platform and window abstraction | Standard library; pinned third-party support libraries |
+| `SakuraRenderer` | GPU resources, Vulkan/OpenGL backends, shaders, render graph, materials and passes | SakuraCore |
+| `SakuraScene` | Initial EnTT entities, Name/Transform components, views and versioned JSON scenes; prefabs and hierarchies remain planned | EnTT, GLM and serialization support |
+| `SakuraPhysics` | Rigid bodies, colliders, constraints, queries and debug data | SakuraCore, SakuraScene |
+| `SakuraAnimation` | Skeletons, clips, blending, state machines and retargeting | SakuraCore, SakuraScene |
+| `SakuraAudio` | Sources, listeners, mixer, spatialization and streaming | SakuraCore, SakuraScene |
+| `SakuraScripting` | Lua runtime, bindings, script components and reload lifecycle | SakuraCore, SakuraScene and gameplay modules |
+| `SakuraUI` | Runtime controls, layout, fonts, input and events | SakuraCore, SakuraScene, renderer interface |
+| `SakuraVFX` | Particle data, simulation and effects | SakuraCore, SakuraScene, renderer interface |
+| `SakuraAI` | Navigation, behavior trees, state machines and perception | SakuraCore, SakuraScene, SakuraPhysics |
+| `SakuraNetworking` | Transport, sessions, replication, RPC and interpolation | SakuraCore, SakuraScene |
+| `SakuraAssetPipeline` | Importers, asset database, GUIDs, cache and dependency graph | SakuraCore; importer libraries |
+| `SakuraEditor` | Docked editor, inspectors, viewports and visual tools | Engine modules; Dear ImGui |
+| `SakuraBuild` | Project validation, packaging and deployment | Engine modules and platform tooling |
+
+The table describes intended ownership. It does not imply that planned modules already exist.
+
+## 3. Dependency rules
+
+1. Lower-level modules never depend on higher-level modules.
+2. Core interfaces use standard C++ types where practical; backend-specific types stay behind interfaces.
+3. Editor code edits real runtime data through engine APIs. It does not maintain a parallel, disconnected model.
+4. Rendering and platform backends are selected at composition time, not scattered throughout gameplay code.
+5. Serialization formats are versioned. Unknown or malformed data produces a clear error rather than silent data loss.
+6. Public APIs document ownership, thread safety, and lifetime requirements.
+7. Dependencies are pinned and their licenses recorded. No dependency is used to replace an engine subsystem wholesale.
+
+## 4. Core services
+
+### Application lifecycle
+
+`Application` owns the run loop and coordinates a window, input state, event bus, logger, and an update callback. A window can request closure; the application can also request a stop. The loop uses a monotonic clock for delta time. Tests can use a real `IWindow` test double to exercise lifecycle behavior without a display server.
+
+### Events
+
+`EventBus` provides typed publish/subscribe with subscription tokens. Registration and removal are synchronized. Handlers are invoked outside the registry lock so they may subscribe or unsubscribe safely. A publish takes a snapshot; an unsubscribe does not retroactively cancel a handler already selected for that publish. Handler exceptions propagate to the publisher.
+
+### Input
+
+`Input` stores key and mouse-button down state plus per-frame pressed/released transitions and pointer position. The GLFW backend translates native key, mouse-button, and cursor callbacks into the core input API. `begin_frame()` clears transitions; it does not erase held state. A `GlfwInput` binding must be destroyed before its window and exclusively owns that window's user pointer.
+
+### Configuration
+
+`Configuration` stores a JSON object, supports typed values and JSON-pointer paths, validates input, and saves through a temporary file followed by rename. It is intended for project and editor settings, not as a replacement for versioned scene serialization.
+
+### Logging
+
+`Logger` wraps spdlog with a private implementation. Levels, flushing, and error reporting are explicit. Core code does not require a global logger singleton.
+
+### Window abstraction
+
+`IWindow` is the platform-independent window contract. `GlfwWindow` is compiled only when `SAKURA_ENABLE_WINDOWING` is enabled. GLFW initialization is reference counted so multiple windows can coexist. Headless builds deliberately omit the backend; they do not emulate a window or claim window integration coverage.
+
+### Platform utilities
+
+`Platform` identifies compile-time platforms and provides monotonic timing and process identification. Runtime feature detection and hardware capability selection belong to higher-level modules.
+
+## 5. Future rendering and scene boundaries
+
+The renderer will expose resource and pass interfaces before backend implementation. The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current codecs cover only `Name` and `Transform`; scenes containing other component types fail serialization explicitly rather than losing data. Asset references will use GUIDs rather than absolute paths when the asset pipeline is implemented. Physics, animation, audio, UI, and scripting will consume scene interfaces rather than duplicating scene state.
+
+The planned render graph will declare resource usage and synchronize passes. The planned editor will be a client of scene, asset, material, and runtime APIs. These are design constraints for later phases, not implemented renderer or editor features. See `docs/scene-guidelines.md` for the current scene format and limitations.
+
+## 6. Architecture decision records
+
+### ADR-001: C++20 and CMake
+
+Use C++20 as the initial language baseline and CMake as the build entry point. C++23 features may be introduced only with compiler/feature detection and documented minimum toolchain changes.
+
+### ADR-002: Pinned FetchContent dependencies
+
+Use CMake FetchContent with pinned version tags for initial dependencies. Each build tree keeps its own fetch-content cache so different build types and sanitizer options do not share incompatible subbuilds. Reusing a configured build tree in disconnected mode supports offline builds after a successful online populate. Dependency versions and licenses are reviewed before upgrades.
+
+### ADR-003: Explicit headless core builds
+
+`SAKURA_ENABLE_WINDOWING=OFF` is a supported core-testing configuration. It removes GLFW rather than providing a fake window. Desktop window tests require a real display and are reported separately.
+
+### ADR-004: No placeholder subsystem claims
+
+Planned modules may have interfaces or documentation, but must be marked unimplemented until real code and tests exist. Silent stubs, mock gameplay, and misleading editor controls are prohibited.

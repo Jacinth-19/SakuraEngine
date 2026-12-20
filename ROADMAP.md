@@ -1,0 +1,107 @@
+# Sakura Engine Roadmap
+
+## Status convention
+
+- **Implemented:** code and automated tests exist for the stated scope.
+- **In progress:** work is underway but the scope is not complete.
+- **Planned:** no production implementation is claimed.
+
+## Phase 1 — Foundations
+
+**Status: In progress**
+
+- [x] Repository and contribution documentation
+- [x] CMake build and pinned dependencies
+- [x] Core logging
+- [x] Type-safe event bus
+- [x] Input state and transitions, including GLFW callback translation
+- [x] Configuration persistence
+- [x] Platform abstraction
+- [x] Application lifecycle
+- [x] Optional GLFW window backend implementation
+- [x] Headless unit and application integration tests
+- [x] Sanitizer tests and CI workflow definitions
+- [ ] Desktop GLFW execution validation (requires X11/Xvfb or a graphical session)
+
+The immediate goal is a reliable, buildable foundation. Documentation and tests are reviewed together with each change.
+
+## Phase 2 — Graphics foundation
+
+**Status: Planned**
+
+Vulkan instance/device management, feature detection, swapchain, command buffers, descriptors, pipelines, GPU memory, render graph, shader compilation/cache, basic meshes/materials, cameras, synchronization, and basic 3D rendering. OpenGL compatibility will be evaluated only where it provides a real fallback.
+
+## Phase 3 — Editor foundation
+
+**Status: Planned**
+
+Dear ImGui docking, scene hierarchy, inspector, scene viewport, gizmos, asset browser, serialization, undo/redo, and persistent editor settings. Editor controls must update real engine data.
+
+## Phase 4 — Rendering expansion
+
+**Status: Planned**
+
+PBR, lighting, shadows, IBL, HDR/tonemapping, anime rendering, Nishita atmosphere, post-processing, quality presets, and hardware capability detection. Each feature needs selectable settings and tests; stylized rendering is a first-class pipeline, not a cosmetic label.
+
+## Phase 5 — Gameplay systems
+
+**Status: In progress — initial scene vertical slice implemented; remaining systems planned**
+
+- [x] EnTT entities and validated Name/Transform component access
+- [x] Versioned JSON scene load/save with stable entity identifiers
+- [ ] Prefabs, nested prefabs and parent-child transform hierarchies
+- [ ] Full component serialization and asset references
+- [ ] Physics, scripting and character controllers
+
+The initial scene slice was completed as the first runtime vertical slice. Stable entity references and safe lifecycle behavior are required for the remaining systems.
+
+## Phase 6 — Advanced systems
+
+**Status: Planned**
+
+Animation, audio, VFX, runtime UI, shader graph, animation graph, and their visual editors. Visual tools must produce runtime-compatible data.
+
+## Phase 7 — AI and networking
+
+**Status: Planned**
+
+Navigation, behavior trees, utility AI, perception, networking transport, sessions, replication, RPC, synchronization, and network debugging. Production multiplayer claims require reliability, security, and synchronization tests.
+
+## Phase 8 — Production pipeline
+
+**Status: Planned**
+
+Asset database and importers, profiling, project launcher, packaging, deployment validation, and platform-specific builds. Missing SDKs and dependencies must be reported clearly.
+
+## Phase 9 — Quality assurance and release preparation
+
+**Status: Planned**
+
+Comprehensive tests, the Sakura Test World, hardware/software compatibility runs, performance optimization, complete documentation, examples, and release preparation.
+
+## Definition of done for a subsystem
+
+A subsystem is complete only when all applicable criteria are true:
+
+1. Architecture and public interfaces are designed and documented.
+2. The implementation is functional and integrated with consumers.
+3. Automated unit and integration tests have actually run.
+4. Editor controls work when an editor exists.
+5. Scripting APIs work where applicable.
+6. Error handling and resource lifetime are safe.
+7. Documentation and known limitations are current.
+8. Realistic platform/hardware conditions have been tested or explicitly listed as untested.
+
+## Known limitations at the current milestone
+
+- The implemented scope is the Phase 1 core plus the initial SakuraScene entity/Name/Transform/JSON slice.
+- No Vulkan/OpenGL renderer, editor, prefab/hierarchy system, full component codec set, asset pipeline, physics, animation, audio, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
+- Desktop GLFW execution has not been run in the current headless sandbox; its sources pass a real-header syntax check, while full X11/Xvfb validation is pending.
+- Desktop window creation requires a graphical session and GLFW development dependencies.
+- No hardware rendering or screenshot validation has been performed.
+- No playable example games or Sakura Test World exist yet.
+- Cross-platform support is a target, not a claim of tested coverage on every listed platform.
+
+## Next vertical slice
+
+The next vertical slice is a minimal real render/runtime path using the existing scene entities and transforms: a mesh/camera/material path, a scene integration test, and explicit validation limits. Do not jump directly to the full feature list.

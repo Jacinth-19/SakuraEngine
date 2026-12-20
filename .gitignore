@@ -1,0 +1,22 @@
+# Build trees
+/build/
+/build-*/
+/cmake-build-*/
+
+# Local tools and dependency caches
+/.cache/
+/.venv/
+
+# Compiler and editor output
+compile_commands.json
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Test and coverage output
+/Testing/
+/coverage/
+*.log

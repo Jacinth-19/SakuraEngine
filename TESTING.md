@@ -1,0 +1,57 @@
+# Testing Sakura Engine
+
+## Policy
+
+Every executed test must have a real result. A skipped test must be reported as skipped, never as a pass. A subsystem is not complete until its implementation, integration, documentation, error handling, and realistic tests are present.
+
+Tests are registered with CTest. Unit tests exercise individual core behavior; integration tests exercise composition and lifecycle. Test code must not require network access after dependencies have been cached.
+
+## Run all configured tests
+
+```sh
+cmake -S . -B build -G Ninja \
+  -DSAKURA_ENABLE_WINDOWING=OFF \
+  -DSAKURA_BUILD_TESTS=ON \
+  -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+List tests without running them:
+
+```sh
+ctest --test-dir build -N
+```
+
+Run a specific test:
+
+```sh
+ctest --test-dir build -R core_events --output-on-failure
+```
+
+## Current test groups
+
+- **Core unit tests:** event publication/subscription/removal, input transitions, configuration round trips and errors, platform utilities, and logging behavior.
+- **Core integration tests:** application startup/update/stop using a real `IWindow` test implementation.
+- **Scene unit tests:** entity lifecycle, component validation, JSON validation, recycled identifiers, and unsupported-component handling.
+- **Scene integration tests:** real filesystem save, load, modification, and reload with stable entity IDs.
+- **Optional desktop integration:** GLFW initialization, window creation, close requests, and real key/mouse/cursor callback translation only when windowing is enabled and a display is available. Otherwise the test is skipped with an explanation.
+
+The window test returns CTest's configured skip code (`77`) and prints the reason for a skip. CTest therefore reports it as **Skipped**, rather than as a passing window test. CI logs should still be reviewed for unexpected skips.
+
+## Tests not yet implemented
+
+There are currently no renderer/Vulkan, prefab/hierarchy, full component-codec, physics, animation, audio, scripting, UI, networking, asset-pipeline, project-packaging, or screenshot tests. Their absence is a known limitation, not a successful validation.
+
+## Adding tests
+
+1. Add a focused test source under `tests/unit/` or `tests/integration/`.
+2. Register it in the corresponding CMake test list.
+3. Use real public APIs and temporary directories for file tests.
+4. Avoid global state and external services.
+5. Run the test in both normal and sanitizer configurations where supported.
+6. Document any platform-only skip and the reason.
+
+## Future comprehensive validation
+
+The planned Sakura Test World will exercise multiple meshes, materials, lights, cameras, animation, physics, audio, particles, scripts, UI, scenes, and prefabs. Automated renderer validation, asset import, script execution, packaging, runtime launch, and screenshot capture will be added only with real implementations. Hardware and software-rendering runs will be recorded separately.
