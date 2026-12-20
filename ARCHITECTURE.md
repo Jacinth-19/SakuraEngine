@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, and transform-animation vertical slices; later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, and audio vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -17,7 +17,7 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | `SakuraScene` | EnTT entities, Name/Transform/Parent, views, versioned JSON scenes, hierarchies and in-memory prefabs | EnTT, GLM and serialization support |
 | `SakuraPhysics` | Jolt rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces and raycasts | GLM and pinned Jolt Physics; scene integration is an explicit consumer bridge |
 | `SakuraAnimation` | Keyframed Transform clips, interpolation, playback and Scene write-back; skeletal features remain planned | SakuraScene and GLM |
-| `SakuraAudio` | Sources, listeners, mixer, spatialization and streaming | SakuraCore, SakuraScene |
+| `SakuraAudio` | WAV buffers, sources, listeners, mixer, spatialization and miniaudio playback; streaming remains planned | Standard library, GLM and pinned miniaudio |
 | `SakuraScripting` | Lua runtime, bindings, script components and reload lifecycle | SakuraCore, SakuraScene and gameplay modules |
 | `SakuraUI` | Runtime controls, layout, fonts, input and events | SakuraCore, SakuraScene, renderer interface |
 | `SakuraVFX` | Particle data, simulation and effects | SakuraCore, SakuraScene, renderer interface |
@@ -82,6 +82,12 @@ Current limitations are no constraints, character controllers, physics serializa
 `SakuraAnimation` provides validated keyframe clips and a `TransformAnimator` that writes sampled position, rotation, and scale into real Scene components. Optional tracks preserve unspecified channels. Playback supports looping, non-looping completion, scrubbing, shortest-path quaternion interpolation, and batch updates. Full EnTT identifiers are required so recycled entity versions cannot be confused. The animator does not own the Scene and is not thread-safe.
 
 The current slice does not implement skeletal bones/skinning, clip files, animation graphs, clip blending, retargeting, root motion, or an animation editor. See `docs/animation-guidelines.md` for the exact contract and validation scope.
+
+### Audio
+
+`SakuraAudio` owns interleaved mono/stereo float buffers and a mutex-protected mixer. It supports copied source buffers, deterministic source-ID ordering, linear resampling with loop-boundary interpolation, playback clocks, source/master gain, distance attenuation, and listener-oriented panning. WAV loading accepts strictly validated PCM16 and IEEE-float32 mono/stereo files; saving writes PCM16. The public API uses standard C++ and GLM types, while miniaudio remains a private device implementation detail.
+
+`AudioDevice` owns a miniaudio callback device and requires its mixer to outlive it. `Default` attempts enabled platform backends, excluding null and unconfigured custom backends, and does not silently substitute null; `Null` is an explicit deterministic headless backend. Mixer operations are synchronized but not lock-free real-time operations. Audio streaming, scene/editor integration, playable examples, and audible hardware playback validation are not part of this slice. See `docs/audio-guidelines.md` for the exact contract and limitations.
 
 ## 5. Future rendering and scene boundaries
 

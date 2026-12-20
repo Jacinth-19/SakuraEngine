@@ -23,7 +23,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-This configuration tests platform-independent core, scene, physics, and transform-animation code. It does not test GLFW, Vulkan, OpenGL, or a real window. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled.
+This configuration tests platform-independent core, scene, physics, transform-animation, and audio code. It does not test GLFW, Vulkan, OpenGL, a real window, or physical audio output. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled. Miniaudio is fetched as a pinned playback dependency, and its explicit null backend supports headless callback tests.
 
 ## Desktop build
 
@@ -63,7 +63,7 @@ ctest --test-dir build-sanitize --output-on-failure
 
 ## Dependencies and offline builds
 
-Dependencies are fetched by CMake FetchContent and pinned in `cmake/SakuraDependencies.cmake`: spdlog, nlohmann/json, EnTT, header-only GLM, Jolt Physics `v5.7.0` for the physics module, and optional GLFW. Jolt is built with RTTI/exceptions enabled for sanitizer compatibility and with its samples, GPU compute, and platform renderer options disabled. By default, each build tree keeps its sources and subbuilds under `build/_deps`. After a successful online configure, reusing that same build tree with disconnected mode avoids network access:
+Dependencies are fetched by CMake FetchContent and pinned in `cmake/SakuraDependencies.cmake`: spdlog, nlohmann/json, EnTT, header-only GLM, Jolt Physics `v5.7.0` for the physics module, miniaudio `0.11.26` for audio playback, and optional GLFW. Jolt is built with RTTI/exceptions enabled for sanitizer compatibility and with its samples, GPU compute, and platform renderer options disabled. Miniaudio uses runtime linking where supported so a headless build does not require platform audio development headers; actual hardware backends still depend on the host system. By default, each build tree keeps its sources and subbuilds under `build/_deps`. After a successful online configure, reusing that same build tree with disconnected mode avoids network access:
 
 ```sh
 cmake -S . -B build -G Ninja \
@@ -80,4 +80,4 @@ The top-level build enables strict warnings for Sakura targets on supported comp
 
 ## Current platform coverage
 
-The initial core has been developed for portability, but only the toolchain available in the development environment is actually exercised. Windows, macOS, Android, iOS, Vulkan, and hardware-specific rendering remain future validation targets until their builds and tests have been run.
+The initial core has been developed for portability, but only the toolchain available in the development environment is actually exercised. Windows, macOS, Android, iOS, Vulkan, hardware-specific rendering, and audible audio playback remain future validation targets until their builds and tests have been run.

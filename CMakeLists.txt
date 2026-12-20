@@ -29,6 +29,7 @@ add_subdirectory(modules/core)
 add_subdirectory(modules/scene)
 add_subdirectory(modules/animation)
 add_subdirectory(modules/physics)
+add_subdirectory(modules/audio)
 
 if(SAKURA_BUILD_EXAMPLES)
   add_subdirectory(examples)
