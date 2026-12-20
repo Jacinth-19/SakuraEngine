@@ -1,4 +1,7 @@
-add_library(SakuraAnimation src/animation.cpp)
+add_library(SakuraAnimation
+  src/animation.cpp
+  src/skinning.cpp
+)
 add_library(Sakura::Animation ALIAS SakuraAnimation)
 
 target_include_directories(SakuraAnimation

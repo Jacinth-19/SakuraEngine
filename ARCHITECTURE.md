@@ -17,7 +17,7 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | `SakuraRendererScene` | Explicit bridge from in-memory Scene mesh/material/camera components to `SakuraRenderer` | SakuraScene and SakuraRenderer |
 | `SakuraScene` | EnTT entities, Name/Transform/Parent and declarative audio/render components, views, versioned JSON scenes, hierarchies and in-memory prefabs | EnTT, GLM and serialization support |
 | `SakuraPhysics` | Jolt rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces and raycasts | GLM and pinned Jolt Physics; scene integration is an explicit consumer bridge |
-| `SakuraAnimation` | Keyframed Transform clips, interpolation, playback and Scene write-back; skeletal features remain planned | SakuraScene and GLM |
+| `SakuraAnimation` | Keyframed Transform clips, interpolation, playback and Scene write-back; CPU skeletal bones/inverse-bind/weighted skinning | SakuraScene and GLM |
 | `SakuraGameplay` | Input-driven MovementSystem settings and batched Scene Transform updates | SakuraCore and SakuraScene; future scripting/gameplay modules |
 | `SakuraAudio` | Incremental WAV streams, buffers, sources, listeners, mixer, spatialization and miniaudio playback | Standard library, GLM and pinned miniaudio |
 | `SakuraAudioScene` | Explicit binding of declarative Scene audio components to Scene transforms and a real audio mixer | SakuraScene and SakuraAudio |
@@ -84,7 +84,7 @@ Current limitations are no constraints, character controllers, physics serializa
 
 `SakuraAnimation` provides validated keyframe clips and a `TransformAnimator` that writes sampled position, rotation, and scale into real Scene components. Optional tracks preserve unspecified channels. Playback supports looping, non-looping completion, scrubbing, shortest-path quaternion interpolation, and batch updates. Full EnTT identifiers are required so recycled entity versions cannot be confused. The animator does not own the Scene and is not thread-safe.
 
-The current slice does not implement skeletal bones/skinning, clip files, animation graphs, clip blending, retargeting, root motion, or an animation editor. See `docs/animation-guidelines.md` for the exact contract and validation scope.
+The CPU `SkeletalMesh` slice evaluates parent bone hierarchies, inverse bind matrices, normalized weighted vertices, positions, and inverse-transpose normals with validation and rollback. It is standalone data, not a Scene/renderer bridge. Skeletal clip playback, clip files, animation graphs, clip blending, retargeting, root motion, and an animation editor remain unimplemented. See `docs/animation-guidelines.md` for the exact contract and validation scope.
 
 ### Gameplay movement
 
@@ -101,7 +101,8 @@ outside this slice. See `docs/gameplay-guidelines.md`.
 `SakuraScripting` owns a private Lua 5.4.7 VM and exposes source/file execution
 plus global function calls through `ScriptRuntime`. Only base, coroutine, table,
 string, UTF-8, and math libraries are opened; host `io`, `os`, `debug`, and
-`package` libraries are not opened. Explicit bindings provide entity existence,
+`package` libraries are not opened, and the base library's `dofile`/`loadfile`
+helpers are removed explicitly. Explicit bindings provide entity existence,
 entity count, and Transform position get/set using full versioned EnTT IDs.
 Lua errors become `ScriptingError` and restore the stack. The runtime does not
 own its bound Scene and is not thread-safe. Script components, hot reload,

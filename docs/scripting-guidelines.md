@@ -59,7 +59,8 @@ milestones and explicit validation.
 
 ## Validation
 
-Tests execute real Lua chunks and functions, verify safe-library restrictions,
+Tests execute real Lua chunks and functions, verify safe-library restrictions
+including failed `dofile`/`loadfile` attempts with no side effects,
 read/write real Scene transforms, execute a file, recover after syntax/runtime
 errors, reject invalid coordinates/entities/missing transforms, verify recycled
 IDs, and check runtime/Scene lifetime behavior. Tests run headlessly with the
