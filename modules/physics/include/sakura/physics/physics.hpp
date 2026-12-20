@@ -7,6 +7,8 @@
 #include <optional>
 #include <stdexcept>
 #include <limits>
+#include <string>
+#include <vector>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -66,6 +68,49 @@ struct BodyDescription {
 struct Transform {
   glm::vec3 position{0.0F};
   glm::quat rotation{1.0F, 0.0F, 0.0F, 0.0F};
+};
+
+// Portable physics state uses entity IDs rather than runtime BodyId values.
+// BodyState contains both persistent settings and the current simulated pose.
+struct BodyState {
+  EntityId entity{invalid_entity};
+  Shape shape{};
+  BodyType type{BodyType::Dynamic};
+  Transform transform{};
+  glm::vec3 linear_velocity{0.0F};
+  glm::vec3 angular_velocity{0.0F};
+  float mass{1.0F};
+  float friction{0.5F};
+  float restitution{0.0F};
+  bool sensor{false};
+  std::uint32_t collision_group{1};
+  std::uint32_t collision_mask{0xFFFFFFFFU};
+};
+
+enum class ConstraintKind {
+  Fixed,
+  Point,
+};
+
+// Point anchors are current world-space positions. They are reconstructed
+// against the saved body transforms during restore. Fixed constraints ignore
+// the point fields and preserve the saved relative pose.
+struct ConstraintState {
+  ConstraintKind kind{ConstraintKind::Fixed};
+  EntityId body1{invalid_entity};
+  EntityId body2{invalid_entity};
+  bool enabled{true};
+  bool shared_point{true};
+  glm::vec3 point1{0.0F};
+  glm::vec3 point2{0.0F};
+};
+
+struct WorldState {
+  glm::vec3 gravity{0.0F, -9.81F, 0.0F};
+  // Fractional fixed-step time is preserved; contact queues and runtime IDs are not.
+  float accumulator{0.0F};
+  std::vector<BodyState> bodies;
+  std::vector<ConstraintState> constraints;
 };
 
 // The direction is a displacement, not a normalized vector. Its length is the
@@ -158,6 +203,14 @@ class World {
 
   void set_gravity(const glm::vec3& gravity);
   glm::vec3 gravity() const;
+
+  // Version 1 JSON serialization preserves portable body/constraint state.
+  // Restore is transactional: invalid input leaves this world unchanged.
+  static constexpr std::uint32_t serialization_version = 1;
+  WorldState snapshot() const;
+  void restore(const WorldState& state);
+  std::string to_json() const;
+  static World from_json(const std::string& serialized);
 
   // Advances by a fixed 1/60 second step. The accumulator preserves leftover
   // time between calls. A step never runs with a zero or negative dt.

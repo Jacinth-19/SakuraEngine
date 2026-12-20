@@ -59,7 +59,7 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 
 ## Phase 5 — Gameplay systems
 
-**Status: In progress — scene/component serialization, initial Jolt physics with fixed/point constraints and contact/sensor events, input movement, and the initial Lua runtime are implemented; advanced physics and script integration remain planned**
+**Status: In progress — scene/component serialization, initial Jolt physics with fixed/point constraints, versioned world snapshots and contact/sensor events, input movement, and the initial Lua runtime are implemented; advanced physics and script integration remain planned**
 
 - [x] EnTT entities and validated Name/Transform/Parent component access
 - [x] Versioned JSON scene load/save with stable entity identifiers and parent references
@@ -68,10 +68,11 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 - [x] Initial Jolt rigid bodies, shapes, collision masks, fixed stepping, forces and raycasts
 - [x] Post-update solid/sensor contact events with full IDs, cached removal data, and callback validation
 - [x] Fixed-pose and point-anchor constraints with validation, enable/disable, removal, and body-cleanup tests
+- [x] Versioned physics world JSON snapshots with body/constraint state, angular velocity, current point anchors, and transactional restore tests
 - [x] Explicit scene–physics transform integration test
 - [x] Strict JSON codecs for all current audio/render components and deep-copy prefab support
 - [ ] Prefab asset serialization and asset GUID references
-- [ ] Hinge/slider/gear/pulley and other advanced joints, character controllers and physics serialization
+- [ ] Hinge/slider/gear/pulley and other advanced joints, character controllers, Scene physics component codecs and automatic Scene synchronization
 - [x] Input-driven MovementSystem with real Scene Transform updates and batch validation
 - [x] Real Lua 5.4 runtime with restricted libraries, disabled host-file loaders, source/file execution, and Scene position bindings
 - [ ] Script components, hot reload, script assets, and broader gameplay bindings
@@ -138,7 +139,7 @@ A subsystem is complete only when all applicable criteria are true:
 - Scene JSON currently serializes Name, Transform, Parent, declarative AudioSource/AudioListener data, and current mesh/material/camera components. Prefab asset files, arbitrary future component codecs, texture/asset GUID references, and Scene light serialization are not implemented. Unknown components cause explicit serialization errors rather than silent data loss.
 - The editor currently edits existing Scene entities through a headless controller and provides a separate headless Transform-clip animation editor; entity creation/destruction commands, ImGui widgets, docking, gizmos, asset browsing, visual timelines, editor layouts, and a windowed viewport are not implemented.
 - The software renderer currently handles opaque indexed triangles, clipping/depth testing, nearest/linear textures, simple diffuse/unlit/multi-light/PBR shading, emissive colors, tone mapping, and sRGB output. Alpha blending, shadows, IBL, full PBR, stylized/atmosphere passes, complete post-processing, asset-backed textures, Scene light serialization, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
-- Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, raycasts, fixed/point constraints, and post-update solid/sensor contact events; hinge/slider/gear/pulley and other advanced joints, motors/limits/breakable constraints, character controllers, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented. Contact events do not expose impulses, subshape IDs, custom validation filters, or persistent queues.
+- Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, raycasts, fixed/point constraints, versioned JSON world snapshots, and post-update solid/sensor contact events; hinge/slider/gear/pulley and other advanced joints, motors/limits/breakable constraints, character controllers, Scene physics component codecs/automatic scene synchronization, and multithreaded stepping are not implemented. Contact events do not expose impulses, subshape IDs, custom validation filters, or persistent queues.
 - Gameplay currently provides input-driven transform movement with external runtime settings and a separate restricted Lua runtime with basic Scene position bindings and disabled host-file loaders; it does not provide collision-aware character controllers, gameplay component serialization, script assets/hot reload, broader bindings, or playable-game validation.
 - CPU skeletal skinning, named bone-TRS playback, weighted crossfades, explicit one-to-one bone-name retargeting, timed animation graphs, the CPU-skinned Scene/renderer bridge, and headless Transform clip/keyframe editing are implemented and tested. GPU skinning/renderer integration, clip files, automatic retargeting/axis conversion, root motion, skeletal clip authoring, visual animation editors, and skeletal Scene/prefab codecs are not implemented. Keyframed Transform animation remains the only Scene-driven transform-animation path.
 - No Vulkan/OpenGL renderer, visual ImGui editor, full asset pipeline, audio editor integration, advanced script lifecycle/asset integration, UI, VFX Scene/renderer integration, AI, networking, agent server, or game packager exists yet. The implemented renderer is CPU-only, the editor is a headless data/controller slice, scripting is a restricted initial Lua runtime, and VFX is a standalone CPU particle runtime.

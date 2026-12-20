@@ -34,6 +34,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -319,6 +320,9 @@ class World::Impl {
     std::uint32_t collision_group{1};
     std::uint32_t collision_mask{0xFFFFFFFFU};
     bool sensor{false};
+    float mass{1.0F};
+    float friction{0.5F};
+    float restitution{0.0F};
   };
 
   struct ConstraintRecord {
@@ -424,6 +428,9 @@ class World::Impl {
       record.collision_group = description.collision_group;
       record.collision_mask = description.collision_mask;
       record.sensor = description.sensor;
+      record.mass = description.mass;
+      record.friction = description.friction;
+      record.restitution = description.restitution;
       bodies_by_id.emplace(external_id, record);
       bodies_by_entity.emplace(description.entity, external_id);
       bodies_by_jolt.emplace(jolt_id.GetIndexAndSequenceNumber(), external_id);
@@ -966,6 +973,146 @@ void World::set_gravity(const glm::vec3& value) {
 
 glm::vec3 World::gravity() const {
   return from_vec3(impl_->physics.GetGravity());
+}
+
+WorldState World::snapshot() const {
+  if (impl_ == nullptr) {
+    throw PhysicsError("cannot snapshot a moved-from physics world");
+  }
+  WorldState state;
+  state.gravity = from_vec3(impl_->physics.GetGravity());
+  state.accumulator = impl_->accumulator;
+  for (const auto& [id, record] : impl_->bodies_by_id) {
+    BodyState body;
+    body.entity = record.entity;
+    body.shape = record.shape;
+    body.type = record.type;
+    body.transform = impl_->transform(id);
+    body.linear_velocity = impl_->linear_velocity(id);
+    body.angular_velocity = record.type == BodyType::Static
+                                ? glm::vec3(0.0F)
+                                : from_vec3(impl_->physics.GetBodyInterface().GetAngularVelocity(
+                                      record.jolt_id));
+    body.mass = record.mass;
+    body.friction = record.friction;
+    body.restitution = record.restitution;
+    body.sensor = record.sensor;
+    body.collision_group = record.collision_group;
+    body.collision_mask = record.collision_mask;
+    state.bodies.push_back(std::move(body));
+  }
+  std::sort(state.bodies.begin(), state.bodies.end(),
+            [](const BodyState& first, const BodyState& second) {
+              return first.entity < second.entity;
+            });
+
+  for (const auto& [id, record] : impl_->constraints_by_id) {
+    (void)id;
+    const auto& first = impl_->require_body(record.body1);
+    const auto& second = impl_->require_body(record.body2);
+    ConstraintState constraint;
+    constraint.body1 = first.entity;
+    constraint.body2 = second.entity;
+    constraint.enabled = record.constraint->GetEnabled();
+    if (record.constraint->GetSubType() == JPH::EConstraintSubType::Fixed) {
+      constraint.kind = ConstraintKind::Fixed;
+    } else if (record.constraint->GetSubType() == JPH::EConstraintSubType::Point) {
+      constraint.kind = ConstraintKind::Point;
+      const auto* point = dynamic_cast<const JPH::PointConstraint*>(record.constraint.GetPtr());
+      const JPH::Body* first_body =
+          impl_->physics.GetBodyLockInterfaceNoLock().TryGetBody(first.jolt_id);
+      const JPH::Body* second_body =
+          impl_->physics.GetBodyLockInterfaceNoLock().TryGetBody(second.jolt_id);
+      if (point == nullptr || first_body == nullptr || second_body == nullptr) {
+        throw PhysicsError("cannot snapshot an invalid point constraint");
+      }
+      constraint.point1 = from_rvec3(
+          first_body->GetCenterOfMassTransform() * point->GetLocalSpacePoint1());
+      constraint.point2 = from_rvec3(
+          second_body->GetCenterOfMassTransform() * point->GetLocalSpacePoint2());
+      constraint.shared_point = glm::length(constraint.point1 - constraint.point2) <= kEpsilon;
+    } else {
+      throw PhysicsError("cannot serialize an unsupported constraint type");
+    }
+    state.constraints.push_back(std::move(constraint));
+  }
+  std::sort(state.constraints.begin(), state.constraints.end(),
+            [](const ConstraintState& first, const ConstraintState& second) {
+              return std::tie(first.body1, first.body2, first.kind, first.enabled,
+                              first.shared_point, first.point1.x, first.point1.y,
+                              first.point1.z, first.point2.x, first.point2.y,
+                              first.point2.z) <
+                     std::tie(second.body1, second.body2, second.kind, second.enabled,
+                              second.shared_point, second.point1.x, second.point1.y,
+                              second.point1.z, second.point2.x, second.point2.y,
+                              second.point2.z);
+            });
+  return state;
+}
+
+void World::restore(const WorldState& state) {
+  if (impl_ == nullptr) {
+    throw PhysicsError("cannot restore a moved-from physics world");
+  }
+  impl_->require_not_dispatching();
+  if (!std::isfinite(state.accumulator) || state.accumulator < 0.0F) {
+    throw PhysicsError("physics accumulator must be finite and non-negative");
+  }
+
+  auto replacement = std::make_unique<Impl>(state.gravity);
+  replacement->contact_handler = impl_->contact_handler;
+  std::unordered_map<EntityId, BodyId> body_ids;
+  for (const BodyState& body : state.bodies) {
+    BodyDescription description;
+    description.entity = body.entity;
+    description.shape = body.shape;
+    description.type = body.type;
+    description.position = body.transform.position;
+    description.rotation = body.transform.rotation;
+    description.linear_velocity = body.linear_velocity;
+    require_finite_vector(body.angular_velocity, "body angular velocity");
+    if (body.type == BodyType::Static && glm::length(body.angular_velocity) > kEpsilon) {
+      throw PhysicsError("static bodies cannot have angular velocity");
+    }
+    description.mass = body.mass;
+    description.friction = body.friction;
+    description.restitution = body.restitution;
+    description.sensor = body.sensor;
+    description.collision_group = body.collision_group;
+    description.collision_mask = body.collision_mask;
+    const BodyId id = replacement->add_body(description);
+    if (body.type != BodyType::Static) {
+      replacement->physics.GetBodyInterface().SetAngularVelocity(
+          replacement->require_body(id).jolt_id, to_vec3(body.angular_velocity));
+    }
+    if (!body_ids.emplace(body.entity, id).second) {
+      throw PhysicsError("duplicate entity in physics snapshot");
+    }
+  }
+  for (const ConstraintState& constraint : state.constraints) {
+    const auto first = body_ids.find(constraint.body1);
+    const auto second = body_ids.find(constraint.body2);
+    if (first == body_ids.end() || second == body_ids.end()) {
+      throw PhysicsError("physics snapshot constraint references a missing body");
+    }
+    if (constraint.kind == ConstraintKind::Fixed) {
+      replacement->add_fixed_constraint(first->second, second->second, constraint.enabled);
+    } else if (constraint.kind == ConstraintKind::Point) {
+      require_finite_vector(constraint.point1, "constraint point1");
+      require_finite_vector(constraint.point2, "constraint point2");
+      if (constraint.shared_point) {
+        replacement->add_point_constraint(first->second, second->second, constraint.point1,
+                                          constraint.point1, constraint.enabled);
+      } else {
+        replacement->add_point_constraint(first->second, second->second, constraint.point1,
+                                          constraint.point2, constraint.enabled);
+      }
+    } else {
+      throw PhysicsError("unknown physics constraint kind");
+    }
+  }
+  replacement->accumulator = state.accumulator;
+  impl_ = std::move(replacement);
 }
 
 void World::step(float delta_seconds) {

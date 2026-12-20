@@ -55,6 +55,24 @@ Hinge, slider, gear, pulley, and other joint types remain separate work. Constra
 creation validates before insertion and removes the Jolt constraint if world
 record insertion fails. Body/world destruction performs the corresponding cleanup.
 
+## Versioned world snapshots
+
+`World::snapshot()` returns a portable `WorldState` containing gravity, the
+fractional fixed-step accumulator, body settings, current transforms, linear and
+angular velocities, and fixed/point constraint state. Bodies and constraints
+refer to stable `EntityId` values rather than runtime `BodyId`/`ConstraintId`
+values. Point anchors are captured as current world-space positions and are
+reconstructed against the saved body transforms. `World::to_json()` writes a
+version 1 `sakura.physics` JSON document; `World::from_json()` validates and
+restores it. `World::restore()` builds a replacement world before swapping it in,
+so invalid input leaves the original world unchanged and preserves its contact
+handler while clearing transient event queues.
+
+The codec does not serialize contact queues, solver warm-start impulses, asset
+paths, or Scene components. Scene physics components and an explicit Scene
+bridge are separate integration work; this snapshot API is not an automatic
+Scene synchronization system or a physics asset pipeline.
+
 ## Contact and sensor events
 
 `World::set_contact_event_handler` registers one `ContactEventHandler` per world;
@@ -89,8 +107,8 @@ Automatic transform synchronization, scene component codecs for physics bodies, 
 
 ## Validation and known limitations
 
-Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, fixed-pose and point-anchor constraints, enable/disable and removal, invalid constraint/body/point validation, automatic body-removal cleanup, lifecycle validation, solid and sensor contact events, persisted/removed delivery, body-removal cache handling, collision-mask event filtering, callback exceptions, reentrant/mutation rejection, multiple worlds, concurrent independent-world lifetimes, and scene integration. Normal and ASan/UBSan runs are required before claiming changes.
+Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, fixed-pose and point-anchor constraints, enable/disable and removal, invalid constraint/body/point validation, automatic body-removal cleanup, versioned JSON snapshot round trips after simulation, angular/linear velocity and current point-anchor preservation, subsequent-motion comparisons, malformed input and transactional restore, lifecycle validation, solid and sensor contact events, persisted/removed delivery, body-removal cache handling, collision-mask event filtering, callback exceptions, reentrant/mutation rejection, multiple worlds, concurrent independent-world lifetimes, and scene integration. Normal and ASan/UBSan runs are required before claiming changes.
 
-Not yet implemented: hinge/slider/gear/pulley and other advanced joint types, motors/limits/breakable constraints, character controllers, mesh/height-field/terrain colliders, physics serialization, broad-phase optimization policy, multithreaded job system, deterministic cross-platform simulation guarantees, and automatic scene/prefab synchronization. Contact events do not expose contact impulses, subshape IDs, custom validation filters, or persistent event queues.
+Not yet implemented: hinge/slider/gear/pulley and other advanced joint types, motors/limits/breakable constraints, character controllers, mesh/height-field/terrain colliders, Scene physics component codecs and automatic Scene/prefab synchronization, broad-phase optimization policy, multithreaded job system, and deterministic cross-platform simulation guarantees. Contact events do not expose contact impulses, subshape IDs, custom validation filters, or persistent event queues.
 
 The current raycast returns the nearest hit and does not yet expose a surface-normal/filter-options API. No hardware-specific physics performance claim is made.
