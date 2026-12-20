@@ -10,7 +10,10 @@ namespace {
 
 using sakura::scene::AudioListener;
 using sakura::scene::AudioSource;
+using sakura::scene::CameraComponent;
 using sakura::scene::Entity;
+using sakura::scene::MaterialComponent;
+using sakura::scene::MeshComponent;
 using sakura::scene::Name;
 using sakura::scene::Scene;
 using sakura::scene::SceneError;
@@ -311,6 +314,68 @@ void audio_components_json_roundtrip() {
   SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(unknown); }));
 }
 
+void render_components_json_and_prefab() {
+  Scene scene("Render components");
+  const auto entity = scene.create_entity("RenderEntity");
+  scene.add_component<Transform>(entity);
+  MeshComponent mesh;
+  mesh.vertices = {
+      {sakura::scene::RenderVertex{{-0.5F, -0.5F, 0.0F}, {0.0F, 0.0F, 1.0F}, {0.0F, 0.0F}}},
+      {sakura::scene::RenderVertex{{0.5F, -0.5F, 0.0F}, {0.0F, 0.0F, 1.0F}, {1.0F, 0.0F}}},
+      {sakura::scene::RenderVertex{{0.0F, 0.5F, 0.0F}, {0.0F, 0.0F, 1.0F}, {0.5F, 1.0F}}},
+  };
+  mesh.indices = {0U, 1U, 2U};
+  mesh.visible = false;
+  scene.add_component<MeshComponent>(entity, mesh);
+  MaterialComponent material;
+  material.base_color = {0.2F, 0.4F, 0.6F, 0.8F};
+  material.emissive = {0.1F, 0.2F, 0.3F};
+  material.roughness = 0.25F;
+  material.metallic = 0.75F;
+  material.double_sided = true;
+  material.unlit = true;
+  scene.add_component<MaterialComponent>(entity, material);
+  CameraComponent camera;
+  camera.field_of_view_y = 1.2F;
+  camera.aspect_ratio = 1.5F;
+  camera.near_plane = 0.2F;
+  camera.far_plane = 50.0F;
+  camera.active = false;
+  scene.add_component<CameraComponent>(entity, camera);
+
+  const auto json = scene.to_json();
+  SAKURA_CHECK(json.at("entities")[0].at("mesh").at("indices").size() == 3U);
+  SAKURA_CHECK(json.at("entities")[0].at("material").at("roughness") == 0.25F);
+  SAKURA_CHECK(json.at("entities")[0].at("camera").at("active") == false);
+  Scene loaded = Scene::from_json(json);
+  const auto restored = static_cast<Entity>(entt::to_integral(entity));
+  SAKURA_CHECK(!loaded.get_component<MeshComponent>(restored).visible);
+  SAKURA_CHECK(near(loaded.get_component<MaterialComponent>(restored).metallic, 0.75F));
+  SAKURA_CHECK(near(loaded.get_component<CameraComponent>(restored).far_plane, 50.0F));
+
+  auto bad_index = json;
+  bad_index["entities"][0]["mesh"]["indices"][0] = 99;
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_index); }));
+  auto bad_material = json;
+  bad_material["entities"][0]["material"]["roughness"] = 2.0F;
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_material); }));
+  auto bad_camera = json;
+  bad_camera["entities"][0]["camera"]["near_plane"] = -1.0F;
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_camera); }));
+
+  sakura::scene::Prefab prefab(std::move(scene), entity);
+  sakura::scene::PrefabLibrary library;
+  library.add("render", std::move(prefab));
+  Scene target("Render prefab target");
+  const auto instance = library.instantiate(target, "render");
+  SAKURA_CHECK(target.valid(instance));
+  SAKURA_CHECK(target.get_component<MeshComponent>(instance).vertices.size() == 3U);
+  SAKURA_CHECK(target.get_component<MaterialComponent>(instance).double_sided);
+  SAKURA_CHECK(!target.get_component<CameraComponent>(instance).active);
+  target.get_component<MeshComponent>(instance).vertices[0].position.x = 9.0F;
+  SAKURA_CHECK(library.get("render").scene().get_component<MeshComponent>(entity).vertices[0].position.x != 9.0F);
+}
+
 void unsupported_components_are_not_dropped() {
   Scene scene("Custom component");
   const auto entity = scene.create_entity();
@@ -334,6 +399,8 @@ int main() {
   sakura::testing::run_test("scene prefab failure rollback", prefab_cycles_and_failures_roll_back, failures);
   sakura::testing::run_test("scene invalid JSON", invalid_json_is_rejected, failures);
   sakura::testing::run_test("scene audio component JSON", audio_components_json_roundtrip, failures);
+  sakura::testing::run_test("scene render component JSON and prefab", render_components_json_and_prefab,
+                            failures);
   sakura::testing::run_test("scene unsupported components", unsupported_components_are_not_dropped, failures);
   return failures == 0 ? 0 : 1;
 }

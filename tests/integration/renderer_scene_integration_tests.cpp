@@ -20,7 +20,6 @@ using sakura::scene::CameraComponent;
 using sakura::scene::MaterialComponent;
 using sakura::scene::MeshComponent;
 using sakura::scene::Scene;
-using sakura::scene::SceneError;
 using sakura::scene::Transform;
 
 bool near(float actual, float expected, float tolerance = 0.0002F) {
@@ -32,16 +31,6 @@ bool renderer_error_from(Function&& function) {
   try {
     std::forward<Function>(function)();
   } catch (const RendererError&) {
-    return true;
-  }
-  return false;
-}
-
-template <typename Function>
-bool scene_error_from(Function&& function) {
-  try {
-    std::forward<Function>(function)();
-  } catch (const SceneError&) {
     return true;
   }
   return false;
@@ -130,8 +119,13 @@ void scene_render_path_and_updates() {
   SAKURA_CHECK(renderer.mesh_count() == 0U);
   SAKURA_CHECK(renderer.material_count() == 0U);
 
-  // Render components remain explicit unsupported JSON data in this milestone.
-  SAKURA_CHECK(scene_error_from([&] { (void)scene.to_json(); }));
+  const auto json = scene.to_json();
+  Scene restored = Scene::from_json(json);
+  const auto restored_mesh = static_cast<sakura::scene::Entity>(entt::to_integral(mesh_entity));
+  const auto restored_camera = static_cast<sakura::scene::Entity>(entt::to_integral(camera_entity));
+  SAKURA_CHECK(restored.get_component<MeshComponent>(restored_mesh).vertices.size() == 3U);
+  SAKURA_CHECK(near(restored.get_component<MaterialComponent>(restored_mesh).base_color.z, 1.0F));
+  SAKURA_CHECK(!restored.get_component<CameraComponent>(restored_camera).active);
 }
 
 void scene_render_options_and_pbr() {

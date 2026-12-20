@@ -106,9 +106,10 @@ class Scene {
   const std::string& name() const noexcept;
   void set_name(std::string name);
 
-  // Current JSON format serializes Name, Transform, Parent references, and
-  // declarative AudioSource/AudioListener data. If another component type is
-  // present, serialization fails instead of dropping it.
+  // Current JSON format serializes Name, Transform, Parent references,
+  // declarative AudioSource/AudioListener data, and in-memory render components.
+  // If another component type is present, serialization fails instead of
+  // dropping it. Asset GUID references and prefab asset files are separate.
   Json to_json() const;
   static Scene from_json(const Json& root);
   void save(const std::filesystem::path& path) const;
@@ -123,7 +124,8 @@ class Scene {
   void track_component() {
     if constexpr (std::is_same_v<T, Name> || std::is_same_v<T, Transform> ||
                   std::is_same_v<T, Parent> || std::is_same_v<T, AudioSource> ||
-                  std::is_same_v<T, AudioListener>) {
+                  std::is_same_v<T, AudioListener> || std::is_same_v<T, MeshComponent> ||
+                  std::is_same_v<T, MaterialComponent> || std::is_same_v<T, CameraComponent>) {
       return;
     } else {
       component_presence_.try_emplace(

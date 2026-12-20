@@ -111,6 +111,23 @@ glm::vec3 parse_vec3(const Json& value, const char* field) {
   return {parse_float(value.at(0), field), parse_float(value.at(1), field), parse_float(value.at(2), field)};
 }
 
+glm::vec2 parse_vec2(const Json& value, const char* field) {
+  require_array(value, field);
+  if (value.size() != 2U) {
+    throw SceneError(std::string(field) + " must have two elements");
+  }
+  return {parse_float(value.at(0), field), parse_float(value.at(1), field)};
+}
+
+glm::vec4 parse_vec4(const Json& value, const char* field) {
+  require_array(value, field);
+  if (value.size() != 4U) {
+    throw SceneError(std::string(field) + " must have four elements");
+  }
+  return {parse_float(value.at(0), field), parse_float(value.at(1), field),
+          parse_float(value.at(2), field), parse_float(value.at(3), field)};
+}
+
 glm::quat parse_quaternion(const Json& value) {
   require_array(value, "transform.rotation");
   if (value.size() != 4U) {
@@ -128,6 +145,22 @@ Json vec3_to_json(const glm::vec3& value) {
   result.push_back(value.x);
   result.push_back(value.y);
   result.push_back(value.z);
+  return result;
+}
+
+Json vec2_to_json(const glm::vec2& value) {
+  Json result = Json::array();
+  result.push_back(value.x);
+  result.push_back(value.y);
+  return result;
+}
+
+Json vec4_to_json(const glm::vec4& value) {
+  Json result = Json::array();
+  result.push_back(value.x);
+  result.push_back(value.y);
+  result.push_back(value.z);
+  result.push_back(value.w);
   return result;
 }
 
@@ -203,6 +236,166 @@ AudioListener parse_audio_listener(const Json& value) {
 
 Json audio_listener_to_json(const AudioListener& listener) {
   return {{"active", listener.active}};
+}
+
+bool finite_vec3(const glm::vec3& value) {
+  return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+
+bool finite_vec4(const glm::vec4& value) {
+  return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z) &&
+         std::isfinite(value.w);
+}
+
+void validate_mesh(const MeshComponent& mesh) {
+  if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3U != 0U) {
+    throw SceneError("mesh requires vertices and a non-empty triangle index list");
+  }
+  for (const RenderVertex& vertex : mesh.vertices) {
+    if (!finite_vec3(vertex.position) || !finite_vec3(vertex.normal) ||
+        !std::isfinite(vertex.uv.x) || !std::isfinite(vertex.uv.y)) {
+      throw SceneError("mesh vertex attributes must be finite");
+    }
+  }
+  for (const std::uint32_t index : mesh.indices) {
+    if (index >= mesh.vertices.size()) {
+      throw SceneError("mesh index is outside the vertex array");
+    }
+  }
+}
+
+void validate_material(const MaterialComponent& material) {
+  if (!finite_vec4(material.base_color) || !finite_vec3(material.emissive) ||
+      !std::isfinite(material.roughness) || !std::isfinite(material.metallic) ||
+      material.base_color.x < 0.0F || material.base_color.y < 0.0F ||
+      material.base_color.z < 0.0F || material.base_color.a < 0.0F ||
+      material.base_color.a > 1.0F || material.emissive.x < 0.0F ||
+      material.emissive.y < 0.0F || material.emissive.z < 0.0F ||
+      material.roughness < 0.0F || material.roughness > 1.0F || material.metallic < 0.0F ||
+      material.metallic > 1.0F) {
+    throw SceneError("material color/PBR values must be finite and in valid ranges");
+  }
+}
+
+void validate_camera(const CameraComponent& camera) {
+  constexpr float pi = 3.14159265358979323846F;
+  if (!std::isfinite(camera.field_of_view_y) || !std::isfinite(camera.aspect_ratio) ||
+      !std::isfinite(camera.near_plane) || !std::isfinite(camera.far_plane) ||
+      camera.field_of_view_y <= 0.0F || camera.field_of_view_y >= pi ||
+      camera.aspect_ratio < 0.0F || camera.near_plane <= 0.0F ||
+      camera.far_plane <= camera.near_plane) {
+    throw SceneError("camera projection values are invalid");
+  }
+}
+
+std::uint32_t parse_index(const Json& value, std::size_t vertex_count) {
+  if (!value.is_number_integer() && !value.is_number_unsigned()) {
+    throw SceneError("mesh indices must be non-negative integers");
+  }
+  std::uint64_t raw = 0;
+  if (value.is_number_unsigned()) {
+    raw = value.get<std::uint64_t>();
+  } else {
+    const auto signed_value = value.get<std::int64_t>();
+    if (signed_value < 0) {
+      throw SceneError("mesh indices must be non-negative integers");
+    }
+    raw = static_cast<std::uint64_t>(signed_value);
+  }
+  if (raw >= vertex_count || raw > std::numeric_limits<std::uint32_t>::max()) {
+    throw SceneError("mesh index is outside the vertex array");
+  }
+  return static_cast<std::uint32_t>(raw);
+}
+
+MeshComponent parse_mesh(const Json& value) {
+  require_object(value, "entity mesh");
+  reject_unknown_fields(value, {"vertices", "indices", "visible"}, "mesh");
+  require_array(value.at("vertices"), "mesh.vertices");
+  require_array(value.at("indices"), "mesh.indices");
+  MeshComponent mesh;
+  mesh.visible = parse_bool(value.at("visible"), "mesh.visible");
+  for (const auto& vertex_json : value.at("vertices")) {
+    require_object(vertex_json, "mesh vertex");
+    reject_unknown_fields(vertex_json, {"position", "normal", "uv"}, "mesh vertex");
+    RenderVertex vertex;
+    vertex.position = parse_vec3(vertex_json.at("position"), "mesh.vertex.position");
+    vertex.normal = parse_vec3(vertex_json.at("normal"), "mesh.vertex.normal");
+    vertex.uv = parse_vec2(vertex_json.at("uv"), "mesh.vertex.uv");
+    mesh.vertices.push_back(vertex);
+  }
+  for (const auto& index : value.at("indices")) {
+    mesh.indices.push_back(parse_index(index, mesh.vertices.size()));
+  }
+  validate_mesh(mesh);
+  return mesh;
+}
+
+Json mesh_to_json(const MeshComponent& mesh) {
+  validate_mesh(mesh);
+  Json vertices = Json::array();
+  for (const RenderVertex& vertex : mesh.vertices) {
+    vertices.push_back({{"position", vec3_to_json(vertex.position)},
+                        {"normal", vec3_to_json(vertex.normal)},
+                        {"uv", vec2_to_json(vertex.uv)}});
+  }
+  Json indices = Json::array();
+  for (const std::uint32_t index : mesh.indices) {
+    indices.push_back(index);
+  }
+  return {{"vertices", std::move(vertices)}, {"indices", std::move(indices)},
+          {"visible", mesh.visible}};
+}
+
+MaterialComponent parse_material(const Json& value) {
+  require_object(value, "entity material");
+  reject_unknown_fields(value,
+                        {"base_color", "emissive", "roughness", "metallic", "double_sided",
+                         "unlit"},
+                        "material");
+  MaterialComponent material;
+  material.base_color = parse_vec4(value.at("base_color"), "material.base_color");
+  material.emissive = parse_vec3(value.at("emissive"), "material.emissive");
+  material.roughness = parse_float(value.at("roughness"), "material.roughness");
+  material.metallic = parse_float(value.at("metallic"), "material.metallic");
+  material.double_sided = parse_bool(value.at("double_sided"), "material.double_sided");
+  material.unlit = parse_bool(value.at("unlit"), "material.unlit");
+  validate_material(material);
+  return material;
+}
+
+Json material_to_json(const MaterialComponent& material) {
+  validate_material(material);
+  return {{"base_color", vec4_to_json(material.base_color)},
+          {"emissive", vec3_to_json(material.emissive)},
+          {"roughness", material.roughness},
+          {"metallic", material.metallic},
+          {"double_sided", material.double_sided},
+          {"unlit", material.unlit}};
+}
+
+CameraComponent parse_camera(const Json& value) {
+  require_object(value, "entity camera");
+  reject_unknown_fields(value,
+                        {"field_of_view_y", "aspect_ratio", "near_plane", "far_plane", "active"},
+                        "camera");
+  CameraComponent camera;
+  camera.field_of_view_y = parse_float(value.at("field_of_view_y"), "camera.field_of_view_y");
+  camera.aspect_ratio = parse_float(value.at("aspect_ratio"), "camera.aspect_ratio");
+  camera.near_plane = parse_float(value.at("near_plane"), "camera.near_plane");
+  camera.far_plane = parse_float(value.at("far_plane"), "camera.far_plane");
+  camera.active = parse_bool(value.at("active"), "camera.active");
+  validate_camera(camera);
+  return camera;
+}
+
+Json camera_to_json(const CameraComponent& camera) {
+  validate_camera(camera);
+  return {{"field_of_view_y", camera.field_of_view_y},
+          {"aspect_ratio", camera.aspect_ratio},
+          {"near_plane", camera.near_plane},
+          {"far_plane", camera.far_plane},
+          {"active", camera.active}};
 }
 
 }  // namespace
@@ -406,6 +599,16 @@ Scene::Json Scene::to_json() const {
       if (const auto* listener = registry_.try_get<AudioListener>(entity); listener != nullptr) {
         item["audio_listener"] = audio_listener_to_json(*listener);
       }
+      if (const auto* mesh = registry_.try_get<MeshComponent>(entity); mesh != nullptr) {
+        item["mesh"] = mesh_to_json(*mesh);
+      }
+      if (const auto* material = registry_.try_get<MaterialComponent>(entity);
+          material != nullptr) {
+        item["material"] = material_to_json(*material);
+      }
+      if (const auto* camera = registry_.try_get<CameraComponent>(entity); camera != nullptr) {
+        item["camera"] = camera_to_json(*camera);
+      }
       root["entities"].push_back(std::move(item));
     }
   }
@@ -439,7 +642,9 @@ Scene Scene::from_json(const Json& root) {
     std::vector<PendingParent> pending_parents;
     for (const auto& item : entity_array) {
       require_object(item, "scene entity");
-      reject_unknown_fields(item, {"id", "name", "transform", "parent", "audio_source", "audio_listener"},
+      reject_unknown_fields(item,
+                            {"id", "name", "transform", "parent", "audio_source", "audio_listener",
+                             "mesh", "material", "camera"},
                             "entity");
       const auto requested = parse_entity_id(item.at("id"));
       if (!seen.insert(entt::to_integral(requested)).second) {
@@ -468,6 +673,15 @@ Scene Scene::from_json(const Json& root) {
       }
       if (item.contains("audio_listener")) {
         scene.add_component<AudioListener>(entity, parse_audio_listener(item.at("audio_listener")));
+      }
+      if (item.contains("mesh")) {
+        scene.add_component<MeshComponent>(entity, parse_mesh(item.at("mesh")));
+      }
+      if (item.contains("material")) {
+        scene.add_component<MaterialComponent>(entity, parse_material(item.at("material")));
+      }
+      if (item.contains("camera")) {
+        scene.add_component<CameraComponent>(entity, parse_camera(item.at("camera")));
       }
       if (item.contains("parent")) {
         pending_parents.push_back({entity, parse_entity_id(item.at("parent"))});

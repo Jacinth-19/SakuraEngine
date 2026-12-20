@@ -153,6 +153,17 @@ Entity PrefabLibrary::instantiate_impl(Scene& target,
     if (source.has_component<AudioListener>(source_entity)) {
       target.add_component<AudioListener>(destination, source.get_component<AudioListener>(source_entity));
     }
+    if (source.has_component<MeshComponent>(source_entity)) {
+      target.add_component<MeshComponent>(destination, source.get_component<MeshComponent>(source_entity));
+    }
+    if (source.has_component<MaterialComponent>(source_entity)) {
+      target.add_component<MaterialComponent>(destination,
+                                               source.get_component<MaterialComponent>(source_entity));
+    }
+    if (source.has_component<CameraComponent>(source_entity)) {
+      target.add_component<CameraComponent>(destination,
+                                             source.get_component<CameraComponent>(source_entity));
+    }
   }
 
   for (const auto source_entity : source.entities()) {

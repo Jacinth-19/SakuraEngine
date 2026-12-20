@@ -58,7 +58,7 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 
 ## Phase 5 — Gameplay systems
 
-**Status: In progress — initial scene, hierarchy/prefab, and Jolt physics slices implemented; remaining systems planned**
+**Status: In progress — scene/component serialization and initial Jolt physics slices implemented; gameplay, advanced physics, and scripting remain planned**
 
 - [x] EnTT entities and validated Name/Transform/Parent component access
 - [x] Versioned JSON scene load/save with stable entity identifiers and parent references
@@ -66,9 +66,10 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 - [x] Parent-child hierarchies with cycle prevention and safe detachment
 - [x] Initial Jolt rigid bodies, shapes, collision masks, fixed stepping, forces and raycasts
 - [x] Explicit scene–physics transform integration test
-- [ ] Prefab asset serialization and full component serialization/asset references
+- [x] Strict JSON codecs for all current audio/render components and deep-copy prefab support
+- [ ] Prefab asset serialization and asset GUID references
 - [ ] Physics constraints, character controllers, contact events and physics serialization
-- [ ] Scripting
+- [ ] Gameplay movement/input systems and Lua scripting
 
 The initial scene and physics slices provide real runtime behavior with tests. Stable entity references, explicit scene bridging, safe lifecycle behavior, and documented limitations are required for the remaining systems.
 
@@ -122,7 +123,7 @@ A subsystem is complete only when all applicable criteria are true:
 ## Known limitations at the current milestone
 
 - The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and declarative audio/render components, Jolt physics, keyframed Transform animation, audio WAV/streaming/mixer/device and audio–Scene bridge slices, and a deterministic CPU software renderer with a Scene bridge.
-- Scene JSON currently serializes Name, Transform, Parent, and declarative AudioSource/AudioListener data; render components, prefab files, arbitrary component codecs, and asset GUID references are not implemented. Unsupported components cause explicit serialization errors rather than silent data loss.
+- Scene JSON currently serializes Name, Transform, Parent, declarative AudioSource/AudioListener data, and current mesh/material/camera components. Prefab asset files, arbitrary future component codecs, texture/asset GUID references, and Scene light serialization are not implemented. Unknown components cause explicit serialization errors rather than silent data loss.
 - The editor currently edits existing Scene entities through a headless controller; entity creation/destruction commands, ImGui widgets, docking, gizmos, asset browsing, editor layouts, and a windowed viewport are not implemented.
 - The software renderer currently handles opaque indexed triangles, clipping/depth testing, nearest/linear textures, simple diffuse/unlit/multi-light/PBR shading, emissive colors, tone mapping, and sRGB output. Alpha blending, shadows, IBL, full PBR, stylized/atmosphere passes, complete post-processing, asset-backed textures, Scene light serialization, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
@@ -137,4 +138,4 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Next vertical slice
 
-The minimal real render/runtime vertical slice is complete: a mesh/camera/material path, a Scene integration test, and explicit validation limits. The current editor-foundation vertical slice is the headless real-Scene command controller with undo/redo and persistent settings; it does not claim a visual editor. The Phase 2 Vulkan/device/swapchain/render-graph follow-up and later-phase work remain separate milestones.
+The minimal real render/runtime vertical slice is complete: a mesh/camera/material path, a Scene integration test, and explicit validation limits. Completed follow-up slices include the headless real-Scene editor command controller, CPU texture/light/PBR/post-processing expansion, and current-component JSON/prefab serialization. The next gameplay slice is input-driven movement or Lua scripting; the Phase 2 Vulkan/device/swapchain/render-graph follow-up and later-phase work remain separate milestones.

@@ -48,14 +48,14 @@ Settings use the existing `core::Configuration` JSON object under `/editor`, wit
 `viewport_width`, `viewport_height`, `grid_enabled`, and `grid_size`. Defaults
 are 1280x720, grid enabled, and grid size 1. `save_settings()` uses the
 Configuration temporary-file/rename path. `save_scene()` uses the versioned
-Scene JSON format. Scenes containing render components currently fail scene
-serialization explicitly because those components do not have codecs yet; this
-is preferable to silently losing them.
+Scene JSON format, including current audio and render component codecs. Unknown
+component types still fail explicitly rather than being silently lost. Texture
+asset GUIDs and prefab asset files are not yet serialized.
 
 ## Validation
 
 The editor unit tests execute real Scene component and hierarchy mutations,
-undo/redo, selection, invalid-input rejection, settings save/load, scene save,
-unsupported render-component errors, and controller lifetime behavior. They do
+undo/redo, selection, invalid-input rejection, settings save/load, scene save/
+load (including render components), and controller lifetime behavior. They do
 not test ImGui widgets, docking, input focus, a native window, or hardware
 rendering. See `TESTING.md` for the executed test inventory.

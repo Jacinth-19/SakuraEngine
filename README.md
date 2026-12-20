@@ -7,7 +7,7 @@ Sakura Engine is an original, modular C++20 game-engine project. Its goal is a c
 Sakura Engine has tested vertical slices for:
 
 - **Core:** application lifecycle, logging, events, input, configuration, platform utilities, and an optional GLFW window backend.
-- **Scene:** EnTT entities, `Name`/`Transform`/`Parent` components, versioned JSON, parent hierarchies, and in-memory nested prefabs.
+- **Scene:** EnTT entities, `Name`/`Transform`/`Parent`, audio and render components, versioned JSON round trips, parent hierarchies, and in-memory nested prefabs with deep component copying.
 - **Physics:** Jolt rigid bodies, shapes, collision masks, fixed stepping, forces, and raycasts.
 - **Animation:** keyframed Transform clips with interpolation, looping, scrubbing, and Scene write-back.
 - **Audio:** incremental WAV streaming, WAV input/output, mono/stereo mixing, resampling, looping, spatialization, and miniaudio playback backends.
@@ -25,7 +25,7 @@ The build and CTest pipeline is part of the foundation. Headless, integration, a
 
 ## Still planned
 
-The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport, prefab asset serialization/full component codecs, skeletal animation/animation graphs, audio editor integration and playable audio examples, scripting, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
+The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport, prefab asset serialization/asset GUID references, skeletal animation/animation graphs, audio editor integration and playable audio examples, scripting, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
 
 No claim in this repository should be read as validation of an unimplemented subsystem or of hardware that was not tested.
 
@@ -50,8 +50,8 @@ The headless option builds and tests the platform-independent core, scene, physi
 | --- | --- | --- |
 | SakuraCore | Lifecycle, logging, events, input, configuration, platform and window abstraction | Foundation implemented; tests in `tests/` |
 | SakuraRenderer | Deterministic software triangle renderer, textures, simple multi-light/PBR shading and post-processing | Initial CPU expansion implemented; Vulkan/OpenGL, shadows, IBL and render graph planned |
-| SakuraRendererScene | Explicit Scene mesh/material/camera-to-renderer bridge | Implemented and tested; render-component JSON planned |
-| SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render components, JSON scenes, hierarchies and in-memory prefabs | Vertical slice implemented; prefab asset serialization and render codecs planned |
+| SakuraRendererScene | Explicit Scene mesh/material/camera-to-renderer bridge | Implemented and tested; render-component JSON round trips |
+| SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render components, JSON scenes, hierarchies and in-memory prefabs | Current component codecs and deep-copy prefabs implemented; prefab assets/GUIDs planned |
 | SakuraEditor | Headless Scene commands, selection, undo/redo and settings; visual editor planned | Initial controller implemented and tested |
 | SakuraPhysics | Jolt rigid bodies, collision masks, fixed stepping and raycasts | Initial implementation and tests; advanced features planned |
 | SakuraAnimation | Keyframed Transform clips, interpolation and Scene playback | Initial implementation and tests; skeletal animation/graphs planned |

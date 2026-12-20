@@ -62,10 +62,11 @@ recycled entity cannot accidentally reuse an old binding. Only one active camera
 is supported. A camera aspect ratio of zero selects the target aspect ratio;
 otherwise the component value is used.
 
-Scene JSON currently has no codecs for these render components. As with other
-unsupported component types, `Scene::to_json()` fails explicitly instead of
-silently dropping them. Mesh/material asset files, GUID references, and render
-component serialization are separate future work.
+Scene JSON has strict version-1 codecs for mesh vertices/indices/visibility,
+material color/PBR fields, and camera projection/active settings. These codecs
+round-trip real render data and reject malformed indices or invalid values.
+Mesh/material asset files, texture GUID references, and Scene light serialization
+remain separate future work.
 
 ## Software render example
 
@@ -89,7 +90,7 @@ unknown-resource errors, numeric directional/point lighting, Reinhard/sRGB
 output, and invalid PBR/light/options values. The Scene bridge integration tests
 exercise real Scene rendering, transform/material/camera updates, visibility,
 active-camera fallback, recycled entity IDs, cleanup, PBR/light options crossing
-the bridge, and unsupported JSON serialization. The example capture was
+the bridge, and render-component JSON round trips. The example capture was
 inspected locally and showed the expected triangle.
 
 No Vulkan/OpenGL renderer or hardware rendering test exists yet. No editor

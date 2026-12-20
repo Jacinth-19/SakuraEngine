@@ -152,12 +152,26 @@ void settings_and_scene_files_are_real() {
   SAKURA_CHECK(restored.valid(entity));
   SAKURA_CHECK(restored.get_component<Name>(entity).value == "Entity");
 
-  Scene render_scene("Render components are not JSON yet");
+  Scene render_scene("Render components roundtrip");
   const Entity render_entity = render_scene.create_entity("Mesh");
   render_scene.add_component<Transform>(render_entity);
-  render_scene.add_component<MeshComponent>(render_entity);
+  MeshComponent mesh;
+  mesh.vertices = {
+      {sakura::scene::RenderVertex{{-0.5F, -0.5F, 0.0F}, {0.0F, 0.0F, 1.0F}, {0.0F, 0.0F}}},
+      {sakura::scene::RenderVertex{{0.5F, -0.5F, 0.0F}, {0.0F, 0.0F, 1.0F}, {1.0F, 0.0F}}},
+      {sakura::scene::RenderVertex{{0.0F, 0.5F, 0.0F}, {0.0F, 0.0F, 1.0F}, {0.5F, 1.0F}}},
+  };
+  mesh.indices = {0U, 1U, 2U};
+  render_scene.add_component<MeshComponent>(render_entity, mesh);
+  render_scene.add_component<MaterialComponent>(render_entity);
+  render_scene.add_component<CameraComponent>(render_entity);
   EditorController render_editor(render_scene);
-  SAKURA_CHECK(editor_error_from([&] { render_editor.save_scene(directory.path() / "bad.json"); }));
+  const auto render_path = directory.path() / "scenes" / "render.sakura.json";
+  render_editor.save_scene(render_path);
+  const auto restored_render = Scene::load(render_path);
+  SAKURA_CHECK(restored_render.get_component<MeshComponent>(render_entity).indices.size() == 3U);
+  SAKURA_CHECK(restored_render.has_component<MaterialComponent>(render_entity));
+  SAKURA_CHECK(restored_render.has_component<CameraComponent>(render_entity));
 }
 
 void stale_entity_history_is_rejected() {
