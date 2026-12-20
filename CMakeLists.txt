@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(SakuraEngine VERSION 0.1.0 LANGUAGES CXX)
+project(SakuraEngine VERSION 0.1.0 LANGUAGES CXX C)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(SAKURA_TOP_LEVEL_DEFAULT ON)
@@ -35,6 +35,7 @@ add_subdirectory(modules/audio_scene)
 add_subdirectory(modules/renderer_scene)
 add_subdirectory(modules/editor)
 add_subdirectory(modules/gameplay)
+add_subdirectory(modules/scripting)
 
 if(SAKURA_BUILD_EXAMPLES)
   add_subdirectory(examples)

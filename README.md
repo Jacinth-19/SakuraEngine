@@ -14,7 +14,8 @@ Sakura Engine has tested vertical slices for:
 - **Audio–Scene bridge:** declarative audio source/listener components, JSON persistence, prefab copying, and explicit mixer/Transform synchronization.
 - **Software rendering:** backend-independent mesh/material/camera/texture resources, deterministic triangle rasterization with clipping and depth testing, nearest/linear sampling, simple multi-light/PBR shading, tone mapping/sRGB output, and an explicit Scene render bridge. The renderer example writes a verified PPM capture; it does not use a GPU or window.
 - **Editor data foundation:** a headless controller edits real Scene entities through selection, transform/hierarchy/component commands, undo/redo, and persistent settings. It is not a visual ImGui editor or windowed viewport.
-- **Gameplay movement:** an input-driven `MovementSystem` updates real Scene transforms with configurable keys, local/world directions, delta clamping, and batch validation. It is not a physics character controller or Lua runtime.
+- **Gameplay movement:** an input-driven `MovementSystem` updates real Scene transforms with configurable keys, local/world directions, delta clamping, and batch validation. It is not a physics character controller.
+- **Lua scripting:** a real Lua 5.4 VM executes source/files and calls functions, with restricted safe libraries and explicit Scene entity/position bindings. It is not a script asset pipeline or hot-reload system.
 
 The build and CTest pipeline is part of the foundation. Headless, integration, and sanitizer tests are verified. Desktop GLFW execution requires a graphical session and platform development packages. **Audible audio hardware playback has not been validated.**
 
@@ -26,7 +27,7 @@ The build and CTest pipeline is part of the foundation. Headless, integration, a
 
 ## Still planned
 
-The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport, prefab asset serialization/asset GUID references, skeletal animation/animation graphs, audio editor integration and playable audio examples, Lua scripting, advanced physics/gameplay systems, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
+The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport, prefab asset serialization/asset GUID references, skeletal animation/animation graphs, audio editor integration and playable audio examples, advanced script lifecycle/asset integration, advanced physics/gameplay systems, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
 
 No claim in this repository should be read as validation of an unimplemented subsystem or of hardware that was not tested.
 
@@ -59,7 +60,7 @@ The headless option builds and tests the platform-independent core, scene, physi
 | SakuraGameplay | Input-driven movement settings and batched Scene Transform updates | Initial controller implemented and tested; physics/scripting integration planned |
 | SakuraAudio | Incremental WAV streaming, WAV I/O, spatial mixing, and miniaudio playback | Streaming/mixer tests pass; hardware playback unverified |
 | SakuraAudioScene | Declarative audio components bound to Scene transforms and a real mixer | Explicit bridge implemented and tested; editor integration planned |
-| SakuraScripting | Lua gameplay API and script lifecycle | Planned |
+| SakuraScripting | Real Lua 5.4 VM, safe libraries, source/file execution and Scene position bindings | Initial runtime implemented and tested; script assets/hot reload planned |
 | SakuraAssetPipeline | Import, GUIDs, caching and dependencies | Planned |
 | SakuraUI / SakuraVFX | Runtime UI and visual effects | Planned |
 | SakuraAI / SakuraNetworking | Gameplay AI and multiplayer foundations | Planned |
@@ -83,6 +84,7 @@ Dependencies flow inward toward SakuraCore. Higher-level systems must not includ
 - [docs/renderer-guidelines.md](docs/renderer-guidelines.md) — software renderer, Scene bridge and validation limits
 - [docs/editor-guidelines.md](docs/editor-guidelines.md) — headless editor commands, lifetime and validation limits
 - [docs/gameplay-guidelines.md](docs/gameplay-guidelines.md) — input-driven movement, ownership and validation limits
+- [docs/scripting-guidelines.md](docs/scripting-guidelines.md) — Lua runtime, Scene bindings and safety limits
 - [docs/media/README.md](docs/media/README.md) — verified project media and provenance
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — dependency provenance and licenses
 

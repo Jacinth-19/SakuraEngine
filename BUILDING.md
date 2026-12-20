@@ -4,7 +4,7 @@
 
 - Git
 - CMake 3.24 or newer
-- A C++20 compiler (GCC 12+, Clang 16+, or an equivalent supported toolchain)
+- A C++20 compiler and C99 compiler (GCC 12+, Clang 16+, or an equivalent supported toolchain)
 - Ninja is recommended, but Makefiles also work
 - Desktop windowing additionally requires the GLFW platform dependencies for your OS
 
@@ -23,7 +23,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-This configuration tests platform-independent core, scene, physics, transform-animation, and audio code. It does not test GLFW, Vulkan, OpenGL, a real window, or physical audio output. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled. Miniaudio is fetched as a pinned playback dependency, and its explicit null backend supports headless callback tests.
+This configuration tests platform-independent core, scene, physics, transform-animation, audio, software rendering, editor, gameplay, and Lua scripting code. It does not test GLFW, Vulkan, OpenGL, a real window, or physical audio output. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled. Miniaudio is fetched as a pinned playback dependency, and its explicit null backend supports headless callback tests. The official Lua 5.4.7 source is built as a private VM with only safe standard libraries opened.
 
 ## Desktop build
 
@@ -63,7 +63,7 @@ ctest --test-dir build-sanitize --output-on-failure
 
 ## Dependencies and offline builds
 
-Dependencies are fetched by CMake FetchContent and pinned in `cmake/SakuraDependencies.cmake`: spdlog, nlohmann/json, EnTT, header-only GLM, Jolt Physics `v5.7.0` for the physics module, miniaudio `0.11.26` for audio playback, and optional GLFW. Jolt is built with RTTI/exceptions enabled for sanitizer compatibility and with its samples, GPU compute, and platform renderer options disabled. Miniaudio uses runtime linking where supported so a headless build does not require platform audio development headers; actual hardware backends still depend on the host system. By default, each build tree keeps its sources and subbuilds under `build/_deps`. After a successful online configure, reusing that same build tree with disconnected mode avoids network access:
+Dependencies are fetched by CMake FetchContent and pinned in `cmake/SakuraDependencies.cmake`: spdlog, nlohmann/json, EnTT, header-only GLM, Jolt Physics `v5.7.0` for the physics module, miniaudio `0.11.26` for audio playback, Lua `v5.4.7` for scripting, and optional GLFW. Jolt is built with RTTI/exceptions enabled for sanitizer compatibility and with its samples, GPU compute, and platform renderer options disabled. Miniaudio uses runtime linking where supported so a headless build does not require platform audio development headers; actual hardware backends still depend on the host system. By default, each build tree keeps its sources and subbuilds under `build/_deps`. After a successful online configure, reusing that same build tree with disconnected mode avoids network access:
 
 ```sh
 cmake -S . -B build -G Ninja \

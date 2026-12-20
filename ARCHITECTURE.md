@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, deterministic software-rendering, headless editor-command, component-serialization, and input-driven gameplay vertical slices; later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, deterministic software-rendering, headless editor-command, component-serialization, input-driven gameplay, and initial Lua scripting vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -21,7 +21,7 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | `SakuraGameplay` | Input-driven MovementSystem settings and batched Scene Transform updates | SakuraCore and SakuraScene; future scripting/gameplay modules |
 | `SakuraAudio` | Incremental WAV streams, buffers, sources, listeners, mixer, spatialization and miniaudio playback | Standard library, GLM and pinned miniaudio |
 | `SakuraAudioScene` | Explicit binding of declarative Scene audio components to Scene transforms and a real audio mixer | SakuraScene and SakuraAudio |
-| `SakuraScripting` | Lua runtime, bindings, script components and reload lifecycle | SakuraCore, SakuraScene and gameplay modules |
+| `SakuraScripting` | Real Lua 5.4 VM, restricted standard libraries, source/file execution and Scene position bindings; script assets/reload planned | SakuraScene; private Lua VM |
 | `SakuraUI` | Runtime controls, layout, fonts, input and events | SakuraCore, SakuraScene, renderer interface |
 | `SakuraVFX` | Particle data, simulation and effects | SakuraCore, SakuraScene, renderer interface |
 | `SakuraAI` | Navigation, behavior trees, state machines and perception | SakuraCore, SakuraScene, SakuraPhysics |
@@ -95,6 +95,18 @@ validation before writing. The system does not own Scene/Input and is not a
 Jolt character controller. Settings are runtime state, not Scene JSON, and
 collision, physics integration, scripting, and playable-game validation remain
 outside this slice. See `docs/gameplay-guidelines.md`.
+
+### Lua scripting
+
+`SakuraScripting` owns a private Lua 5.4.7 VM and exposes source/file execution
+plus global function calls through `ScriptRuntime`. Only base, coroutine, table,
+string, UTF-8, and math libraries are opened; host `io`, `os`, `debug`, and
+`package` libraries are not opened. Explicit bindings provide entity existence,
+entity count, and Transform position get/set using full versioned EnTT IDs.
+Lua errors become `ScriptingError` and restore the stack. The runtime does not
+own its bound Scene and is not thread-safe. Script components, hot reload,
+asset management, and broader gameplay bindings remain future work. See
+`docs/scripting-guidelines.md`.
 
 ### Audio
 

@@ -106,6 +106,64 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(miniaudio)
 
+# Lua is built from the official source tree because upstream does not provide
+# a CMake project. Only the VM and safe standard libraries are compiled; the
+# scripting module opens no os/io/package libraries.
+FetchContent_Declare(
+  lua
+  GIT_REPOSITORY https://github.com/lua/lua.git
+  GIT_TAG v5.4.7
+  GIT_SHALLOW TRUE
+)
+FetchContent_GetProperties(lua)
+if(NOT lua_POPULATED)
+  if(POLICY CMP0169)
+    cmake_policy(PUSH)
+    cmake_policy(SET CMP0169 OLD)
+  endif()
+  FetchContent_Populate(lua)
+  if(POLICY CMP0169)
+    cmake_policy(POP)
+  endif()
+endif()
+set(LUA_CORE_SOURCES
+  ${lua_SOURCE_DIR}/lapi.c
+  ${lua_SOURCE_DIR}/lcode.c
+  ${lua_SOURCE_DIR}/lctype.c
+  ${lua_SOURCE_DIR}/ldebug.c
+  ${lua_SOURCE_DIR}/ldo.c
+  ${lua_SOURCE_DIR}/ldump.c
+  ${lua_SOURCE_DIR}/lfunc.c
+  ${lua_SOURCE_DIR}/lgc.c
+  ${lua_SOURCE_DIR}/llex.c
+  ${lua_SOURCE_DIR}/lmem.c
+  ${lua_SOURCE_DIR}/lobject.c
+  ${lua_SOURCE_DIR}/lopcodes.c
+  ${lua_SOURCE_DIR}/lparser.c
+  ${lua_SOURCE_DIR}/lstate.c
+  ${lua_SOURCE_DIR}/lstring.c
+  ${lua_SOURCE_DIR}/ltable.c
+  ${lua_SOURCE_DIR}/ltm.c
+  ${lua_SOURCE_DIR}/lundump.c
+  ${lua_SOURCE_DIR}/lvm.c
+  ${lua_SOURCE_DIR}/lzio.c
+)
+set(LUA_SAFE_LIB_SOURCES
+  ${lua_SOURCE_DIR}/lauxlib.c
+  ${lua_SOURCE_DIR}/lbaselib.c
+  ${lua_SOURCE_DIR}/lcorolib.c
+  ${lua_SOURCE_DIR}/lmathlib.c
+  ${lua_SOURCE_DIR}/lstrlib.c
+  ${lua_SOURCE_DIR}/ltablib.c
+  ${lua_SOURCE_DIR}/lutf8lib.c
+)
+add_library(sakura_lua STATIC ${LUA_CORE_SOURCES} ${LUA_SAFE_LIB_SOURCES})
+target_include_directories(sakura_lua PUBLIC ${lua_SOURCE_DIR})
+target_compile_features(sakura_lua PUBLIC c_std_99)
+if(UNIX)
+  target_link_libraries(sakura_lua PUBLIC m)
+endif()
+
 if(SAKURA_ENABLE_WINDOWING)
   set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
