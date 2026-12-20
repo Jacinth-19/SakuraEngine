@@ -103,6 +103,12 @@ target_include_directories(sakura_editor_unit_tests PRIVATE ${CMAKE_CURRENT_SOUR
 sakura_configure_target(sakura_editor_unit_tests)
 add_test(NAME editor_unit COMMAND sakura_editor_unit_tests)
 
+add_executable(sakura_animation_editor_unit_tests unit/animation_editor_tests.cpp)
+target_link_libraries(sakura_animation_editor_unit_tests PRIVATE Sakura::Editor)
+target_include_directories(sakura_animation_editor_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+sakura_configure_target(sakura_animation_editor_unit_tests)
+add_test(NAME animation_editor_unit COMMAND sakura_animation_editor_unit_tests)
+
 add_executable(sakura_gameplay_unit_tests unit/gameplay_tests.cpp)
 target_link_libraries(sakura_gameplay_unit_tests PRIVATE Sakura::Gameplay)
 target_include_directories(sakura_gameplay_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

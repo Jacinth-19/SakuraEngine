@@ -7,6 +7,9 @@ It edits a caller-owned `SakuraScene` directly; it does not maintain a parallel
 editor scene. The controller supports selection, names, transforms, parent
 relationships, mesh visibility, materials, cameras, undo/redo, viewport/grid
 settings, and saving through the existing Scene and Configuration formats.
+A separate `AnimationEditor` provides headless, undoable in-memory Transform
+clip authoring and real Scene pose previews; see
+[animation-editor-guidelines.md](animation-editor-guidelines.md).
 
 This is **not yet a visual editor**. Dear ImGui docking, a windowed scene
 viewport, gizmos, an asset browser, editor-specific scene serialization, and
@@ -56,6 +59,8 @@ asset GUIDs and prefab asset files are not yet serialized.
 
 The editor unit tests execute real Scene component and hierarchy mutations,
 undo/redo, selection, invalid-input rejection, settings save/load, scene save/
-load (including render components), and controller lifetime behavior. They do
-not test ImGui widgets, docking, input focus, a native window, or hardware
-rendering. See `TESTING.md` for the executed test inventory.
+load (including render components), and controller lifetime behavior. The
+separate animation-editor tests cover clip/keyframe commands, history, preview,
+and runtime interoperability. They do not test ImGui widgets, docking, input
+focus, a native window, visual timelines, or hardware rendering. See
+`TESTING.md` for the executed test inventory.

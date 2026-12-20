@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, deterministic software-rendering, headless editor-command, component-serialization, input-driven gameplay, initial Lua scripting, and deterministic CPU VFX vertical slices; later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, deterministic software-rendering, headless editor-command, component-serialization, input-driven gameplay, initial Lua scripting, deterministic CPU VFX, and headless Transform-animation editing vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -27,7 +27,7 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | `SakuraAI` | Navigation, behavior trees, state machines and perception | SakuraCore, SakuraScene, SakuraPhysics |
 | `SakuraNetworking` | Transport, sessions, replication, RPC and interpolation | SakuraCore, SakuraScene |
 | `SakuraAssetPipeline` | Importers, asset database, GUIDs, cache and dependency graph | SakuraCore; importer libraries |
-| `SakuraEditor` | Headless Scene editing commands, selection, undo/redo and persistent settings; visual editor remains planned | SakuraCore and SakuraScene; future Dear ImGui UI |
+| `SakuraEditor` | Headless Scene commands plus undoable in-memory Transform-clip authoring and Scene pose previews; visual editor remains planned | SakuraCore, SakuraScene, SakuraAnimation; future Dear ImGui UI |
 | `SakuraBuild` | Project validation, packaging and deployment | Engine modules and platform tooling |
 
 The table describes intended ownership. It does not imply that planned modules already exist.
@@ -36,7 +36,7 @@ The table describes intended ownership. It does not imply that planned modules a
 
 1. Lower-level modules never depend on higher-level modules.
 2. Core interfaces use standard C++ types where practical; backend-specific types stay behind interfaces.
-3. Editor code edits real runtime data through engine APIs. It does not maintain a parallel, disconnected model.
+3. Scene editor commands edit real runtime data through engine APIs. `AnimationEditor` explicitly owns runtime-compatible clip values; it does not maintain a disconnected Scene model.
 4. Rendering and platform backends are selected at composition time, not scattered throughout gameplay code.
 5. Serialization formats are versioned. Unknown or malformed data produces a clear error rather than silent data loss.
 6. Public APIs document ownership, thread safety, and lifetime requirements.
@@ -82,7 +82,7 @@ Current limitations are no constraints, character controllers, physics serializa
 
 ### Transform animation
 
-`SakuraAnimation` provides validated keyframe clips and a `TransformAnimator` that writes sampled position, rotation, and scale into real Scene components. Optional tracks preserve unspecified channels. Playback supports looping, non-looping completion, scrubbing, shortest-path quaternion interpolation, and batch updates. Full EnTT identifiers are required so recycled entity versions cannot be confused. The animator does not own the Scene and is not thread-safe.
+`SakuraAnimation` provides validated keyframe clips and a `TransformAnimator` that writes sampled position, rotation, and scale into real Scene components. Optional tracks preserve unspecified channels. Playback supports looping, non-looping completion, scrubbing, shortest-path quaternion interpolation, and batch updates. Full EnTT identifiers are required so recycled entity versions cannot be confused. The animator does not own the Scene and is not thread-safe. `SakuraEditor::AnimationEditor` provides validated in-memory clip/keyframe authoring, undo/redo, and real Scene pose previews; it does not provide clip files, skeletal authoring, or a visual timeline. See `docs/animation-editor-guidelines.md`.
 
 The CPU `SkeletalMesh` slice evaluates parent bone hierarchies, inverse bind matrices, normalized weighted vertices, positions, and inverse-transpose normals with validation and rollback. `SkeletalAnimator` plays validated named bone TRS clips on explicitly bound meshes with looping, completion, scrubbing, and fallback-pose preservation. `SkeletalClipBlender` provides weighted TRS crossfades, `SkeletalRetargeter` copies clips through explicit one-to-one bone-name maps, and `AnimationGraph` provides timed linear transitions with looping/completion handling. The animator and graph remain standalone rather than Scene-driven controllers; `SkeletalMeshComponent` provides an explicit CPU renderer bridge through `SakuraRendererScene`. Clip files, automatic retargeting/axis conversion, root motion, a visual animation editor, and skeletal Scene/prefab codecs remain unimplemented. See `docs/animation-guidelines.md` for the exact contract and validation scope.
 
@@ -127,7 +127,7 @@ asset management, and broader gameplay bindings remain future work. See
 
 The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current JSON codecs cover `Name`, `Transform`, optional `Parent` references, declarative `AudioSource`/`AudioListener` data, and in-memory `MeshComponent`/`MaterialComponent`/`CameraComponent` data; scenes containing other component types fail serialization explicitly rather than losing data. In-memory prefabs support deep component copying, including audio and render components, nested instantiation, cycle detection, and rollback; prefab asset files and asset GUID references are not yet implemented. Audio clip paths remain string references until the asset pipeline implements GUIDs and resolution. Physics, animation, audio, rendering, UI, and scripting consume scene interfaces rather than duplicating scene state.
 
-The planned Vulkan/OpenGL backends, render graph, shadows, IBL, stylized/atmosphere passes, asset-backed textures, Scene light serialization, quality presets, and hardware presentation are not implemented by the CPU slice; its textures and simple PBR/post-processing are reference features only. `SakuraEditor` currently provides a headless controller that edits real Scene data through undoable commands and persists real settings; it is not an ImGui application and has no windowed viewport, docking, gizmos, or asset browser. See `docs/editor-guidelines.md` and `docs/scene-guidelines.md` for the current contracts and limitations.
+The planned Vulkan/OpenGL backends, render graph, shadows, IBL, stylized/atmosphere passes, asset-backed textures, Scene light serialization, quality presets, and hardware presentation are not implemented by the CPU slice; its textures and simple PBR/post-processing are reference features only. `SakuraEditor` currently provides a headless controller that edits real Scene data through undoable commands and persists real settings, plus a separate headless Transform-clip animation editor with undoable keyframe commands and Scene pose previews. Neither is an ImGui application and neither has a windowed viewport, docking, gizmos, visual timeline, or asset browser. See `docs/editor-guidelines.md`, `docs/animation-editor-guidelines.md`, and `docs/scene-guidelines.md` for the current contracts and limitations.
 
 ## 6. Architecture decision records
 
