@@ -131,10 +131,14 @@ void open_safe_library(lua_State* state, const char* name, lua_CFunction open_fu
 }
 
 void open_safe_libraries(lua_State* state) {
-  // Deliberately do not open io, os, debug, or package. Scripts can use the
-  // deterministic language/base/math/table/string/utf8/coroutine libraries and
-  // the explicit Sakura bindings, but not host file/system APIs.
+  // Deliberately do not open io, os, debug, or package. luaopen_base also
+  // installs file-loading helpers, so remove those explicitly: merely omitting
+  // io/os/package would leave host-file access through dofile/loadfile.
   open_safe_library(state, LUA_GNAME, luaopen_base);
+  lua_pushnil(state);
+  lua_setglobal(state, "dofile");
+  lua_pushnil(state);
+  lua_setglobal(state, "loadfile");
   open_safe_library(state, LUA_COLIBNAME, luaopen_coroutine);
   open_safe_library(state, LUA_TABLIBNAME, luaopen_table);
   open_safe_library(state, LUA_STRLIBNAME, luaopen_string);

@@ -58,7 +58,7 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 
 ## Phase 5 — Gameplay systems
 
-**Status: In progress — scene/component serialization and initial Jolt physics slices implemented; gameplay, advanced physics, and scripting remain planned**
+**Status: In progress — scene/component serialization, initial Jolt physics, input movement, and the initial Lua runtime are implemented; advanced physics and script integration remain planned**
 
 - [x] EnTT entities and validated Name/Transform/Parent component access
 - [x] Versioned JSON scene load/save with stable entity identifiers and parent references

@@ -58,7 +58,8 @@ void lua_execution_and_safe_libraries() {
   ScriptRuntime runtime;
   runtime.execute("value = 40; function add_two() value = value + 2 end");
   runtime.call_void("add_two");
-  runtime.execute("assert(value == 42); assert(os == nil); assert(io == nil); assert(package == nil)");
+  runtime.execute("assert(value == 42); assert(os == nil); assert(io == nil); assert(package == nil); "
+                  "assert(debug == nil); assert(dofile == nil); assert(loadfile == nil)");
   SAKURA_CHECK(scripting_error_from([&] { runtime.execute("this is not valid Lua"); }));
   SAKURA_CHECK(scripting_error_from([&] { runtime.call_void("missing_function"); }));
   // Errors restore the Lua stack, so the same runtime remains usable.
@@ -92,6 +93,18 @@ void scene_bindings_and_files() {
   }
   runtime.execute_file(script);
   SAKURA_CHECK(scene.get_component<Transform>(entity).position.x == 10.0F);
+
+  const auto host_script = directory.path() / "host_side_effect.lua";
+  {
+    std::ofstream output(host_script);
+    output << "host_file_loaded = true\n";
+  }
+  const std::string host_path = "'" + host_script.string() + "'";
+  SAKURA_CHECK(scripting_error_from([&] { runtime.execute("dofile(" + host_path + ")"); }));
+  SAKURA_CHECK(scripting_error_from([&] {
+    runtime.execute("local loader = loadfile(" + host_path + "); loader()");
+  }));
+  runtime.execute("assert(host_file_loaded == nil)");
   SAKURA_CHECK(scripting_error_from([&] { runtime.execute_file(directory.path() / "missing.lua"); }));
   SAKURA_CHECK(scripting_error_from([&] {
     runtime.execute("sakura_set_position(" + id + ", math.huge, 0, 0)");

@@ -10,10 +10,12 @@ failures are reported as `ScriptingError`; the Lua stack is restored after an
 error so the same runtime can be reused.
 
 The VM opens only base, coroutine, table, string, UTF-8, and math libraries. It
-does **not** open `io`, `os`, `debug`, or `package`, so scripts cannot use host
-file/system APIs or load arbitrary packages through this runtime. This is a
-restricted embedding, not a claim of a hardened security sandbox for untrusted
-scripts.
+does **not** open `io`, `os`, `debug`, or `package`. The base library's
+`dofile` and `loadfile` helpers are removed explicitly as well, so scripts
+cannot use host file/system APIs or load arbitrary packages through this
+runtime. `ScriptRuntime::execute_file` is the host-controlled file entry point.
+This is a restricted embedding, not a claim of a hardened security sandbox for
+untrusted scripts.
 
 ## Scene bindings
 
