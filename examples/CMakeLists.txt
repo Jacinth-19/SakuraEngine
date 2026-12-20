@@ -1,0 +1,15 @@
+add_executable(sakura_core_info core_info.cpp)
+target_link_libraries(sakura_core_info PRIVATE Sakura::Core)
+sakura_configure_target(sakura_core_info)
+
+add_executable(sakura_scene_info scene_info.cpp)
+target_link_libraries(sakura_scene_info PRIVATE Sakura::Scene)
+sakura_configure_target(sakura_scene_info)
+
+add_executable(sakura_renderer_demo renderer_demo.cpp)
+target_link_libraries(sakura_renderer_demo PRIVATE Sakura::RendererScene)
+sakura_configure_target(sakura_renderer_demo)
+
+add_executable(sakura_illusion_renderer_demo illusion_renderer_demo.cpp)
+target_link_libraries(sakura_illusion_renderer_demo PRIVATE Sakura::Renderer)
+sakura_configure_target(sakura_illusion_renderer_demo)
