@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -80,6 +81,32 @@ struct RayHit {
   float distance{0.0F};
 };
 
+enum class ContactEventType {
+  Added,
+  Persisted,
+  Removed,
+};
+
+// Body 1/body 2 preserve Jolt's manifold ordering. Sensor flags identify each
+// side independently. Removed events reuse the last known contact geometry;
+// they do not claim to contain a new manifold.
+struct ContactEvent {
+  ContactEventType type{ContactEventType::Added};
+  BodyId body1{invalid_body};
+  BodyId body2{invalid_body};
+  EntityId entity1{invalid_entity};
+  EntityId entity2{invalid_entity};
+  bool sensor1{false};
+  bool sensor2{false};
+  glm::vec3 position{0.0F};
+  glm::vec3 normal{0.0F, 0.0F, 1.0F};
+  float penetration_depth{0.0F};
+
+  bool involves_sensor() const noexcept { return sensor1 || sensor2; }
+};
+
+using ContactEventHandler = std::function<void(const ContactEvent&)>;
+
 class PhysicsError : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
@@ -122,6 +149,12 @@ class World {
   float fixed_timestep() const noexcept;
 
   std::optional<RayHit> cast_ray(const Ray& ray) const;
+
+  // Contact callbacks are queued by Jolt and delivered after each simulation
+  // update. An empty handler disables delivery. Callbacks must not mutate or
+  // recursively step the same World; defer such commands until the callback
+  // returns. Handler exceptions are rethrown after all queued events are tried.
+  void set_contact_event_handler(ContactEventHandler handler);
 
  private:
   class Impl;

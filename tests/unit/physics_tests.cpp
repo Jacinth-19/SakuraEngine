@@ -1,7 +1,9 @@
 #include "sakura/physics/physics.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <future>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -12,6 +14,8 @@ namespace {
 using sakura::physics::BodyDescription;
 using sakura::physics::BodyId;
 using sakura::physics::BodyType;
+using sakura::physics::ContactEvent;
+using sakura::physics::ContactEventType;
 using sakura::physics::PhysicsError;
 using sakura::physics::Ray;
 using sakura::physics::Shape;
@@ -147,6 +151,150 @@ void collision_and_collision_masks() {
   SAKURA_CHECK(filtered.transform(filtered_ball_body).position.y < 0.0F);
 }
 
+void contact_and_sensor_events() {
+  World sensor_world(glm::vec3(0.0F));
+  auto area = body(200, Shape::box(glm::vec3(2.0F)));
+  area.type = BodyType::Static;
+  area.sensor = true;
+  const auto area_id = sensor_world.add_body(area);
+  auto ball = body(201, Shape::sphere(0.5F));
+  const auto ball_id = sensor_world.add_body(ball);
+
+  std::vector<ContactEvent> events;
+  sensor_world.set_contact_event_handler([&](const ContactEvent& event) {
+    events.push_back(event);
+  });
+  sensor_world.step_fixed(1);
+  SAKURA_CHECK(!events.empty());
+  const ContactEvent added = events.front();
+  SAKURA_CHECK(added.type == ContactEventType::Added);
+  SAKURA_CHECK((added.body1 == area_id && added.body2 == ball_id) ||
+               (added.body1 == ball_id && added.body2 == area_id));
+  SAKURA_CHECK((added.entity1 == 200 && added.entity2 == 201) ||
+               (added.entity1 == 201 && added.entity2 == 200));
+  SAKURA_CHECK(added.involves_sensor());
+  SAKURA_CHECK((added.body1 == area_id && added.sensor1) ||
+               (added.body2 == area_id && added.sensor2));
+  SAKURA_CHECK(std::isfinite(added.position.x) && std::isfinite(added.normal.y) &&
+               std::isfinite(added.penetration_depth));
+
+  sensor_world.step_fixed(1);
+  SAKURA_CHECK(std::any_of(events.begin(), events.end(), [](const ContactEvent& event) {
+    return event.type == ContactEventType::Persisted;
+  }));
+
+  Transform moved;
+  moved.position = glm::vec3(10.0F, 0.0F, 0.0F);
+  sensor_world.set_transform(ball_id, moved);
+  sensor_world.step_fixed(1);
+  const auto removed = std::find_if(events.begin(), events.end(), [](const ContactEvent& event) {
+    return event.type == ContactEventType::Removed;
+  });
+  SAKURA_CHECK(removed != events.end());
+  SAKURA_CHECK(removed->involves_sensor());
+  SAKURA_CHECK(removed->body1 == added.body1 && removed->body2 == added.body2);
+  SAKURA_CHECK(removed->entity1 == added.entity1 && removed->entity2 == added.entity2);
+
+  World solid_world(glm::vec3(0.0F));
+  auto floor = body(210, Shape::box(glm::vec3(2.0F)));
+  floor.type = BodyType::Static;
+  const auto floor_id = solid_world.add_body(floor);
+  auto solid_ball = body(211, Shape::sphere(0.5F));
+  solid_ball.position = glm::vec3(2.25F, 0.0F, 0.0F);
+  const auto solid_ball_id = solid_world.add_body(solid_ball);
+  std::vector<ContactEvent> solid_events;
+  solid_world.set_contact_event_handler([&](const ContactEvent& event) {
+    solid_events.push_back(event);
+  });
+  solid_world.step_fixed(1);
+  SAKURA_CHECK(!solid_events.empty());
+  SAKURA_CHECK(solid_events.front().type == ContactEventType::Added);
+  SAKURA_CHECK(!solid_events.front().involves_sensor());
+  SAKURA_CHECK((solid_events.front().body1 == floor_id &&
+                solid_events.front().body2 == solid_ball_id) ||
+               (solid_events.front().body1 == solid_ball_id &&
+                solid_events.front().body2 == floor_id));
+
+  World filtered_world(glm::vec3(0.0F));
+  auto filtered_floor = body(220, Shape::box(glm::vec3(2.0F)));
+  filtered_floor.type = BodyType::Static;
+  filtered_floor.collision_mask = 0;
+  (void)filtered_world.add_body(filtered_floor);
+  auto filtered_ball = body(221, Shape::sphere(0.5F));
+  (void)filtered_world.add_body(filtered_ball);
+  std::size_t filtered_events = 0;
+  filtered_world.set_contact_event_handler([&](const ContactEvent&) { ++filtered_events; });
+  filtered_world.step_fixed(3);
+  SAKURA_CHECK(filtered_events == 0U);
+}
+
+void contact_removal_survives_body_removal() {
+  World world(glm::vec3(0.0F));
+  auto area = body(250, Shape::box(glm::vec3(2.0F)));
+  area.type = BodyType::Static;
+  area.sensor = true;
+  (void)world.add_body(area);
+  auto ball = body(251, Shape::sphere(0.5F));
+  const auto ball_id = world.add_body(ball);
+  std::vector<ContactEvent> events;
+  world.set_contact_event_handler([&](const ContactEvent& event) { events.push_back(event); });
+  world.step_fixed(1);
+  SAKURA_CHECK(!events.empty());
+  SAKURA_CHECK(world.remove_body(ball_id));
+  world.step_fixed(1);
+  SAKURA_CHECK(std::any_of(events.begin(), events.end(), [&](const ContactEvent& event) {
+    return event.type == ContactEventType::Removed &&
+           (event.body1 == ball_id || event.body2 == ball_id);
+  }));
+}
+
+void contact_handler_errors_are_contained() {
+  World world(glm::vec3(0.0F));
+  auto area = body(300, Shape::box(glm::vec3(2.0F)));
+  area.type = BodyType::Static;
+  area.sensor = true;
+  (void)world.add_body(area);
+  auto ball = body(301, Shape::sphere(0.5F));
+  (void)world.add_body(ball);
+
+  std::size_t calls = 0;
+  world.set_contact_event_handler([&](const ContactEvent&) {
+    ++calls;
+    throw std::runtime_error("contact callback failure");
+  });
+  bool callback_threw = false;
+  try {
+    world.step_fixed(1);
+  } catch (const std::runtime_error& error) {
+    callback_threw = std::string(error.what()) == "contact callback failure";
+  }
+  SAKURA_CHECK(callback_threw);
+  SAKURA_CHECK(calls > 0U);
+  world.set_contact_event_handler({});
+  world.step_fixed(1);
+
+  World reentrant_world(glm::vec3(0.0F));
+  auto reentrant_area = body(310, Shape::box(glm::vec3(2.0F)));
+  reentrant_area.type = BodyType::Static;
+  reentrant_area.sensor = true;
+  (void)reentrant_world.add_body(reentrant_area);
+  auto reentrant_ball = body(311, Shape::sphere(0.5F));
+  const auto reentrant_ball_id = reentrant_world.add_body(reentrant_ball);
+  reentrant_world.set_contact_event_handler([&](const ContactEvent&) {
+    reentrant_world.step_fixed(1);
+  });
+  SAKURA_CHECK(physics_error_from([&] { reentrant_world.step_fixed(1); }));
+  reentrant_world.set_contact_event_handler({});
+  reentrant_world.step_fixed(1);
+
+  reentrant_world.set_contact_event_handler([&](const ContactEvent&) {
+    reentrant_world.remove_body(reentrant_ball_id);
+  });
+  SAKURA_CHECK(physics_error_from([&] { reentrant_world.step_fixed(1); }));
+  reentrant_world.set_contact_event_handler({});
+  SAKURA_CHECK(reentrant_world.contains(reentrant_ball_id));
+}
+
 void concurrent_world_lifetimes() {
   std::vector<std::future<void>> jobs;
   for (int worker = 0; worker < 4; ++worker) {
@@ -206,6 +354,11 @@ int main() {
   sakura::testing::run_test("physics raycast and transforms", raycast_and_transforms, failures);
   sakura::testing::run_test("physics collision and masks", collision_and_collision_masks, failures);
   sakura::testing::run_test("physics shapes forces and multiple worlds", shapes_forces_and_multiple_worlds, failures);
+  sakura::testing::run_test("physics contact and sensor events", contact_and_sensor_events, failures);
+  sakura::testing::run_test("physics contact removal survives body removal",
+                            contact_removal_survives_body_removal, failures);
+  sakura::testing::run_test("physics contact handler errors are contained",
+                            contact_handler_errors_are_contained, failures);
   sakura::testing::run_test("physics concurrent world lifetimes", concurrent_world_lifetimes, failures);
   return failures == 0 ? 0 : 1;
 }

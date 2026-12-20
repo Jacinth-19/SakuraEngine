@@ -15,6 +15,8 @@ Implemented body features:
 - force and impulse application to dynamic bodies
 - body/entity lookup, removal, and explicit stale-handle errors
 - nearest-hit raycasts with body/entity mapping, hit position, fraction, and distance
+- added, persisted, and removed contact events for solid and sensor body pairs,
+  including full body/entity IDs, per-side sensor flags, and contact geometry
 
 ## Units and API conventions
 
@@ -30,7 +32,33 @@ Jolt allocator, factory, type registration, temporary allocator, and job-system 
 
 The initial implementation uses Jolt's single-threaded job system. A `World` is not thread-safe. Do not add, remove, step, query, or mutate a world concurrently without external synchronization. Moved-from worlds should only be destroyed or assigned to; use the destination world for further operations.
 
-`step(delta_seconds)` accumulates time and runs 1/60-second updates. `step_fixed(steps)` runs an exact number of fixed updates and is useful for deterministic tests. Zero delta is a no-op; negative or non-finite delta is rejected.
+`step(delta_seconds)` accumulates time and runs 1/60-second updates. `step_fixed(steps)` runs an exact number of fixed updates and is useful for deterministic tests. Zero delta is a no-op; negative or non-finite delta is rejected. Fixed-step time is consumed before contact callbacks run, so a callback exception cannot request the same interval twice.
+
+## Contact and sensor events
+
+`World::set_contact_event_handler` registers one `ContactEventHandler` per world;
+passing an empty handler disables delivery. Jolt's contact listener queues
+`ContactEvent` values during collision detection, and the handler is invoked
+after the simulation update on the calling thread, not while Jolt bodies are
+locked. Events with no registered handler are discarded. Events are manifold
+notifications, so a body pair can produce more than one event in an update.
+
+`ContactEventType` distinguishes `Added`, `Persisted`, and `Removed`. `body1` and
+`body2` preserve Jolt's manifold ordering, while `entity1` and `entity2` contain
+the original full entity IDs. `sensor1` and `sensor2` identify each side;
+`involves_sensor()` reports whether either side is a sensor. Position, normal,
+and penetration depth come from the manifold when contact points are available.
+Removed events reuse the last cached manifold values because Jolt's removal
+callback does not provide a new manifold. A removal can therefore be delivered
+on a later update after `remove_body`; the cache preserves the old IDs. World
+destruction does not emit callbacks.
+
+Callbacks must not mutate or recursively step the same world. Physics mutations
+and recursive stepping are rejected with `PhysicsError`; defer such commands
+until the handler returns. If a handler throws, all queued events are attempted,
+then the first exception is rethrown. Contact filtering still follows collision
+masks and object layers. Sensors produce events without solid collision response;
+this is not a gameplay trigger/asset system or a serialized event format.
 
 ## Scene integration
 
@@ -40,8 +68,8 @@ Automatic transform synchronization, scene component codecs for physics bodies, 
 
 ## Validation and known limitations
 
-Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, lifecycle validation, multiple worlds, concurrent independent-world lifetimes, and scene integration. Normal and ASan/UBSan runs are required before claiming changes.
+Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, lifecycle validation, solid and sensor contact events, persisted/removed delivery, body-removal cache handling, collision-mask event filtering, callback exceptions, reentrant/mutation rejection, multiple worlds, concurrent independent-world lifetimes, and scene integration. Normal and ASan/UBSan runs are required before claiming changes.
 
-Not yet implemented: constraints/joints, character controllers, contact/trigger event callbacks, mesh/height-field/terrain colliders, physics serialization, broad-phase optimization policy, multithreaded job system, deterministic cross-platform simulation guarantees, and automatic scene/prefab synchronization. Sensors are represented in body settings, but trigger event delivery is not yet exposed.
+Not yet implemented: constraints/joints, character controllers, mesh/height-field/terrain colliders, physics serialization, broad-phase optimization policy, multithreaded job system, deterministic cross-platform simulation guarantees, and automatic scene/prefab synchronization. Contact events do not expose contact impulses, subshape IDs, custom validation filters, or persistent event queues.
 
 The current raycast returns the nearest hit and does not yet expose a surface-normal/filter-options API. No hardware-specific physics performance claim is made.

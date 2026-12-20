@@ -18,17 +18,22 @@
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/Shape/SubShapeIDPair.h>
 #include <Jolt/Physics/EPhysicsUpdateError.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace sakura::physics {
 namespace {
@@ -252,10 +257,28 @@ Shape Shape::capsule(float radius, float half_height) {
 
 class World::Impl {
  public:
+  class ContactListenerImpl final : public JPH::ContactListener {
+   public:
+    explicit ContactListenerImpl(Impl& owner) : owner_(owner) {}
+
+    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2,
+                        const JPH::ContactManifold& manifold,
+                        JPH::ContactSettings& settings) noexcept override;
+    void OnContactPersisted(const JPH::Body& body1, const JPH::Body& body2,
+                            const JPH::ContactManifold& manifold,
+                            JPH::ContactSettings& settings) noexcept override;
+    void OnContactRemoved(const JPH::SubShapeIDPair& pair) noexcept override;
+
+   private:
+    Impl& owner_;
+  };
+
   explicit Impl(const glm::vec3& initial_gravity)
       : runtime(acquire_runtime()),
         broad_phase(2),
-        object_vs_broad_phase(broad_phase) {
+        object_vs_broad_phase(broad_phase),
+        physics(),
+        contact_listener(*this) {
     require_finite_vector(initial_gravity, "gravity");
     // The last broad-phase layer is the fallback for groups not explicitly
     // assigned to the first layer. Object-layer pair filtering still applies.
@@ -264,9 +287,12 @@ class World::Impl {
     physics.Init(1024, 64, 1024, 1024, broad_phase, object_vs_broad_phase,
                  object_layer_pair_filter);
     physics.SetGravity(to_vec3(initial_gravity));
+    physics.SetContactListener(&contact_listener);
   }
 
   ~Impl() {
+    physics.SetContactListener(nullptr);
+    pending_events.clear();
     auto& bodies = physics.GetBodyInterface();
     for (const auto& entry : bodies_by_id) {
       const BodyRecord& record = entry.second;
@@ -288,6 +314,20 @@ class World::Impl {
     bool sensor{false};
   };
 
+  ContactEvent make_contact_event(const JPH::Body& body1, const JPH::Body& body2,
+                                  const JPH::ContactManifold& manifold,
+                                  ContactEventType type) const;
+  void record_contact(const JPH::Body& body1, const JPH::Body& body2,
+                      const JPH::ContactManifold& manifold, ContactEventType type);
+  void remove_contact(const JPH::SubShapeIDPair& pair);
+  void capture_exception() noexcept;
+  void dispatch_events();
+  void require_not_dispatching() const {
+    if (dispatching_events) {
+      throw PhysicsError("World cannot be mutated or stepped from a contact callback");
+    }
+  }
+
   BodyRecord& require_body(BodyId id) {
     const auto it = bodies_by_id.find(id);
     if (it == bodies_by_id.end()) {
@@ -305,6 +345,7 @@ class World::Impl {
   }
 
   BodyId add_body(const BodyDescription& description) {
+    require_not_dispatching();
     validate_description(description);
     if (bodies_by_entity.find(description.entity) != bodies_by_entity.end()) {
       throw PhysicsError("entity already has a physics body");
@@ -376,6 +417,7 @@ class World::Impl {
   }
 
   bool remove_body(BodyId id) {
+    require_not_dispatching();
     const auto it = bodies_by_id.find(id);
     if (it == bodies_by_id.end()) {
       return false;
@@ -393,6 +435,7 @@ class World::Impl {
   }
 
   bool remove_entity(EntityId entity) {
+    require_not_dispatching();
     const auto it = bodies_by_entity.find(entity);
     return it != bodies_by_entity.end() && remove_body(it->second);
   }
@@ -406,6 +449,7 @@ class World::Impl {
   }
 
   void set_transform(BodyId id, const Transform& value) {
+    require_not_dispatching();
     require_finite_vector(value.position, "body position");
     const BodyRecord& record = require_body(id);
     physics.GetBodyInterface().SetPositionAndRotation(
@@ -422,6 +466,7 @@ class World::Impl {
   }
 
   void set_linear_velocity(BodyId id, const glm::vec3& velocity) {
+    require_not_dispatching();
     require_finite_vector(velocity, "body linear velocity");
     const BodyRecord& record = require_body(id);
     if (record.type == BodyType::Static) {
@@ -431,6 +476,7 @@ class World::Impl {
   }
 
   void add_force(BodyId id, const glm::vec3& force) {
+    require_not_dispatching();
     require_finite_vector(force, "force");
     const BodyRecord& record = require_body(id);
     if (record.type != BodyType::Dynamic) {
@@ -440,6 +486,7 @@ class World::Impl {
   }
 
   void add_impulse(BodyId id, const glm::vec3& impulse) {
+    require_not_dispatching();
     require_finite_vector(impulse, "impulse");
     const BodyRecord& record = require_body(id);
     if (record.type != BodyType::Dynamic) {
@@ -449,15 +496,26 @@ class World::Impl {
   }
 
   void update_once() {
+    if (dispatching_events) {
+      throw PhysicsError("cannot recursively step a World from a contact callback");
+    }
     const auto error = physics.Update(fixed_timestep, 1, &runtime->temp_allocator,
                                       &runtime->job_system);
+    if (callback_exception) {
+      auto exception = std::exchange(callback_exception, nullptr);
+      pending_events.clear();
+      std::rethrow_exception(exception);
+    }
     if (error != JPH::EPhysicsUpdateError::None) {
+      pending_events.clear();
       throw PhysicsError("Jolt physics update reported error flags " +
                          std::to_string(static_cast<std::uint32_t>(error)));
     }
+    dispatch_events();
   }
 
   void step(float delta_seconds) {
+    require_not_dispatching();
     if (!std::isfinite(delta_seconds) || delta_seconds < 0.0F) {
       throw PhysicsError("delta time must be finite and non-negative");
     }
@@ -466,12 +524,15 @@ class World::Impl {
     }
     accumulator += delta_seconds;
     while (accumulator >= fixed_timestep) {
-      update_once();
+      // Consume the fixed step before callbacks run so an exception cannot
+      // cause the same simulation interval to be requested twice.
       accumulator -= fixed_timestep;
+      update_once();
     }
   }
 
   void step_fixed(std::size_t steps) {
+    require_not_dispatching();
     for (std::size_t i = 0; i < steps; ++i) {
       update_once();
     }
@@ -505,6 +566,12 @@ class World::Impl {
   JPH::ObjectVsBroadPhaseLayerFilterMask object_vs_broad_phase;
   JPH::ObjectLayerPairFilterMask object_layer_pair_filter;
   JPH::PhysicsSystem physics;
+  ContactListenerImpl contact_listener;
+  std::map<JPH::SubShapeIDPair, ContactEvent> contact_cache;
+  std::vector<ContactEvent> pending_events;
+  ContactEventHandler contact_handler;
+  std::exception_ptr callback_exception;
+  bool dispatching_events{false};
   std::unordered_map<BodyId, BodyRecord> bodies_by_id;
   std::unordered_map<EntityId, BodyId> bodies_by_entity;
   std::unordered_map<std::uint32_t, BodyId> bodies_by_jolt;
@@ -512,6 +579,125 @@ class World::Impl {
   float accumulator{0.0F};
   float fixed_timestep{kFixedTimestep};
 };
+
+ContactEvent World::Impl::make_contact_event(const JPH::Body& body1,
+                                             const JPH::Body& body2,
+                                             const JPH::ContactManifold& manifold,
+                                             ContactEventType type) const {
+  const BodyRecord& first = require_body(static_cast<BodyId>(body1.GetUserData()));
+  const BodyRecord& second = require_body(static_cast<BodyId>(body2.GetUserData()));
+  ContactEvent event;
+  event.type = type;
+  event.body1 = first.id;
+  event.body2 = second.id;
+  event.entity1 = first.entity;
+  event.entity2 = second.entity;
+  event.sensor1 = first.sensor;
+  event.sensor2 = second.sensor;
+  if (!manifold.mRelativeContactPointsOn1.empty()) {
+    event.position = from_rvec3(manifold.GetWorldSpaceContactPointOn1(0));
+  }
+  event.normal = from_vec3(manifold.mWorldSpaceNormal);
+  event.penetration_depth = manifold.mPenetrationDepth;
+  if (!finite(event.position) || !finite(event.normal) ||
+      !std::isfinite(event.penetration_depth)) {
+    throw PhysicsError("Jolt returned non-finite contact event data");
+  }
+  return event;
+}
+
+void World::Impl::record_contact(const JPH::Body& body1, const JPH::Body& body2,
+                                 const JPH::ContactManifold& manifold,
+                                 ContactEventType type) {
+  const JPH::SubShapeIDPair pair(body1.GetID(), manifold.mSubShapeID1, body2.GetID(),
+                                 manifold.mSubShapeID2);
+  ContactEvent event = make_contact_event(body1, body2, manifold, type);
+  contact_cache.insert_or_assign(pair, event);
+  pending_events.push_back(event);
+}
+
+void World::Impl::remove_contact(const JPH::SubShapeIDPair& pair) {
+  const auto found = contact_cache.find(pair);
+  if (found == contact_cache.end()) {
+    return;
+  }
+  ContactEvent event = found->second;
+  event.type = ContactEventType::Removed;
+  pending_events.push_back(event);
+  contact_cache.erase(found);
+}
+
+void World::Impl::capture_exception() noexcept {
+  if (!callback_exception) {
+    callback_exception = std::current_exception();
+  }
+}
+
+void World::Impl::dispatch_events() {
+  if (pending_events.empty()) {
+    return;
+  }
+  if (!contact_handler) {
+    pending_events.clear();
+    return;
+  }
+  if (dispatching_events) {
+    throw PhysicsError("reentrant contact event dispatch");
+  }
+
+  ContactEventHandler handler = contact_handler;
+  std::vector<ContactEvent> events;
+  events.swap(pending_events);
+  dispatching_events = true;
+  std::exception_ptr first_exception;
+  try {
+    for (const auto& event : events) {
+      try {
+        handler(event);
+      } catch (...) {
+        if (!first_exception) {
+          first_exception = std::current_exception();
+        }
+      }
+    }
+  } catch (...) {
+    dispatching_events = false;
+    throw;
+  }
+  dispatching_events = false;
+  if (first_exception) {
+    std::rethrow_exception(first_exception);
+  }
+}
+
+void World::Impl::ContactListenerImpl::OnContactAdded(
+    const JPH::Body& body1, const JPH::Body& body2,
+    const JPH::ContactManifold& manifold, JPH::ContactSettings&) noexcept {
+  try {
+    owner_.record_contact(body1, body2, manifold, ContactEventType::Added);
+  } catch (...) {
+    owner_.capture_exception();
+  }
+}
+
+void World::Impl::ContactListenerImpl::OnContactPersisted(
+    const JPH::Body& body1, const JPH::Body& body2,
+    const JPH::ContactManifold& manifold, JPH::ContactSettings&) noexcept {
+  try {
+    owner_.record_contact(body1, body2, manifold, ContactEventType::Persisted);
+  } catch (...) {
+    owner_.capture_exception();
+  }
+}
+
+void World::Impl::ContactListenerImpl::OnContactRemoved(
+    const JPH::SubShapeIDPair& pair) noexcept {
+  try {
+    owner_.remove_contact(pair);
+  } catch (...) {
+    owner_.capture_exception();
+  }
+}
 
 World::World() : World(glm::vec3(0.0F, -9.81F, 0.0F)) {}
 
@@ -582,6 +768,7 @@ void World::add_impulse(BodyId body, const glm::vec3& impulse) {
 }
 
 void World::set_gravity(const glm::vec3& value) {
+  impl_->require_not_dispatching();
   require_finite_vector(value, "gravity");
   impl_->physics.SetGravity(to_vec3(value));
 }
@@ -604,6 +791,10 @@ float World::fixed_timestep() const noexcept {
 
 std::optional<RayHit> World::cast_ray(const Ray& ray) const {
   return impl_->cast_ray(ray);
+}
+
+void World::set_contact_event_handler(ContactEventHandler handler) {
+  impl_->contact_handler = std::move(handler);
 }
 
 }  // namespace sakura::physics
