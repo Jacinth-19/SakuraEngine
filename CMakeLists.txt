@@ -26,11 +26,13 @@ if(SAKURA_BUILD_TESTS)
 endif()
 
 add_subdirectory(modules/core)
+add_subdirectory(modules/renderer)
 add_subdirectory(modules/scene)
 add_subdirectory(modules/animation)
 add_subdirectory(modules/physics)
 add_subdirectory(modules/audio)
 add_subdirectory(modules/audio_scene)
+add_subdirectory(modules/renderer_scene)
 
 if(SAKURA_BUILD_EXAMPLES)
   add_subdirectory(examples)

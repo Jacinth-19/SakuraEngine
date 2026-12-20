@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
@@ -45,6 +47,44 @@ struct AudioSource {
 // are ignored by the audio/scene synchronization bridge.
 struct AudioListener {
   bool active{true};
+};
+
+// In-memory rendering data. These components intentionally do not have JSON
+// codecs yet: Scene::to_json rejects them rather than dropping mesh/camera
+// data. The renderer/scene bridge converts them to renderer resources.
+struct RenderVertex {
+  glm::vec3 position{0.0F};
+  glm::vec3 normal{0.0F, 0.0F, 1.0F};
+  glm::vec2 uv{0.0F};
+
+  bool operator==(const RenderVertex&) const = default;
+};
+
+struct MeshComponent {
+  std::vector<RenderVertex> vertices;
+  std::vector<std::uint32_t> indices;
+  bool visible{true};
+
+  bool operator==(const MeshComponent&) const = default;
+};
+
+struct MaterialComponent {
+  glm::vec4 base_color{0.8F, 0.8F, 0.8F, 1.0F};
+  bool double_sided{false};
+  bool unlit{false};
+
+  bool operator==(const MaterialComponent&) const = default;
+};
+
+struct CameraComponent {
+  float field_of_view_y{1.0471975512F};
+  // Zero selects the render target's aspect ratio automatically.
+  float aspect_ratio{0.0F};
+  float near_plane{0.1F};
+  float far_plane{100.0F};
+  bool active{true};
+
+  bool operator==(const CameraComponent&) const = default;
 };
 
 }  // namespace sakura::scene

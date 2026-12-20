@@ -1,0 +1,47 @@
+#pragma once
+
+#include <cstddef>
+#include <memory>
+
+#include <glm/glm.hpp>
+
+#include "sakura/renderer/renderer.hpp"
+#include "sakura/scene/scene.hpp"
+
+namespace sakura::renderer {
+
+// Explicit consumer bridge between in-memory Scene render components and a
+// real SoftwareRenderer. The renderer must outlive this object. The bridge and
+// Scene are not thread-safe. Mesh/material/camera JSON codecs and GPU backends
+// are separate milestones; this class does not claim editor or hardware
+// presentation integration.
+class SceneRenderer {
+ public:
+  explicit SceneRenderer(SoftwareRenderer& renderer);
+  ~SceneRenderer();
+
+  SceneRenderer(const SceneRenderer&) = delete;
+  SceneRenderer& operator=(const SceneRenderer&) = delete;
+  SceneRenderer(SceneRenderer&&) = delete;
+  SceneRenderer& operator=(SceneRenderer&&) = delete;
+
+  // Reconciles visible MeshComponent entities, their optional MaterialComponent
+  // data, and the active CameraComponent. Mesh entities and active cameras
+  // require a Transform. Full EnTT identifiers are used for bindings.
+  void update(scene::Scene& scene);
+
+  // Updates bindings and renders into target. A zero CameraComponent::aspect_ratio
+  // uses target.width / target.height; otherwise the component value is used.
+  void render(scene::Scene& scene, RenderTarget& target,
+              const glm::vec4& clear_color = glm::vec4(0.0F));
+
+  // Removes only renderer resources owned by this bridge.
+  void clear() noexcept;
+  std::size_t draw_count() const noexcept;
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace sakura::renderer

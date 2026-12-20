@@ -27,9 +27,14 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 
 ## Phase 2 — Graphics foundation
 
-**Status: Planned**
+**Status: In progress — deterministic software renderer and Scene bridge implemented; Vulkan/device/render-graph scope remains planned**
 
-Vulkan instance/device management, feature detection, swapchain, command buffers, descriptors, pipelines, GPU memory, render graph, shader compilation/cache, basic meshes/materials, cameras, synchronization, and basic 3D rendering. OpenGL compatibility will be evaluated only where it provides a real fallback.
+- [x] Backend-independent mesh, material, camera, draw-command, and render-target APIs
+- [x] Deterministic CPU indexed-triangle rasterization with clipping, depth testing, culling, and resource lifetime handling
+- [x] Explicit Scene mesh/material/camera bridge using real entities and transforms
+- [x] Renderer unit tests, Scene integration tests, and a verified headless PPM example
+- [ ] Vulkan instance/device management, feature detection, swapchain, command buffers, descriptors, pipelines, GPU memory, synchronization, and hardware validation
+- [ ] Render graph, shader compilation/cache, and OpenGL compatibility evaluation where a real fallback is available
 
 ## Phase 3 — Editor foundation
 
@@ -108,11 +113,12 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Known limitations at the current milestone
 
-- The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and declarative audio components, Jolt physics, keyframed Transform animation, and audio WAV/streaming/mixer/device and audio–Scene bridge slices.
-- Scene JSON currently serializes Name, Transform, Parent, and declarative AudioSource/AudioListener data; prefab files, arbitrary component codecs, and asset GUID references are not implemented.
+- The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and declarative audio/render components, Jolt physics, keyframed Transform animation, audio WAV/streaming/mixer/device and audio–Scene bridge slices, and a deterministic CPU software renderer with a Scene bridge.
+- Scene JSON currently serializes Name, Transform, Parent, and declarative AudioSource/AudioListener data; render components, prefab files, arbitrary component codecs, and asset GUID references are not implemented. Unsupported components cause explicit serialization errors rather than silent data loss.
+- The software renderer currently handles opaque indexed triangles, simple diffuse/unlit materials, clipping, and depth testing; alpha blending, textures, PBR, lighting expansion, post-processing, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
 - Skeletal animation, animation graphs, clip files, blending, retargeting, and animation editors are not implemented; only keyframed Transform animation is current.
-- No Vulkan/OpenGL renderer, editor, full asset pipeline, audio editor integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
+- No Vulkan/OpenGL renderer, editor, full asset pipeline, audio editor integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet. The implemented renderer is CPU-only.
 - Audio currently covers bounded incremental PCM16/float32 WAV streaming, mono/stereo buffers, PCM16 saving, mixing, spatialization, explicit default/null miniaudio devices, and an explicit Scene synchronization bridge; audible hardware playback remains unverified.
 - Local desktop execution remains unavailable in the headless sandbox; desktop GLFW execution requires a graphical session and platform development dependencies, while bare-metal/hardware validation is still pending.
 - Desktop window creation requires a graphical session and GLFW development dependencies.
@@ -122,4 +128,4 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Next vertical slice
 
-The next vertical slice is a minimal real render/runtime path using the existing scene entities and transforms: a mesh/camera/material path, a scene integration test, and explicit validation limits. Do not jump directly to the full feature list.
+The completed next vertical slice is a minimal real render/runtime path using the existing scene entities and transforms: a mesh/camera/material path, a scene integration test, and explicit validation limits. The following graphics milestone is the Vulkan/device/swapchain/render-graph foundation; do not claim it from the CPU renderer. Editor and later-phase work remain separate milestones.

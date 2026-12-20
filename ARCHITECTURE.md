@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, and audio vertical slices; later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, and deterministic software-rendering vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -13,8 +13,9 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | Module | Responsibilities | Allowed dependencies |
 | --- | --- | --- |
 | `SakuraCore` | Application loop, logging, events, input state, configuration, platform and window abstraction | Standard library; pinned third-party support libraries |
-| `SakuraRenderer` | GPU resources, Vulkan/OpenGL backends, shaders, render graph, materials and passes | SakuraCore |
-| `SakuraScene` | EnTT entities, Name/Transform/Parent and declarative audio components, views, versioned JSON scenes, hierarchies and in-memory prefabs | EnTT, GLM and serialization support |
+| `SakuraRenderer` | Deterministic CPU triangle rasterization, mesh/material/camera resources, render targets and draw commands | GLM; future backend interfaces remain separate |
+| `SakuraRendererScene` | Explicit bridge from in-memory Scene mesh/material/camera components to `SakuraRenderer` | SakuraScene and SakuraRenderer |
+| `SakuraScene` | EnTT entities, Name/Transform/Parent and declarative audio/render components, views, versioned JSON scenes, hierarchies and in-memory prefabs | EnTT, GLM and serialization support |
 | `SakuraPhysics` | Jolt rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces and raycasts | GLM and pinned Jolt Physics; scene integration is an explicit consumer bridge |
 | `SakuraAnimation` | Keyframed Transform clips, interpolation, playback and Scene write-back; skeletal features remain planned | SakuraScene and GLM |
 | `SakuraAudio` | Incremental WAV streams, buffers, sources, listeners, mixer, spatialization and miniaudio playback | Standard library, GLM and pinned miniaudio |
@@ -92,11 +93,13 @@ The current slice does not implement skeletal bones/skinning, clip files, animat
 
 `SakuraAudioScene` is the separate consumer bridge for Scene audio. `SceneAudioSync` binds full EnTT entity IDs to streamed mixer sources, applies source positions and the active listener pose from real `Transform` components, and writes mixer play/pause state back to `AudioSource::playing`. Scene JSON stores clip paths and declarative settings, never runtime stream or mixer handles. Editor integration, a playable audio example, an asset resolver, and audible hardware playback validation remain outside this slice. See `docs/audio-guidelines.md` for the exact contract and limitations.
 
-## 5. Future rendering and scene boundaries
+## 5. Rendering and scene boundaries
 
-The renderer will expose resource and pass interfaces before backend implementation. The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current JSON codecs cover `Name`, `Transform`, optional `Parent` references, and declarative `AudioSource`/`AudioListener` data; scenes containing other component types fail serialization explicitly rather than losing data. In-memory prefabs support deep component copying, including audio components, nested instantiation, cycle detection, and rollback; prefab asset files are not yet implemented. Audio clip paths remain string references until the asset pipeline implements GUIDs and resolution. Physics, animation, audio, UI, and scripting consume scene interfaces rather than duplicating scene state.
+`SakuraRenderer` currently provides a real deterministic CPU backend. It owns copied mesh/material resources, renders indexed triangles with clipping and depth testing into owned color/depth targets, and exposes backend-independent data types. `SakuraRendererScene` explicitly converts visible Scene mesh entities, optional materials, transforms, and one active camera into renderer resources and draw commands. The bridge borrows its renderer, owns and cleans up only its own resource IDs, and uses full versioned entity identifiers. See `docs/renderer-guidelines.md` for the exact contract.
 
-The planned render graph will declare resource usage and synchronize passes. The planned editor will be a client of scene, asset, material, and runtime APIs. These are design constraints for later phases, not implemented renderer or editor features. See `docs/scene-guidelines.md` for the current scene format and limitations.
+The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current JSON codecs cover `Name`, `Transform`, optional `Parent` references, and declarative `AudioSource`/`AudioListener` data; scenes containing other component types, including the new in-memory render components, fail serialization explicitly rather than losing data. In-memory prefabs support deep component copying, including audio and render components, nested instantiation, cycle detection, and rollback; prefab asset files are not yet implemented. Audio clip paths remain string references until the asset pipeline implements GUIDs and resolution. Physics, animation, audio, rendering, UI, and scripting consume scene interfaces rather than duplicating scene state.
+
+The planned Vulkan/OpenGL backends, render graph, textures, PBR, lighting expansion, and hardware presentation are not implemented by the CPU slice. The planned editor will be a client of scene, asset, material, and runtime APIs; no editor viewport or editor integration is claimed. See `docs/scene-guidelines.md` for the current scene format and limitations.
 
 ## 6. Architecture decision records
 
