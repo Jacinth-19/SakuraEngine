@@ -26,6 +26,9 @@ class AudioDevice::Impl {
     if (config.channels != 1 && config.channels != 2) {
       throw AudioError("device channels must be mono or stereo");
     }
+    if (config.backend != AudioBackend::Default && config.backend != AudioBackend::Null) {
+      throw AudioError("unknown audio backend");
+    }
 
     ma_result context_result = MA_SUCCESS;
     if (config.backend == AudioBackend::Null) {

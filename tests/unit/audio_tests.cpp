@@ -169,7 +169,19 @@ void buffer_generation_and_wav_roundtrip() {
   invalid.channels = 3;
   invalid.samples = {0.0F};
   SAKURA_CHECK(audio_error_from([&] { invalid.validate(); }));
+  invalid = AudioBuffer{};
+  invalid.sample_rate = 0;
+  invalid.samples = {0.0F};
+  SAKURA_CHECK(audio_error_from([&] { invalid.validate(); }));
+  invalid = AudioBuffer{};
+  invalid.channels = 2;
+  invalid.samples = {0.0F};
+  SAKURA_CHECK(audio_error_from([&] { invalid.validate(); }));
+  invalid = AudioBuffer{};
+  invalid.samples = {std::numeric_limits<float>::quiet_NaN()};
+  SAKURA_CHECK(audio_error_from([&] { invalid.validate(); }));
   SAKURA_CHECK(audio_error_from([] { (void)AudioBuffer::sine(-1.0F); }));
+  SAKURA_CHECK(audio_error_from([] { (void)AudioBuffer::sine(440.0F, 0.0F); }));
 }
 
 void wav_validation_and_float32() {
@@ -233,6 +245,42 @@ void wav_validation_and_float32() {
                                 make_chunk("data ", float_samples(
                                     {std::numeric_limits<float>::quiet_NaN()}))}),
                      "non_finite_float");
+}
+
+void wav_pcm16_extremes_and_clamping() {
+  const std::uint16_t pcm_values[] = {0x8000U, 0xFFFFU, 0x7FFFU, 0x0000U};
+  Bytes pcm_data;
+  for (const std::uint16_t value : pcm_values) {
+    append_u16(pcm_data, value);
+  }
+  const Bytes pcm_wav = make_riff(
+      {make_chunk("fmt ", make_fmt(1, 1, 8000, 16)), make_chunk("data ", pcm_data)});
+  const auto pcm_path = fixture_path("pcm16_extremes");
+  write_fixture(pcm_path, pcm_wav);
+  const auto loaded_pcm = AudioBuffer::load_wav(pcm_path);
+  std::filesystem::remove(pcm_path);
+  SAKURA_CHECK(loaded_pcm.samples.size() == 4U);
+  SAKURA_CHECK(near(loaded_pcm.samples[0], -1.0F));
+  SAKURA_CHECK(near(loaded_pcm.samples[1], -1.0F / 32768.0F));
+  SAKURA_CHECK(near(loaded_pcm.samples[2], 32767.0F / 32768.0F));
+  SAKURA_CHECK(near(loaded_pcm.samples[3], 0.0F));
+
+  AudioBuffer clipped;
+  clipped.sample_rate = 8000;
+  clipped.channels = 1;
+  clipped.samples = {-2.0F, -1.0F, -0.5F, 0.0F, 0.5F, 1.0F, 2.0F};
+  const auto clipped_path = fixture_path("pcm16_clipping");
+  clipped.save_wav(clipped_path);
+  const auto loaded_clipped = AudioBuffer::load_wav(clipped_path);
+  std::filesystem::remove(clipped_path);
+  SAKURA_CHECK(loaded_clipped.samples.size() == clipped.samples.size());
+  SAKURA_CHECK(near(loaded_clipped.samples[0], -1.0F));
+  SAKURA_CHECK(near(loaded_clipped.samples[1], -1.0F));
+  SAKURA_CHECK(near(loaded_clipped.samples[2], -0.5F));
+  SAKURA_CHECK(near(loaded_clipped.samples[3], 0.0F));
+  SAKURA_CHECK(near(loaded_clipped.samples[4], 0.5F));
+  SAKURA_CHECK(near(loaded_clipped.samples[5], 32767.0F / 32768.0F));
+  SAKURA_CHECK(near(loaded_clipped.samples[6], 32767.0F / 32768.0F));
 }
 
 void mixer_resampling_looping_and_spatialization() {
@@ -303,6 +351,43 @@ void mixer_resampling_looping_and_spatialization() {
   SAKURA_CHECK(spatial.source_playing(distance_source));
 }
 
+void stereo_channels_and_source_lifetime() {
+  AudioBuffer stereo;
+  stereo.sample_rate = 4;
+  stereo.channels = 2;
+  stereo.samples = {1.0F, -1.0F, 0.5F, 0.25F, -1.0F, 1.0F, 0.0F, 0.0F};
+  const AudioBuffer original = stereo;
+  SourceSettings settings;
+  settings.looping = true;
+  settings.rolloff = 0.0F;
+
+  AudioMixer mono(4, 1);
+  const auto mono_source = mono.add_source(stereo, settings);
+  stereo.samples[0] = 99.0F;  // The mixer must own a copy of the source buffer.
+  const auto mono_rendered = mono.render(4);
+  SAKURA_CHECK(mono_rendered.size() == 4U);
+  SAKURA_CHECK(near(mono_rendered[0], 0.0F));
+  SAKURA_CHECK(near(mono_rendered[1], 0.375F));
+  SAKURA_CHECK(near(mono_rendered[2], 0.0F));
+  SAKURA_CHECK(near(mono_rendered[3], 0.0F));
+  SAKURA_CHECK(mono.source_count() == 1U);
+  mono.clear();
+  SAKURA_CHECK(mono.source_count() == 0U);
+  SAKURA_CHECK(!mono.remove_source(mono_source));
+
+  AudioMixer stereo_output(4, 2);
+  SourceSettings right_settings = settings;
+  right_settings.position = glm::vec3(1.0F, 0.0F, 0.0F);
+  (void)stereo_output.add_source(original, right_settings);
+  const auto stereo_rendered = stereo_output.render(4);
+  SAKURA_CHECK(stereo_rendered.size() == 8U);
+  const float expected_right[] = {-1.0F, 0.25F, 1.0F, 0.0F};
+  for (std::size_t frame = 0; frame < 4; ++frame) {
+    SAKURA_CHECK(near(stereo_rendered[frame * 2U], 0.0F));
+    SAKURA_CHECK(near(stereo_rendered[frame * 2U + 1U], expected_right[frame]));
+  }
+}
+
 void listener_transforms_and_deterministic_volume() {
   AudioMixer mixer(4, 2);
   AudioBuffer constant;
@@ -371,6 +456,9 @@ void listener_transforms_and_deterministic_volume() {
 }
 
 void mixer_controls_and_validation() {
+  SAKURA_CHECK(audio_error_from([] { AudioMixer invalid(0, 1); }));
+  SAKURA_CHECK(audio_error_from([] { AudioMixer invalid(4, 3); }));
+
   AudioMixer mixer(4, 1);
   AudioBuffer buffer;
   buffer.sample_rate = 4;
@@ -389,6 +477,10 @@ void mixer_controls_and_validation() {
   SAKURA_CHECK(audio_error_from([&] { mixer.set_master_volume(2.0F); }));
   SAKURA_CHECK(audio_error_from([&] { mixer.set_source_volume(source, -0.1F); }));
   SAKURA_CHECK(audio_error_from([&] { (void)mixer.render(nullptr, 1, 1); }));
+  float output = 0.0F;
+  SAKURA_CHECK(audio_error_from([&] { mixer.render(&output, 1, 3); }));
+  mixer.render(&output, 0, 1);
+  SAKURA_CHECK(near(output, 0.0F));
   SAKURA_CHECK(mixer.remove_source(source));
   SAKURA_CHECK(!mixer.remove_source(source));
   SAKURA_CHECK(audio_error_from([&] { (void)mixer.source_time(source); }));
@@ -397,13 +489,17 @@ void mixer_controls_and_validation() {
 void null_device_runs_real_callback() {
   AudioMixer mixer(8000, 2);
   const auto buffer = AudioBuffer::sine(440.0F, 1.0F, 8000, 2, 0.1F);
-  const auto source = mixer.add_source(buffer);
+  SourceSettings loop_settings;
+  loop_settings.looping = true;
+  const auto source = mixer.add_source(buffer, loop_settings);
   DeviceConfig config;
   config.backend = AudioBackend::Null;
   config.sample_rate = 8000;
   config.channels = 2;
   config.frames_per_buffer = 64;
   AudioDevice device(mixer, config);
+  SAKURA_CHECK(device.sample_rate() == 8000U);
+  SAKURA_CHECK(device.channels() == 2U);
   SAKURA_CHECK(!device.running());
   device.start();
   SAKURA_CHECK(device.running());
@@ -412,6 +508,16 @@ void null_device_runs_real_callback() {
   }
   device.stop();
   SAKURA_CHECK(mixer.source_time(source) > 0.0);
+  SAKURA_CHECK(!device.running());
+
+  const double before_restart = mixer.source_time(source);
+  device.start();
+  SAKURA_CHECK(device.running());
+  for (int attempt = 0; attempt < 200 && mixer.source_time(source) == before_restart; ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  device.stop();
+  SAKURA_CHECK(mixer.source_time(source) != before_restart);
   SAKURA_CHECK(!device.running());
 
   DeviceConfig mismatch = config;
@@ -426,6 +532,13 @@ void null_device_runs_real_callback() {
     AudioDevice invalid{mixer, mismatch};
     (void)invalid;
   }));
+
+  DeviceConfig invalid_backend = config;
+  invalid_backend.backend = static_cast<AudioBackend>(99);
+  SAKURA_CHECK(audio_error_from([&] {
+    AudioDevice invalid{mixer, invalid_backend};
+    (void)invalid;
+  }));
 }
 
 }  // namespace
@@ -436,8 +549,12 @@ int main() {
                             buffer_generation_and_wav_roundtrip, failures);
   sakura::testing::run_test("audio WAV validation and float32", wav_validation_and_float32,
                             failures);
+  sakura::testing::run_test("audio PCM16 extremes and clipping", wav_pcm16_extremes_and_clamping,
+                            failures);
   sakura::testing::run_test("audio mixer resampling looping and spatialization",
                             mixer_resampling_looping_and_spatialization, failures);
+  sakura::testing::run_test("audio stereo channels and source lifetime",
+                            stereo_channels_and_source_lifetime, failures);
   sakura::testing::run_test("audio listener transforms and deterministic volume",
                             listener_transforms_and_deterministic_volume, failures);
   sakura::testing::run_test("audio mixer controls and validation", mixer_controls_and_validation,

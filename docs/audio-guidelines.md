@@ -72,6 +72,12 @@ exceptions into silent output rather than allowing exceptions to cross the C
 callback boundary. `AudioDevice` owns the miniaudio device. The mixer must
 outlive the device: destroy the device before destroying its mixer.
 
-See `tests/unit/audio_tests.cpp` for WAV fixtures, mixer/spatialization checks,
-and the null-device callback test. Hardware playback and platform-specific
-backend behavior still require validation on a machine with audio hardware.
+See `tests/unit/audio_tests.cpp` for WAV fixtures, PCM16 extrema and clipping,
+stereo/channel conversion, mixer/spatialization checks, validation, device
+restart, and the null-device callback test. Hardware playback and
+platform-specific backend behavior still require validation on a machine with
+audio hardware.
+
+The README includes a static waveform preview generated from actual mixer
+output. Its provenance and limitations are recorded in `docs/media/README.md`;
+it is not a screenshot, playable example, or hardware-playback test.
