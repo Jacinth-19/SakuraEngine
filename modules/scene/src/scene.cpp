@@ -273,7 +273,25 @@ void validate_mesh(const MeshComponent& mesh) {
   }
 }
 
+void validate_toon(const ToonSettings& toon) {
+  if (toon.ramp != ToonRamp::TwoStep && toon.ramp != ToonRamp::ThreeStep &&
+      toon.ramp != ToonRamp::FourStep) {
+    throw SceneError("toon ramp mode is invalid");
+  }
+  const auto invalid_color = [](const glm::vec3& value) {
+    return !finite_vec3(value) || value.x < 0.0F || value.y < 0.0F || value.z < 0.0F;
+  };
+  if (invalid_color(toon.shadow_color) || invalid_color(toon.highlight_color) ||
+      invalid_color(toon.specular_color) || invalid_color(toon.rim_color) ||
+      !std::isfinite(toon.specular_strength) || !std::isfinite(toon.rim_strength) ||
+      !std::isfinite(toon.rim_power) || toon.specular_strength < 0.0F ||
+      toon.rim_strength < 0.0F || toon.rim_power <= 0.0F) {
+    throw SceneError("toon colors, strengths, or rim power are invalid");
+  }
+}
+
 void validate_material(const MaterialComponent& material) {
+  validate_toon(material.toon);
   if (!finite_vec4(material.base_color) || !finite_vec3(material.emissive) ||
       !std::isfinite(material.roughness) || !std::isfinite(material.metallic) ||
       material.base_color.x < 0.0F || material.base_color.y < 0.0F ||
@@ -356,11 +374,76 @@ Json mesh_to_json(const MeshComponent& mesh) {
           {"visible", mesh.visible}};
 }
 
+const char* toon_ramp_to_string(ToonRamp ramp) {
+  switch (ramp) {
+    case ToonRamp::TwoStep:
+      return "two_step";
+    case ToonRamp::ThreeStep:
+      return "three_step";
+    case ToonRamp::FourStep:
+      return "four_step";
+  }
+  throw SceneError("unknown toon ramp mode");
+}
+
+ToonRamp parse_toon_ramp(const Json& value) {
+  if (!value.is_string()) {
+    throw SceneError("material.toon.ramp must be a string");
+  }
+  const std::string ramp = value.get<std::string>();
+  if (ramp == "two_step") {
+    return ToonRamp::TwoStep;
+  }
+  if (ramp == "three_step") {
+    return ToonRamp::ThreeStep;
+  }
+  if (ramp == "four_step") {
+    return ToonRamp::FourStep;
+  }
+  throw SceneError("unknown toon ramp mode '" + ramp + "'");
+}
+
+ToonSettings parse_toon(const Json& value) {
+  require_object(value, "material.toon");
+  reject_unknown_fields(value,
+                        {"enabled", "ramp", "shadow_color", "highlight_color",
+                         "specular_strength", "specular_color", "rim_strength", "rim_color",
+                         "rim_power"},
+                        "material.toon");
+  ToonSettings toon;
+  toon.enabled = parse_bool(value.at("enabled"), "material.toon.enabled");
+  toon.ramp = parse_toon_ramp(value.at("ramp"));
+  toon.shadow_color = parse_vec3(value.at("shadow_color"), "material.toon.shadow_color");
+  toon.highlight_color =
+      parse_vec3(value.at("highlight_color"), "material.toon.highlight_color");
+  toon.specular_strength =
+      parse_float(value.at("specular_strength"), "material.toon.specular_strength");
+  toon.specular_color = parse_vec3(value.at("specular_color"), "material.toon.specular_color");
+  toon.rim_strength = parse_float(value.at("rim_strength"), "material.toon.rim_strength");
+  toon.rim_color = parse_vec3(value.at("rim_color"), "material.toon.rim_color");
+  toon.rim_power = parse_float(value.at("rim_power"), "material.toon.rim_power");
+  validate_toon(toon);
+  return toon;
+}
+
+Json toon_to_json(const ToonSettings& toon) {
+  validate_toon(toon);
+  return {{"enabled", toon.enabled},
+          {"ramp", toon_ramp_to_string(toon.ramp)},
+          {"shadow_color", vec3_to_json(toon.shadow_color)},
+          {"highlight_color", vec3_to_json(toon.highlight_color)},
+          {"specular_strength", toon.specular_strength},
+          {"specular_color", vec3_to_json(toon.specular_color)},
+          {"rim_strength", toon.rim_strength},
+          {"rim_color", vec3_to_json(toon.rim_color)},
+          {"rim_power", toon.rim_power}};
+}
+
 MaterialComponent parse_material(const Json& value) {
   require_object(value, "entity material");
   reject_unknown_fields(value,
                         {"base_color", "emissive", "roughness", "metallic", "double_sided",
-                         "unlit"},
+                         "unlit", "toon"},
                         "material");
   MaterialComponent material;
   material.base_color = parse_vec4(value.at("base_color"), "material.base_color");
@@ -369,6 +452,9 @@ MaterialComponent parse_material(const Json& value) {
   material.metallic = parse_float(value.at("metallic"), "material.metallic");
   material.double_sided = parse_bool(value.at("double_sided"), "material.double_sided");
   material.unlit = parse_bool(value.at("unlit"), "material.unlit");
+  if (value.contains("toon")) {
+    material.toon = parse_toon(value.at("toon"));
+  }
   validate_material(material);
   return material;
 }
@@ -380,7 +466,8 @@ Json material_to_json(const MaterialComponent& material) {
           {"roughness", material.roughness},
           {"metallic", material.metallic},
           {"double_sided", material.double_sided},
-          {"unlit", material.unlit}};
+          {"unlit", material.unlit},
+          {"toon", toon_to_json(material.toon)}};
 }
 
 CameraComponent parse_camera(const Json& value) {

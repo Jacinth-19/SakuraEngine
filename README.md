@@ -13,7 +13,7 @@ Sakura Engine has tested vertical slices for:
 - **Animation:** keyframed Transform clips with interpolation, looping, scrubbing, Scene write-back, a tested CPU skeletal bone/inverse-bind/weighted-skinning runtime, named bone-TRS clip playback, weighted crossfades, explicit bone-name retargeting, and timed animation graphs. Automatic retargeting and GPU renderer integration remain planned.
 - **Audio:** incremental WAV streaming, WAV input/output, mono/stereo mixing, resampling, looping, spatialization, and miniaudio playback backends.
 - **Audio–Scene bridge:** declarative audio source/listener components, JSON persistence, prefab copying, and explicit mixer/Transform synchronization.
-- **Software rendering:** backend-independent mesh/material/camera/texture resources, deterministic triangle rasterization with clipping and depth testing, nearest/linear sampling, simple multi-light/PBR shading, tone mapping/sRGB output, and explicit static/CPU-skinned Scene render bridges. The renderer example writes a verified PPM capture; it does not use a GPU or window.
+- **Software rendering:** backend-independent mesh/material/camera/texture resources, deterministic triangle rasterization with clipping and depth testing, nearest/linear sampling, simple multi-light/PBR shading, opt-in original CPU toon ramps/specular/rim lighting, tone mapping/sRGB output, and explicit static/CPU-skinned Scene render bridges. License-reviewed reference-only HLSL snapshots and notices are under `docs/reference/toon/`; they are not a GPU backend. The renderer example writes a verified PPM capture; it does not use a GPU or window.
 - **Editor data foundation:** a headless controller edits real Scene entities through selection, transform/hierarchy/component commands, undo/redo, and persistent settings. A separate headless animation editor authors in-memory Transform clips/keyframes with undo/redo and real Scene pose previews. Neither is a visual ImGui editor or windowed viewport.
 - **Gameplay movement:** an input-driven `MovementSystem` updates real Scene transforms with configurable keys, local/world directions, delta clamping, and batch validation. It is not a physics character controller.
 - **Lua scripting:** a real Lua 5.4 VM executes source/files and calls functions, with restricted libraries, disabled host-file loaders, and explicit Scene entity/position bindings. It is not a script asset pipeline or hot-reload system.
@@ -29,7 +29,7 @@ The build and CTest pipeline is part of the foundation. Headless, integration, a
 
 ## Still planned
 
-The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport and visual animation timelines, skeletal clip authoring, prefab asset serialization/asset GUID references, automatic retargeting/root motion/GPU renderer integration, audio editor integration and playable audio examples, advanced script lifecycle/asset integration, advanced physics joint types/character controllers/gameplay systems, runtime UI, VFX Scene/renderer integration and visual editors, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include advanced joint types or character controllers; declarative Scene physics codecs and the explicit `SakuraPhysicsScene` bridge are implemented, while automatic scene synchronization remains planned. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
+The Vulkan/OpenGL renderer and render graph, outline passes/advanced stylized rendering, visual ImGui editor/docking/viewport and visual animation timelines, skeletal clip authoring, prefab asset serialization/asset GUID references, automatic retargeting/root motion/GPU renderer integration, audio editor integration and playable audio examples, advanced script lifecycle/asset integration, advanced physics joint types/character controllers/gameplay systems, runtime UI, VFX Scene/renderer integration and visual editors, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include advanced joint types or character controllers; declarative Scene physics codecs and the explicit `SakuraPhysicsScene` bridge are implemented, while automatic scene synchronization remains planned. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
 
 No claim in this repository should be read as validation of an unimplemented subsystem or of hardware that was not tested.
 
@@ -53,9 +53,9 @@ The headless option builds and tests the platform-independent core, scene, physi
 | Module | Purpose | Current status |
 | --- | --- | --- |
 | SakuraCore | Lifecycle, logging, events, input, configuration, platform and window abstraction | Foundation implemented; tests in `tests/` |
-| SakuraRenderer | Deterministic software triangle renderer, textures, simple multi-light/PBR shading and post-processing | Initial CPU expansion implemented; Vulkan/OpenGL, shadows, IBL and render graph planned |
+| SakuraRenderer | Deterministic software triangle renderer, textures, simple multi-light/PBR shading, original CPU toon ramps/specular/rim and post-processing | Initial CPU expansion implemented; Vulkan/OpenGL, outlines, shadows, IBL and render graph planned |
 | SakuraRendererScene | Explicit static and CPU-skinned Scene mesh/material/camera-to-renderer bridges | Implemented and tested; skeletal JSON/prefab codecs planned |
-| SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render/physics components, JSON scenes, hierarchies and in-memory prefabs | Current component codecs and deep-copy prefabs implemented; prefab assets/GUIDs planned |
+| SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render/toon/physics components, JSON scenes, hierarchies and in-memory prefabs | Current component codecs and deep-copy prefabs implemented; prefab assets/GUIDs planned |
 | SakuraEditor | Headless Scene commands and Transform-clip/keyframe authoring with undo/redo and Scene previews | Initial controller and animation editor implemented and tested; visual editor planned |
 | SakuraPhysics | Jolt rigid bodies, collision masks, fixed stepping, raycasts, fixed/point constraints, versioned JSON snapshots and contact/sensor events | Initial implementation and tests; advanced joints/character controllers planned |
 | SakuraPhysicsScene | Explicit declarative Scene physics binding and pose/velocity write-back | Implemented and tested; automatic synchronization/advanced physics planned |
@@ -88,6 +88,7 @@ Dependencies flow inward toward SakuraCore. Higher-level systems must not includ
 - [docs/vfx-guidelines.md](docs/vfx-guidelines.md) — deterministic CPU particle runtime and limitations
 - [docs/audio-guidelines.md](docs/audio-guidelines.md) — audio buffers, WAV I/O, mixing and device limits
 - [docs/renderer-guidelines.md](docs/renderer-guidelines.md) — software renderer, Scene bridge and validation limits
+- [docs/reference/toon/README.md](docs/reference/toon/README.md) — pinned, license-reviewed reference-only toon shader sources and notices
 - [docs/editor-guidelines.md](docs/editor-guidelines.md) — headless editor commands, lifetime and validation limits
 - [docs/gameplay-guidelines.md](docs/gameplay-guidelines.md) — input-driven movement, ownership and validation limits
 - [docs/scripting-guidelines.md](docs/scripting-guidelines.md) — Lua runtime, Scene bindings and safety limits

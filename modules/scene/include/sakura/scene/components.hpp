@@ -49,9 +49,9 @@ struct AudioListener {
   bool active{true};
 };
 
-// In-memory rendering data. These components intentionally do not have JSON
-// codecs yet: Scene::to_json rejects them rather than dropping mesh/camera
-// data. The renderer/scene bridge converts them to renderer resources.
+// In-memory rendering data. Scene JSON/prefab codecs preserve these components;
+// the renderer/scene bridge converts them to renderer resources. Skeletal mesh
+// components remain a separate unsupported Scene serialization boundary.
 struct RenderVertex {
   glm::vec3 position{0.0F};
   glm::vec3 normal{0.0F, 0.0F, 1.0F};
@@ -68,6 +68,24 @@ struct MeshComponent {
   bool operator==(const MeshComponent&) const = default;
 };
 
+enum class ToonRamp { TwoStep, ThreeStep, FourStep };
+
+// Declarative counterpart of renderer::ToonSettings. Kept in Scene rather than
+// importing the renderer so Scene remains a lower-level module.
+struct ToonSettings {
+  bool enabled{false};
+  ToonRamp ramp{ToonRamp::ThreeStep};
+  glm::vec3 shadow_color{0.35F, 0.35F, 0.45F};
+  glm::vec3 highlight_color{1.0F};
+  float specular_strength{0.25F};
+  glm::vec3 specular_color{1.0F};
+  float rim_strength{0.0F};
+  glm::vec3 rim_color{1.0F};
+  float rim_power{2.0F};
+
+  bool operator==(const ToonSettings&) const = default;
+};
+
 struct MaterialComponent {
   glm::vec4 base_color{0.8F, 0.8F, 0.8F, 1.0F};
   glm::vec3 emissive{0.0F};
@@ -76,6 +94,7 @@ struct MaterialComponent {
   // Texture asset references/resolution are a later asset-pipeline milestone.
   bool double_sided{false};
   bool unlit{false};
+  ToonSettings toon{};
 
   bool operator==(const MaterialComponent&) const = default;
 };

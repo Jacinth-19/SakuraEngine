@@ -221,6 +221,26 @@ float linear_to_srgb(float value) {
                              : 1.055F * std::pow(value, 1.0F / 2.4F) - 0.055F;
 }
 
+float quantize_toon_ramp(float value, ToonRamp ramp) {
+  int steps = 0;
+  switch (ramp) {
+    case ToonRamp::TwoStep:
+      steps = 2;
+      break;
+    case ToonRamp::ThreeStep:
+      steps = 3;
+      break;
+    case ToonRamp::FourStep:
+      steps = 4;
+      break;
+    default:
+      throw RendererError("toon ramp mode is invalid");
+  }
+  const float scaled = std::clamp(value, 0.0F, 1.0F) * static_cast<float>(steps);
+  const float band = std::min(std::floor(scaled), static_cast<float>(steps - 1));
+  return band / static_cast<float>(steps - 1);
+}
+
 glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_position,
                          glm::vec2 uv, const Material& material, const Texture* texture,
                          const Camera& camera, const RenderOptions& options) {
@@ -250,8 +270,11 @@ glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_positio
   }
 
   const bool legacy_light = options.lights.empty();
+  const bool toon = material.toon.enabled;
   const glm::vec3 ambient = legacy_light ? glm::vec3(0.2F) : options.ambient;
-  glm::vec3 color = base * ambient + material.emissive;
+  glm::vec3 color = toon
+                        ? base * ambient * material.toon.shadow_color + material.emissive
+                        : base * ambient + material.emissive;
   const float shininess = glm::mix(2.0F, 256.0F, 1.0F - material.roughness);
   const float specular_strength = glm::mix(0.04F, 1.0F, material.metallic) *
                                   (1.0F - 0.5F * material.roughness);
@@ -274,15 +297,30 @@ glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_positio
     }
     const float diffuse = std::max(0.0F, glm::dot(n, toward_light));
     glm::vec3 half_vector = toward_light + view;
-    float specular = 0.0F;
-    if (glm::length(half_vector) > 1.0e-8F) {
-      half_vector = glm::normalize(half_vector);
-      specular = std::pow(std::max(0.0F, glm::dot(n, half_vector)), shininess) *
-                 specular_strength;
-    }
     const glm::vec3 light_color = light.color * (light.intensity * attenuation);
-    color += light_color * (base * (diffuse * (1.0F - material.metallic)) +
-                            glm::vec3(specular));
+    if (toon) {
+      float specular = 0.0F;
+      if (glm::length(half_vector) > 1.0e-8F) {
+        half_vector = glm::normalize(half_vector);
+        const float lobe = std::pow(std::max(0.0F, glm::dot(n, half_vector)), shininess);
+        specular = lobe >= 0.5F ? material.toon.specular_strength : 0.0F;
+      }
+      const float ramp = quantize_toon_ramp(diffuse, material.toon.ramp);
+      const glm::vec3 ramp_color =
+          glm::mix(material.toon.shadow_color, material.toon.highlight_color, ramp);
+      color += light_color *
+               (base * ramp_color * (1.0F - material.metallic) +
+                material.toon.specular_color * specular);
+    } else {
+      float specular = 0.0F;
+      if (glm::length(half_vector) > 1.0e-8F) {
+        half_vector = glm::normalize(half_vector);
+        specular = std::pow(std::max(0.0F, glm::dot(n, half_vector)), shininess) *
+                   specular_strength;
+      }
+      color += light_color * (base * (diffuse * (1.0F - material.metallic)) +
+                              glm::vec3(specular));
+    }
   };
 
   if (legacy_light) {
@@ -293,6 +331,11 @@ glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_positio
     for (const Light& light : options.lights) {
       accumulate_light(light);
     }
+  }
+  if (toon && material.toon.rim_strength > 0.0F) {
+    const float facing = std::clamp(glm::dot(n, view), 0.0F, 1.0F);
+    const float rim = std::pow(1.0F - facing, material.toon.rim_power);
+    color += material.toon.rim_color * (material.toon.rim_strength * rim);
   }
   return glm::vec4(color, alpha);
 }
@@ -476,7 +519,22 @@ void Texture::validate() const {
   }
 }
 
+void ToonSettings::validate() const {
+  if (ramp != ToonRamp::TwoStep && ramp != ToonRamp::ThreeStep && ramp != ToonRamp::FourStep) {
+    throw RendererError("toon ramp mode is invalid");
+  }
+  if (!finite(shadow_color) || !finite(highlight_color) || !finite(specular_color) ||
+      !finite(rim_color) || !nonnegative(shadow_color) || !nonnegative(highlight_color) ||
+      !nonnegative(specular_color) || !nonnegative(rim_color) ||
+      !std::isfinite(specular_strength) || !std::isfinite(rim_strength) ||
+      !std::isfinite(rim_power) || specular_strength < 0.0F || rim_strength < 0.0F ||
+      rim_power <= 0.0F) {
+    throw RendererError("toon colors, strengths, or rim power are invalid");
+  }
+}
+
 void Material::validate() const {
+  toon.validate();
   if (!finite(base_color) || !finite(emissive) || !std::isfinite(roughness) ||
       !std::isfinite(metallic) || base_color.x < 0.0F || base_color.y < 0.0F ||
       base_color.z < 0.0F || base_color.a < 0.0F || base_color.a > 1.0F ||

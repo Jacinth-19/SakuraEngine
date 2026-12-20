@@ -65,6 +65,13 @@ vertex array), and `visible` (boolean). The index count must be non-empty and
 divisible by three. `material` contains finite `base_color` `[r,g,b,a]` with
 non-negative RGB and alpha in `[0,1]`, non-negative `emissive` `[r,g,b]`,
 `roughness` and `metallic` in `[0,1]`, and `double_sided`/`unlit` booleans.
+The optional `toon` object contains `enabled`, `ramp` (`two_step`, `three_step`,
+or `four_step`), non-negative `shadow_color`/`highlight_color` multipliers,
+non-negative `specular_strength` and `specular_color`, non-negative `rim_strength`
+and `rim_color`, and positive `rim_power`. When present, all toon fields are
+required and unknown fields are rejected; older version-1 material objects without
+`toon` use the default disabled style. `unlit` bypasses toon lighting.
+
 `camera` contains finite `field_of_view_y` in `(0, pi)`, non-negative
 `aspect_ratio` (zero means automatic), positive `near_plane`, a larger
 `far_plane`, and an `active` boolean.
@@ -92,8 +99,9 @@ warm-start state are not serialized.
 
 All current component types—`Name`, `Transform`, `Parent`, `AudioSource`,
 `AudioListener`, `MeshComponent`, `MaterialComponent`, `CameraComponent`,
-`RigidBodyComponent`, and `PhysicsConstraintComponent`—have JSON codecs. If any other component type is present, `to_json` and `save` throw
-`SceneError` rather than silently dropping it. Removing the unsupported component
+`RigidBodyComponent`, and `PhysicsConstraintComponent`—have JSON codecs. If any
+other component type is present, `to_json` and `save` throw `SceneError` rather
+than silently dropping it. Removing the unsupported component
 makes the scene serializable again. In particular, the animation module's
 `SkeletalMeshComponent` is intentionally unsupported by the current JSON and
 prefab paths; the CPU renderer bridge does not change that boundary. Custom
@@ -101,8 +109,8 @@ component codecs must be designed and tested before adding them to the format.
 Texture asset references and asset GUID resolution are not part of these codecs
 yet.
 
-`sakura::physics::ScenePhysicsSync` (module `SakuraPhysicsScene`) is the explicit runtime bridge for these
-components. Call `update(scene)` to reconcile Scene bodies/constraints with a
+`sakura::physics::ScenePhysicsSync` (module `SakuraPhysicsScene`) is the explicit
+runtime bridge for these components. Call `update(scene)` to reconcile Scene bodies/constraints with a
 real `physics::World`, step that world separately, and call `write_back(scene)`
 to copy simulated positions, rotations, and linear/angular velocities into the
 Scene. The bridge preserves Transform scale and owns only its bindings. It does
@@ -122,5 +130,7 @@ Tests cover entity creation/destruction, component validation, JSON round trips
 unsupported components, hierarchy cycles/detachment, nested prefab instantiation
 and deep component copying, prefab failure rollback, and real file save/load/
 reload. Physics JSON/prefab reference remapping and the explicit physics bridge
-are covered by `physics_scene_bridge_integration`; renderer, editor, prefab asset
-serialization, and audio have separate tests and explicit bridge boundaries.
+are covered by `physics_scene_bridge_integration`; toon material JSON/prefab
+copying and renderer forwarding are covered by the renderer tests. Renderer,
+editor, prefab asset serialization, and audio have separate tests and explicit
+bridge boundaries.

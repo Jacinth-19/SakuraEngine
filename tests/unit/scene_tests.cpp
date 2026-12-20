@@ -17,6 +17,7 @@ using sakura::scene::MeshComponent;
 using sakura::scene::Name;
 using sakura::scene::Scene;
 using sakura::scene::SceneError;
+using sakura::scene::ToonRamp;
 using sakura::scene::Transform;
 
 struct CustomComponent {
@@ -334,6 +335,15 @@ void render_components_json_and_prefab() {
   material.metallic = 0.75F;
   material.double_sided = true;
   material.unlit = true;
+  material.toon.enabled = true;
+  material.toon.ramp = ToonRamp::FourStep;
+  material.toon.shadow_color = {0.1F, 0.2F, 0.3F};
+  material.toon.highlight_color = {0.8F, 0.9F, 1.0F};
+  material.toon.specular_strength = 0.4F;
+  material.toon.specular_color = {1.0F, 0.5F, 0.25F};
+  material.toon.rim_strength = 0.3F;
+  material.toon.rim_color = {0.2F, 0.4F, 0.6F};
+  material.toon.rim_power = 3.0F;
   scene.add_component<MaterialComponent>(entity, material);
   CameraComponent camera;
   camera.field_of_view_y = 1.2F;
@@ -346,12 +356,20 @@ void render_components_json_and_prefab() {
   const auto json = scene.to_json();
   SAKURA_CHECK(json.at("entities")[0].at("mesh").at("indices").size() == 3U);
   SAKURA_CHECK(json.at("entities")[0].at("material").at("roughness") == 0.25F);
+  SAKURA_CHECK(json.at("entities")[0].at("material").at("toon").at("ramp") == "four_step");
   SAKURA_CHECK(json.at("entities")[0].at("camera").at("active") == false);
   Scene loaded = Scene::from_json(json);
   const auto restored = static_cast<Entity>(entt::to_integral(entity));
   SAKURA_CHECK(!loaded.get_component<MeshComponent>(restored).visible);
   SAKURA_CHECK(near(loaded.get_component<MaterialComponent>(restored).metallic, 0.75F));
+  SAKURA_CHECK(loaded.get_component<MaterialComponent>(restored).toon.ramp == ToonRamp::FourStep);
+  SAKURA_CHECK(near(loaded.get_component<MaterialComponent>(restored).toon.rim_power, 3.0F));
   SAKURA_CHECK(near(loaded.get_component<CameraComponent>(restored).far_plane, 50.0F));
+
+  auto legacy_material = json;
+  legacy_material["entities"][0]["material"].erase("toon");
+  Scene legacy_loaded = Scene::from_json(legacy_material);
+  SAKURA_CHECK(!legacy_loaded.get_component<MaterialComponent>(restored).toon.enabled);
 
   auto bad_index = json;
   bad_index["entities"][0]["mesh"]["indices"][0] = 99;
@@ -359,6 +377,9 @@ void render_components_json_and_prefab() {
   auto bad_material = json;
   bad_material["entities"][0]["material"]["roughness"] = 2.0F;
   SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_material); }));
+  auto bad_toon = json;
+  bad_toon["entities"][0]["material"]["toon"]["ramp"] = "invalid";
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_toon); }));
   auto bad_camera = json;
   bad_camera["entities"][0]["camera"]["near_plane"] = -1.0F;
   SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_camera); }));
@@ -371,6 +392,8 @@ void render_components_json_and_prefab() {
   SAKURA_CHECK(target.valid(instance));
   SAKURA_CHECK(target.get_component<MeshComponent>(instance).vertices.size() == 3U);
   SAKURA_CHECK(target.get_component<MaterialComponent>(instance).double_sided);
+  SAKURA_CHECK(target.get_component<MaterialComponent>(instance).toon.enabled);
+  SAKURA_CHECK(target.get_component<MaterialComponent>(instance).toon.ramp == ToonRamp::FourStep);
   SAKURA_CHECK(!target.get_component<CameraComponent>(instance).active);
   target.get_component<MeshComponent>(instance).vertices[0].position.x = 9.0F;
   SAKURA_CHECK(library.get("render").scene().get_component<MeshComponent>(entity).vertices[0].position.x != 9.0F);

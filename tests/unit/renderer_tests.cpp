@@ -23,6 +23,7 @@ using sakura::renderer::RenderTarget;
 using sakura::renderer::RendererError;
 using sakura::renderer::SoftwareRenderer;
 using sakura::renderer::Texture;
+using sakura::renderer::ToonRamp;
 using sakura::renderer::ToneMapping;
 
 bool near(float actual, float expected, float tolerance = 0.0002F) {
@@ -49,6 +50,25 @@ Mesh constant_uv_mesh(float u, float v) {
     vertex.uv = {u, v};
   }
   return mesh;
+}
+
+glm::vec4 render_toon_pixel(Material material, const Mesh& mesh,
+                            const glm::vec3& light_direction, float intensity = 1.0F) {
+  SoftwareRenderer renderer;
+  const auto mesh_id = renderer.add_mesh(mesh);
+  const auto material_id = renderer.add_material(material);
+  Camera camera;
+  camera.aspect_ratio = 1.0F;
+  RenderTarget target(32, 32);
+  RenderOptions options;
+  options.ambient = glm::vec3(0.0F);
+  Light light;
+  light.direction = light_direction;
+  light.intensity = intensity;
+  options.lights = {light};
+  renderer.render_with_options(camera, {DrawCommand{mesh_id, material_id, glm::mat4(1.0F)}},
+                               target, options);
+  return target.color[pixel(32, 16, 16)];
 }
 
 float srgb_encode(float value) {
@@ -262,6 +282,70 @@ void multi_light_and_post_processing() {
   }));
 }
 
+void toon_ramps_specular_and_rim() {
+  Material material;
+  material.base_color = {0.5F, 0.5F, 0.5F, 1.0F};
+  material.roughness = 1.0F;
+  material.toon.enabled = true;
+  material.toon.ramp = ToonRamp::TwoStep;
+  material.toon.shadow_color = glm::vec3(0.0F);
+  material.toon.highlight_color = glm::vec3(1.0F);
+  material.toon.specular_strength = 0.0F;
+  material.toon.rim_strength = 0.0F;
+
+  const auto lit = render_toon_pixel(material, Mesh::triangle(), {0.0F, 0.0F, 1.0F});
+  SAKURA_CHECK(near(lit.x, 0.5F));
+  const auto shadow = render_toon_pixel(material, Mesh::triangle(), {1.0F, 0.0F, 0.0F});
+  SAKURA_CHECK(near(shadow.x, 0.0F));
+
+  material.toon.ramp = ToonRamp::ThreeStep;
+  const glm::vec3 half_light = glm::normalize(glm::vec3(1.7320508F, 0.0F, 1.0F));
+  const auto middle = render_toon_pixel(material, Mesh::triangle(), half_light);
+  SAKURA_CHECK(near(middle.x, 0.25F, 0.001F));
+  material.toon.ramp = ToonRamp::FourStep;
+  const auto four_band = render_toon_pixel(material, Mesh::triangle(), half_light);
+  SAKURA_CHECK(near(four_band.x, 1.0F / 3.0F, 0.001F));
+
+  material.toon.ramp = ToonRamp::TwoStep;
+  material.toon.shadow_color = {0.2F, 0.4F, 0.6F};
+  const auto tinted_shadow =
+      render_toon_pixel(material, Mesh::triangle(), {1.0F, 0.0F, 0.0F});
+  SAKURA_CHECK(near(tinted_shadow.x, 0.1F, 0.001F));
+  SAKURA_CHECK(near(tinted_shadow.y, 0.2F, 0.001F));
+  SAKURA_CHECK(near(tinted_shadow.z, 0.3F, 0.001F));
+
+  material.toon.shadow_color = glm::vec3(0.0F);
+  material.toon.specular_strength = 0.5F;
+  material.toon.specular_color = {1.0F, 0.0F, 0.0F};
+  const auto specular = render_toon_pixel(material, Mesh::triangle(), {0.0F, 0.0F, 1.0F});
+  SAKURA_CHECK(near(specular.x, 1.0F, 0.001F));
+  SAKURA_CHECK(near(specular.y, 0.5F, 0.001F));
+  SAKURA_CHECK(near(specular.z, 0.5F, 0.001F));
+
+  Material rim = material;
+  rim.base_color = {0.0F, 0.0F, 0.0F, 1.0F};
+  rim.toon.specular_strength = 0.0F;
+  rim.toon.rim_strength = 0.5F;
+  rim.toon.rim_color = {0.0F, 1.0F, 0.0F};
+  rim.toon.rim_power = 2.0F;
+  Mesh rim_mesh = Mesh::triangle();
+  for (auto& vertex : rim_mesh.vertices) {
+    vertex.normal = {1.0F, 0.0F, 0.0F};
+  }
+  const auto rim_pixel = render_toon_pixel(rim, rim_mesh, {0.0F, 0.0F, 1.0F}, 0.0F);
+  SAKURA_CHECK(near(rim_pixel.y, 0.5F, 0.001F));
+
+  Material invalid;
+  invalid.toon.ramp = static_cast<ToonRamp>(99);
+  SAKURA_CHECK(renderer_error_from([&] { invalid.validate(); }));
+  invalid = Material{};
+  invalid.toon.rim_power = 0.0F;
+  SAKURA_CHECK(renderer_error_from([&] { invalid.validate(); }));
+  invalid = Material{};
+  invalid.toon.shadow_color = {-1.0F, 0.0F, 0.0F};
+  SAKURA_CHECK(renderer_error_from([&] { invalid.validate(); }));
+}
+
 void expanded_validation() {
   Texture texture;
   SAKURA_CHECK(renderer_error_from([&] { texture.validate(); }));
@@ -292,6 +376,8 @@ int main() {
                             texture_filtering_and_lifetime, failures);
   sakura::testing::run_test("renderer multi-light and post-processing",
                             multi_light_and_post_processing, failures);
+  sakura::testing::run_test("renderer original CPU toon ramps, specular, and rim",
+                            toon_ramps_specular_and_rim, failures);
   sakura::testing::run_test("renderer expanded validation", expanded_validation, failures);
   return failures == 0 ? 0 : 1;
 }

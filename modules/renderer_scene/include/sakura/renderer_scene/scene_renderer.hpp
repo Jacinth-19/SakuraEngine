@@ -12,9 +12,9 @@ namespace sakura::renderer {
 
 // Explicit consumer bridge between in-memory Scene render components and a
 // real SoftwareRenderer. The renderer must outlive this object. The bridge and
-// Scene are not thread-safe. Mesh/material/camera JSON codecs and GPU backends
-// are separate milestones; this class does not claim editor or hardware
-// presentation integration.
+// Scene are not thread-safe. Static material PBR/toon values are converted
+// explicitly; skeletal Scene JSON/prefab codecs and GPU backends remain separate
+// milestones. This class does not claim editor or hardware presentation integration.
 class SceneRenderer {
  public:
   explicit SceneRenderer(SoftwareRenderer& renderer);

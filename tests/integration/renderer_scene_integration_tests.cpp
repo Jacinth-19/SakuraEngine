@@ -209,6 +209,15 @@ void scene_render_options_and_pbr() {
   options.lights = {light};
   bridge.render_with_options(scene, target, options);
   SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.52F, 0.002F));
+
+  material.toon.enabled = true;
+  material.toon.ramp = sakura::scene::ToonRamp::TwoStep;
+  material.toon.shadow_color = glm::vec3(0.0F);
+  material.toon.highlight_color = glm::vec3(1.0F);
+  material.toon.specular_strength = 0.0F;
+  material.toon.rim_strength = 0.0F;
+  bridge.render_with_options(scene, target, options);
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.5F, 0.002F));
 }
 
 void scene_skinned_render_path_and_updates() {

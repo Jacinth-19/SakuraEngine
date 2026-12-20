@@ -13,6 +13,23 @@ The following dependencies are declared for the implemented core, scene, physics
 | Lua | `v5.4.7` (`1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3`) | Restricted embeddable scripting VM and safe standard libraries | MIT |
 | GLFW | `3.4` | Optional desktop window/input backend | zlib |
 
+## Reference-only toon shader snapshots
+
+The files under `docs/reference/toon/` are documentation/reference artifacts, not
+CMake-fetched or built dependencies. They are pinned to these reviewed commits:
+
+- AleToonURP `27c300a85fddd3692aac9a8f86c4fb7b3f00d0a4`: MIT; includes
+  `Function.hlsl`, the repository license, and the package license.
+- Sandrone NPR Rendering `3d7fac5ea00a1d1d319856ea5c7dc74e44b6d7f9`: MIT for
+  original project software/docs; includes the unlit and toon-ramp shader
+  sources, repository license, and third-party scope notice.
+
+The exact source URLs, blob IDs, and exclusions are recorded in
+`docs/reference/toon/README.md`. No character models, textures, animation,
+audio, Unity packages, or unclearly licensed JTRP/DanbaidongRP/PBR_Toon_Shading
+sources are included. These HLSL/Unity files are not executed by the original
+CPU renderer and do not provide GPU rendering.
+
 Dependencies are fetched with CMake FetchContent. GLFW is not fetched or built when `SAKURA_ENABLE_WINDOWING=OFF`; Jolt is required by the always-present physics module, miniaudio is required by the always-present audio module, and the official Lua source is built as a private VM with only safe standard libraries opened by `SakuraScripting`. Before adding or upgrading a dependency, review its source and license and update this table.
 
 Full license texts are available in the dependency source directories after fetching, under their respective license files.

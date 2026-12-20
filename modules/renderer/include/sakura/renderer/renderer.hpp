@@ -50,6 +50,27 @@ struct Texture {
   bool operator==(const Texture&) const = default;
 };
 
+enum class ToonRamp { TwoStep, ThreeStep, FourStep };
+
+// Opt-in, backend-independent cel-shading controls. Colors are non-negative
+// multipliers; shadow_color is used for ambient and the lowest diffuse band,
+// while highlight_color is used for the fully lit band. Specular highlights
+// use a hard 0.5 cutoff and rim lighting is view-dependent.
+struct ToonSettings {
+  bool enabled{false};
+  ToonRamp ramp{ToonRamp::ThreeStep};
+  glm::vec3 shadow_color{0.35F, 0.35F, 0.45F};
+  glm::vec3 highlight_color{1.0F};
+  float specular_strength{0.25F};
+  glm::vec3 specular_color{1.0F};
+  float rim_strength{0.0F};
+  glm::vec3 rim_color{1.0F};
+  float rim_power{2.0F};
+
+  void validate() const;
+  bool operator==(const ToonSettings&) const = default;
+};
+
 struct Material {
   glm::vec4 base_color{0.8F, 0.8F, 0.8F, 1.0F};
   glm::vec3 emissive{0.0F};
@@ -58,6 +79,7 @@ struct Material {
   TextureId texture{invalid_texture};
   bool double_sided{false};
   bool unlit{false};
+  ToonSettings toon{};
 
   void validate() const;
   bool operator==(const Material&) const = default;
@@ -133,7 +155,8 @@ struct DrawCommand {
 // A deterministic CPU reference backend. It renders indexed, single-pass
 // opaque triangles into a RenderTarget with a depth buffer. It supports
 // nearest/linear texture sampling, simple multi-light Lambert/specular shading,
-// emissive materials, optional tone mapping and sRGB output. Alpha is stored
+// opt-in quantized CPU toon ramps/specular/rim lighting, emissive materials,
+// optional tone mapping and sRGB output. Alpha is stored
 // but not blended. This is not a Vulkan/OpenGL backend and does not provide GPU
 // synchronization, shader compilation, shadows, IBL, a render graph, or hardware
 // presentation. The class is not thread-safe.

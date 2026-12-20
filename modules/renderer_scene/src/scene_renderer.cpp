@@ -86,6 +86,33 @@ Mesh convert_skinned_mesh(const animation::SkeletalMeshComponent& component) {
   return result;
 }
 
+ToonSettings convert_toon(const scene::ToonSettings& source) {
+  ToonSettings result;
+  result.enabled = source.enabled;
+  switch (source.ramp) {
+    case scene::ToonRamp::TwoStep:
+      result.ramp = ToonRamp::TwoStep;
+      break;
+    case scene::ToonRamp::ThreeStep:
+      result.ramp = ToonRamp::ThreeStep;
+      break;
+    case scene::ToonRamp::FourStep:
+      result.ramp = ToonRamp::FourStep;
+      break;
+    default:
+      throw RendererError("scene toon ramp mode is invalid");
+  }
+  result.shadow_color = source.shadow_color;
+  result.highlight_color = source.highlight_color;
+  result.specular_strength = source.specular_strength;
+  result.specular_color = source.specular_color;
+  result.rim_strength = source.rim_strength;
+  result.rim_color = source.rim_color;
+  result.rim_power = source.rim_power;
+  result.validate();
+  return result;
+}
+
 Material convert_material(const scene::MaterialComponent& component) {
   Material result;
   result.base_color = component.base_color;
@@ -94,6 +121,7 @@ Material convert_material(const scene::MaterialComponent& component) {
   result.metallic = component.metallic;
   result.double_sided = component.double_sided;
   result.unlit = component.unlit;
+  result.toon = convert_toon(component.toon);
   result.validate();
   return result;
 }
