@@ -23,7 +23,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-This configuration tests platform-independent core, scene, physics, transform-animation/CPU-skinning/skeletal-playback/graphs, audio, software rendering, editor, gameplay, and Lua scripting code. It does not test GLFW, Vulkan, OpenGL, a real window, or physical audio output. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled. Miniaudio is fetched as a pinned playback dependency, and its explicit null backend supports headless callback tests. The official Lua 5.4.7 source is built as a private VM with only safe standard libraries opened.
+This configuration tests platform-independent core, scene, physics, transform-animation/CPU-skinning/skeletal-playback/graphs, audio, software rendering, editor, gameplay, Lua scripting, and standalone CPU VFX code. VFX currently has no Scene/renderer integration, visual editor, or GPU particle renderer. The configuration does not test GLFW, Vulkan, OpenGL, a real window, or physical audio output. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled. Miniaudio is fetched as a pinned playback dependency, and its explicit null backend supports headless callback tests. The official Lua 5.4.7 source is built as a private VM with only safe standard libraries opened.
 
 ## Desktop build
 

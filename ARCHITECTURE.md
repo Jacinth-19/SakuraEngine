@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, deterministic software-rendering, headless editor-command, component-serialization, input-driven gameplay, and initial Lua scripting vertical slices; later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, deterministic software-rendering, headless editor-command, component-serialization, input-driven gameplay, initial Lua scripting, and deterministic CPU VFX vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -23,7 +23,7 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | `SakuraAudioScene` | Explicit binding of declarative Scene audio components to Scene transforms and a real audio mixer | SakuraScene and SakuraAudio |
 | `SakuraScripting` | Real Lua 5.4 VM, restricted standard libraries, source/file execution and Scene position bindings; script assets/reload planned | SakuraScene; private Lua VM |
 | `SakuraUI` | Runtime controls, layout, fonts, input and events | SakuraCore, SakuraScene, renderer interface |
-| `SakuraVFX` | Particle data, simulation and effects | SakuraCore, SakuraScene, renderer interface |
+| `SakuraVfx` | Deterministic CPU emitter settings, bounded particle simulation, lifetime and seeded spread; Scene/renderer/editor integration planned | Standard library and GLM |
 | `SakuraAI` | Navigation, behavior trees, state machines and perception | SakuraCore, SakuraScene, SakuraPhysics |
 | `SakuraNetworking` | Transport, sessions, replication, RPC and interpolation | SakuraCore, SakuraScene |
 | `SakuraAssetPipeline` | Importers, asset database, GUIDs, cache and dependency graph | SakuraCore; importer libraries |
@@ -85,6 +85,10 @@ Current limitations are no constraints, character controllers, physics serializa
 `SakuraAnimation` provides validated keyframe clips and a `TransformAnimator` that writes sampled position, rotation, and scale into real Scene components. Optional tracks preserve unspecified channels. Playback supports looping, non-looping completion, scrubbing, shortest-path quaternion interpolation, and batch updates. Full EnTT identifiers are required so recycled entity versions cannot be confused. The animator does not own the Scene and is not thread-safe.
 
 The CPU `SkeletalMesh` slice evaluates parent bone hierarchies, inverse bind matrices, normalized weighted vertices, positions, and inverse-transpose normals with validation and rollback. `SkeletalAnimator` plays validated named bone TRS clips on explicitly bound meshes with looping, completion, scrubbing, and fallback-pose preservation. `SkeletalClipBlender` provides weighted TRS crossfades, `SkeletalRetargeter` copies clips through explicit one-to-one bone-name maps, and `AnimationGraph` provides timed linear transitions with looping/completion handling. The animator and graph remain standalone rather than Scene-driven controllers; `SkeletalMeshComponent` provides an explicit CPU renderer bridge through `SakuraRendererScene`. Clip files, automatic retargeting/axis conversion, root motion, a visual animation editor, and skeletal Scene/prefab codecs remain unimplemented. See `docs/animation-guidelines.md` for the exact contract and validation scope.
+
+### CPU VFX
+
+`SakuraVfx` owns a deterministic `ParticleSystem` with validated emitter settings, bounded particle storage, seeded cone spread, semi-implicit acceleration/drag motion, lifetime handling, and spawn accumulation. Updates advance existing particles before spawning age-zero particles. The runtime is standalone and not thread-safe; Scene components, renderer integration, asset loading, visual editors, and GPU simulation remain separate milestones. See `docs/vfx-guidelines.md`.
 
 ### Gameplay movement
 

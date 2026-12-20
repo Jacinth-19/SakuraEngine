@@ -65,6 +65,12 @@ target_include_directories(sakura_animation_graph_unit_tests PRIVATE ${CMAKE_CUR
 sakura_configure_target(sakura_animation_graph_unit_tests)
 add_test(NAME animation_graph_unit COMMAND sakura_animation_graph_unit_tests)
 
+add_executable(sakura_vfx_unit_tests unit/vfx_tests.cpp)
+target_link_libraries(sakura_vfx_unit_tests PRIVATE Sakura::Vfx)
+target_include_directories(sakura_vfx_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+sakura_configure_target(sakura_vfx_unit_tests)
+add_test(NAME vfx_unit COMMAND sakura_vfx_unit_tests)
+
 add_executable(sakura_audio_unit_tests unit/audio_tests.cpp)
 target_link_libraries(sakura_audio_unit_tests PRIVATE Sakura::Audio)
 target_include_directories(sakura_audio_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
