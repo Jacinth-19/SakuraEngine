@@ -45,15 +45,19 @@ PBR, lighting, shadows, IBL, HDR/tonemapping, anime rendering, Nishita atmospher
 
 ## Phase 5 — Gameplay systems
 
-**Status: In progress — initial scene vertical slice implemented; remaining systems planned**
+**Status: In progress — initial scene, hierarchy/prefab, and Jolt physics slices implemented; remaining systems planned**
 
-- [x] EnTT entities and validated Name/Transform component access
-- [x] Versioned JSON scene load/save with stable entity identifiers
-- [ ] Prefabs, nested prefabs and parent-child transform hierarchies
-- [ ] Full component serialization and asset references
-- [ ] Physics, scripting and character controllers
+- [x] EnTT entities and validated Name/Transform/Parent component access
+- [x] Versioned JSON scene load/save with stable entity identifiers and parent references
+- [x] In-memory prefabs, nested instantiation, cycle detection and rollback
+- [x] Parent-child hierarchies with cycle prevention and safe detachment
+- [x] Initial Jolt rigid bodies, shapes, collision masks, fixed stepping, forces and raycasts
+- [x] Explicit scene–physics transform integration test
+- [ ] Prefab asset serialization and full component serialization/asset references
+- [ ] Physics constraints, character controllers, contact events and physics serialization
+- [ ] Scripting
 
-The initial scene slice was completed as the first runtime vertical slice. Stable entity references and safe lifecycle behavior are required for the remaining systems.
+The initial scene and physics slices provide real runtime behavior with tests. Stable entity references, explicit scene bridging, safe lifecycle behavior, and documented limitations are required for the remaining systems.
 
 ## Phase 6 — Advanced systems
 
@@ -94,8 +98,10 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Known limitations at the current milestone
 
-- The implemented scope is the Phase 1 core plus the initial SakuraScene entity/Name/Transform/JSON slice.
-- No Vulkan/OpenGL renderer, editor, prefab/hierarchy system, full component codec set, asset pipeline, physics, animation, audio, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
+- The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and Jolt physics slices.
+- Scene JSON currently serializes Name, Transform, and Parent; prefab files, arbitrary component codecs, and asset references are not implemented.
+- Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
+- No Vulkan/OpenGL renderer, editor, full asset pipeline, animation, audio, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
 - Desktop GLFW execution has not been run in the current headless sandbox; its sources pass a real-header syntax check, while full X11/Xvfb validation is pending.
 - Desktop window creation requires a graphical session and GLFW development dependencies.
 - No hardware rendering or screenshot validation has been performed.

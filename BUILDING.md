@@ -23,7 +23,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-This configuration tests platform-independent core code only. It does not test GLFW, Vulkan, OpenGL, or a real window.
+This configuration tests platform-independent core, scene, and physics code. It does not test GLFW, Vulkan, OpenGL, or a real window. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled.
 
 ## Desktop build
 
@@ -63,7 +63,7 @@ ctest --test-dir build-sanitize --output-on-failure
 
 ## Dependencies and offline builds
 
-Dependencies are fetched by CMake FetchContent and pinned in `cmake/SakuraDependencies.cmake`: spdlog, nlohmann/json, EnTT, and header-only GLM for the core/scene slice, plus optional GLFW. By default, each build tree keeps its sources and subbuilds under `build/_deps`. After a successful online configure, reusing that same build tree with disconnected mode avoids network access:
+Dependencies are fetched by CMake FetchContent and pinned in `cmake/SakuraDependencies.cmake`: spdlog, nlohmann/json, EnTT, header-only GLM, Jolt Physics `v5.7.0` for the physics module, and optional GLFW. Jolt is built with RTTI/exceptions enabled for sanitizer compatibility and with its samples, GPU compute, and platform renderer options disabled. By default, each build tree keeps its sources and subbuilds under `build/_deps`. After a successful online configure, reusing that same build tree with disconnected mode avoids network access:
 
 ```sh
 cmake -S . -B build -G Ninja \

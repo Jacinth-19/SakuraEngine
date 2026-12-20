@@ -28,3 +28,15 @@ target_link_libraries(sakura_scene_integration_tests PRIVATE Sakura::Scene Sakur
 target_include_directories(sakura_scene_integration_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 sakura_configure_target(sakura_scene_integration_tests)
 add_test(NAME scene_integration COMMAND sakura_scene_integration_tests)
+
+add_executable(sakura_physics_unit_tests unit/physics_tests.cpp)
+target_link_libraries(sakura_physics_unit_tests PRIVATE Sakura::Physics)
+target_include_directories(sakura_physics_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+sakura_configure_target(sakura_physics_unit_tests)
+add_test(NAME physics_unit COMMAND sakura_physics_unit_tests)
+
+add_executable(sakura_physics_scene_integration_tests integration/physics_scene_integration_tests.cpp)
+target_link_libraries(sakura_physics_scene_integration_tests PRIVATE Sakura::Physics Sakura::Scene)
+target_include_directories(sakura_physics_scene_integration_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+sakura_configure_target(sakura_physics_scene_integration_tests)
+add_test(NAME physics_scene_integration COMMAND sakura_physics_scene_integration_tests)

@@ -17,6 +17,10 @@ struct Name {
   std::string value;
 };
 
+struct Parent {
+  Entity value{null_entity};
+};
+
 struct Transform {
   glm::vec3 position{0.0F};
   // GLM quaternion constructor order is w, x, y, z.

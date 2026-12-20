@@ -33,15 +33,17 @@ ctest --test-dir build -R core_events --output-on-failure
 
 - **Core unit tests:** event publication/subscription/removal, input transitions, configuration round trips and errors, platform utilities, and logging behavior.
 - **Core integration tests:** application startup/update/stop using a real `IWindow` test implementation.
-- **Scene unit tests:** entity lifecycle, component validation, JSON validation, recycled identifiers, and unsupported-component handling.
+- **Scene unit tests:** entity lifecycle, component validation, JSON validation, recycled identifiers, hierarchy cycles/detachment, nested prefabs, rollback, and unsupported-component handling.
 - **Scene integration tests:** real filesystem save, load, modification, and reload with stable entity IDs.
+- **Physics unit tests:** real Jolt body lifecycle/validation, gravity and fixed stepping, raycasts, transforms, collision response/masks, shapes, forces/impulses, multiple worlds, and concurrent independent-world lifetimes.
+- **Physics–scene integration:** full versioned entity-ID mapping, simulated transform write-back, and body cleanup after scene entity destruction.
 - **Optional desktop integration:** GLFW initialization, window creation, close requests, and real key/mouse/cursor callback translation only when windowing is enabled and a display is available. Otherwise the test is skipped with an explanation.
 
 The window test returns CTest's configured skip code (`77`) and prints the reason for a skip. CTest therefore reports it as **Skipped**, rather than as a passing window test. CI logs should still be reviewed for unexpected skips.
 
 ## Tests not yet implemented
 
-There are currently no renderer/Vulkan, prefab/hierarchy, full component-codec, physics, animation, audio, scripting, UI, networking, asset-pipeline, project-packaging, or screenshot tests. Their absence is a known limitation, not a successful validation.
+There are currently no renderer/Vulkan, prefab-asset-serialization, full component-codec, advanced-physics (constraints/character controllers/contact events), animation, audio, scripting, UI, networking, asset-pipeline, project-packaging, or screenshot tests. Their absence is a known limitation, not a successful validation. The implemented hierarchy, in-memory prefab, and initial physics scopes have the tests listed above.
 
 ## Adding tests
 

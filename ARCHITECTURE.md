@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 (foundations); later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene and physics vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -14,8 +14,8 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | --- | --- | --- |
 | `SakuraCore` | Application loop, logging, events, input state, configuration, platform and window abstraction | Standard library; pinned third-party support libraries |
 | `SakuraRenderer` | GPU resources, Vulkan/OpenGL backends, shaders, render graph, materials and passes | SakuraCore |
-| `SakuraScene` | Initial EnTT entities, Name/Transform components, views and versioned JSON scenes; prefabs and hierarchies remain planned | EnTT, GLM and serialization support |
-| `SakuraPhysics` | Rigid bodies, colliders, constraints, queries and debug data | SakuraCore, SakuraScene |
+| `SakuraScene` | EnTT entities, Name/Transform/Parent, views, versioned JSON scenes, hierarchies and in-memory prefabs | EnTT, GLM and serialization support |
+| `SakuraPhysics` | Jolt rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces and raycasts | GLM and pinned Jolt Physics; scene integration is an explicit consumer bridge |
 | `SakuraAnimation` | Skeletons, clips, blending, state machines and retargeting | SakuraCore, SakuraScene |
 | `SakuraAudio` | Sources, listeners, mixer, spatialization and streaming | SakuraCore, SakuraScene |
 | `SakuraScripting` | Lua runtime, bindings, script components and reload lifecycle | SakuraCore, SakuraScene and gameplay modules |
@@ -69,9 +69,17 @@ The table describes intended ownership. It does not imply that planned modules a
 
 `Platform` identifies compile-time platforms and provides monotonic timing and process identification. Runtime feature detection and hardware capability selection belong to higher-level modules.
 
+### Physics world and scene bridge
+
+`SakuraPhysics` owns a Jolt `PhysicsSystem` behind `sakura::physics::World`. Its public API uses GLM values and opaque body/entity IDs; Jolt types do not leak into consumers. A world supports static, dynamic and kinematic bodies, box/sphere/capsule shapes, mass, friction/restitution, sensors, collision group/mask filtering, fixed-step updates, forces/impulses, transforms, velocity and raycasts. Body creation validates input and rolls back partial resources on failure. Worlds share reference-counted Jolt runtime initialization but own independent simulations.
+
+The initial job system is single-threaded. A `World` and its body maps are not thread-safe; external synchronization is required for concurrent access. Scene integration is an explicit bridge: consumers map the full versioned EnTT identifier to a physics `EntityId`, create bodies from scene transforms, and copy simulated transforms back. The physics module does not silently own or mutate a `Scene`.
+
+Current limitations are no constraints, character controllers, physics serialization, contact-event API, automatic scene synchronization, or multithreaded job system. These are not represented as completed features. See `docs/physics-guidelines.md` for the API contract and validation scope.
+
 ## 5. Future rendering and scene boundaries
 
-The renderer will expose resource and pass interfaces before backend implementation. The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current codecs cover only `Name` and `Transform`; scenes containing other component types fail serialization explicitly rather than losing data. Asset references will use GUIDs rather than absolute paths when the asset pipeline is implemented. Physics, animation, audio, UI, and scripting will consume scene interfaces rather than duplicating scene state.
+The renderer will expose resource and pass interfaces before backend implementation. The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current JSON codecs cover `Name`, `Transform`, and optional `Parent` references; scenes containing other component types fail serialization explicitly rather than losing data. In-memory prefabs support deep component copying, nested instantiation, cycle detection, and rollback; prefab asset files are not yet implemented. Asset references will use GUIDs rather than absolute paths when the asset pipeline is implemented. Physics, animation, audio, UI, and scripting will consume scene interfaces rather than duplicating scene state.
 
 The planned render graph will declare resource usage and synchronize passes. The planned editor will be a client of scene, asset, material, and runtime APIs. These are design constraints for later phases, not implemented renderer or editor features. See `docs/scene-guidelines.md` for the current scene format and limitations.
 

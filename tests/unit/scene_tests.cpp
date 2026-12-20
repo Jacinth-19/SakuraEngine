@@ -1,4 +1,5 @@
 #include "sakura/scene/scene.hpp"
+#include "sakura/scene/prefab.hpp"
 
 #include <string>
 
@@ -16,11 +17,30 @@ struct CustomComponent {
   int value;
 };
 
+sakura::scene::Entity find_named(const Scene& scene, const std::string& name) {
+  for (const auto entity : scene.entities()) {
+    if (scene.has_component<Name>(entity) && scene.get_component<Name>(entity).value == name) {
+      return entity;
+    }
+  }
+  return sakura::scene::null_entity;
+}
+
 template <typename Function>
 bool scene_error_from(Function&& function) {
   try {
     std::forward<Function>(function)();
   } catch (const SceneError&) {
+    return true;
+  }
+  return false;
+}
+
+template <typename Function>
+bool prefab_error_from(Function&& function) {
+  try {
+    std::forward<Function>(function)();
+  } catch (const sakura::scene::PrefabError&) {
     return true;
   }
   return false;
@@ -87,6 +107,34 @@ void json_roundtrip() {
   SAKURA_CHECK(restored_transform.scale.z == 4.0F);
 }
 
+void hierarchy_and_json_references() {
+  Scene scene("Hierarchy");
+  const auto root = scene.create_entity("Root");
+  const auto child = scene.create_entity("Child");
+  const auto grandchild = scene.create_entity("Grandchild");
+  scene.set_parent(child, root);
+  scene.set_parent(grandchild, child);
+
+  SAKURA_CHECK(scene.parent_of(child) == root);
+  SAKURA_CHECK(scene.parent_of(grandchild) == child);
+  SAKURA_CHECK(scene.children_of(root).size() == 1U);
+  SAKURA_CHECK(scene.descendants_of(root).size() == 2U);
+  SAKURA_CHECK(scene_error_from([&] { scene.set_parent(root, grandchild); }));
+  scene.set_parent(root, sakura::scene::null_entity);
+  SAKURA_CHECK(scene.parent_of(root) == sakura::scene::null_entity);
+
+  Scene loaded = Scene::from_json(scene.to_json());
+  const auto loaded_root = static_cast<Entity>(entt::to_integral(root));
+  const auto loaded_child = static_cast<Entity>(entt::to_integral(child));
+  const auto loaded_grandchild = static_cast<Entity>(entt::to_integral(grandchild));
+  SAKURA_CHECK(loaded.parent_of(loaded_child) == loaded_root);
+  SAKURA_CHECK(loaded.parent_of(loaded_grandchild) == loaded_child);
+
+  SAKURA_CHECK(scene.destroy_entity(root));
+  SAKURA_CHECK(scene.parent_of(child) == sakura::scene::null_entity);
+  SAKURA_CHECK(scene.parent_of(grandchild) == child);
+}
+
 void recycled_identifiers_survive_roundtrip() {
   Scene scene("Recycled IDs");
   const auto first = scene.create_entity("First");
@@ -99,6 +147,80 @@ void recycled_identifiers_survive_roundtrip() {
   SAKURA_CHECK(loaded.valid(restored));
   SAKURA_CHECK(loaded.get_component<Name>(restored).value == "Recycled");
   SAKURA_CHECK(loaded.entity_count() == 1U);
+}
+
+void prefab_instantiation_and_nested_prefabs() {
+  Scene leaf_scene("Leaf");
+  const auto leaf_root = leaf_scene.create_entity("LeafRoot");
+  const auto leaf_child = leaf_scene.create_entity("LeafChild");
+  leaf_scene.set_parent(leaf_child, leaf_root);
+  Transform leaf_transform;
+  leaf_transform.position = {3.0F, 4.0F, 5.0F};
+  leaf_scene.add_component<Transform>(leaf_child, leaf_transform);
+  sakura::scene::Prefab leaf(std::move(leaf_scene), leaf_root);
+
+  Scene assembly_scene("Assembly");
+  const auto assembly_root = assembly_scene.create_entity("AssemblyRoot");
+  const auto mount = assembly_scene.create_entity("Mount");
+  assembly_scene.set_parent(mount, assembly_root);
+  sakura::scene::Prefab assembly(std::move(assembly_scene), assembly_root);
+  assembly.add_nested("leaf", mount);
+
+  sakura::scene::PrefabLibrary library;
+  library.add("leaf", std::move(leaf));
+  library.add("assembly", std::move(assembly));
+
+  Scene target("Target");
+  const auto external = target.create_entity("External");
+  const auto instance = library.instantiate(target, "assembly", external);
+  SAKURA_CHECK(target.valid(instance));
+  SAKURA_CHECK(target.parent_of(instance) == external);
+  SAKURA_CHECK(target.entity_count() == 5U);
+
+  const auto mounted = find_named(target, "Mount");
+  const auto instantiated_leaf = find_named(target, "LeafRoot");
+  const auto instantiated_leaf_child = find_named(target, "LeafChild");
+  SAKURA_CHECK(target.valid(mounted));
+  SAKURA_CHECK(target.valid(instantiated_leaf));
+  SAKURA_CHECK(target.valid(instantiated_leaf_child));
+  SAKURA_CHECK(target.parent_of(mounted) == instance);
+  SAKURA_CHECK(target.parent_of(instantiated_leaf) == mounted);
+  SAKURA_CHECK(target.parent_of(instantiated_leaf_child) == instantiated_leaf);
+  SAKURA_CHECK(target.get_component<Transform>(instantiated_leaf_child).position.x == 3.0F);
+  SAKURA_CHECK(target.descendants_of(instance).size() == 3U);
+
+  const auto second_instance = library.instantiate(target, "assembly");
+  SAKURA_CHECK(second_instance != instance);
+  SAKURA_CHECK(target.entity_count() == 9U);
+  SAKURA_CHECK(target.descendants_of(second_instance).size() == 3U);
+  SAKURA_CHECK(library.get("leaf").scene().entity_count() == 2U);
+
+  Scene loaded = Scene::from_json(target.to_json());
+  SAKURA_CHECK(loaded.entity_count() == target.entity_count());
+  SAKURA_CHECK(loaded.descendants_of(static_cast<Entity>(entt::to_integral(instance))).size() == 3U);
+}
+
+void prefab_cycles_and_failures_roll_back() {
+  Scene a_scene("A");
+  const auto a_root = a_scene.create_entity("A");
+  sakura::scene::Prefab a(std::move(a_scene), a_root);
+  a.add_nested("B", a_root);
+  Scene b_scene("B");
+  const auto b_root = b_scene.create_entity("B");
+  sakura::scene::Prefab b(std::move(b_scene), b_root);
+  b.add_nested("A", b_root);
+
+  sakura::scene::PrefabLibrary library;
+  library.add("A", std::move(a));
+  library.add("B", std::move(b));
+  Scene target("Rollback");
+  const auto existing = target.create_entity("Existing");
+  const auto count_before = target.entity_count();
+  SAKURA_CHECK(prefab_error_from([&] { (void)library.instantiate(target, "A"); }));
+  SAKURA_CHECK(target.entity_count() == count_before);
+  SAKURA_CHECK(target.valid(existing));
+  SAKURA_CHECK(prefab_error_from([&] { (void)library.instantiate(target, "missing"); }));
+  SAKURA_CHECK(target.entity_count() == count_before);
 }
 
 void invalid_json_is_rejected() {
@@ -147,7 +269,10 @@ int main() {
   int failures = 0;
   sakura::testing::run_test("scene entities and components", entities_and_components, failures);
   sakura::testing::run_test("scene JSON roundtrip", json_roundtrip, failures);
+  sakura::testing::run_test("scene hierarchy and JSON references", hierarchy_and_json_references, failures);
   sakura::testing::run_test("scene recycled identifiers", recycled_identifiers_survive_roundtrip, failures);
+  sakura::testing::run_test("scene prefab instantiation and nesting", prefab_instantiation_and_nested_prefabs, failures);
+  sakura::testing::run_test("scene prefab failure rollback", prefab_cycles_and_failures_roll_back, failures);
   sakura::testing::run_test("scene invalid JSON", invalid_json_is_rejected, failures);
   sakura::testing::run_test("scene unsupported components", unsupported_components_are_not_dropped, failures);
   return failures == 0 ? 0 : 1;

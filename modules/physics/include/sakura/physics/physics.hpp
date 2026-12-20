@@ -1,0 +1,131 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <limits>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+namespace sakura::physics {
+
+using EntityId = std::uint64_t;
+using BodyId = std::uint64_t;
+inline constexpr BodyId invalid_body = 0;
+inline constexpr EntityId invalid_entity = std::numeric_limits<EntityId>::max();
+
+enum class BodyType {
+  Static,
+  Dynamic,
+  Kinematic,
+};
+
+enum class ShapeType {
+  Box,
+  Sphere,
+  Capsule,
+};
+
+// Dimensions use the same convention as Jolt: box half extents and capsule
+// radius/half height of the cylindrical section. All dimensions are in metres.
+struct Shape {
+  ShapeType type{ShapeType::Box};
+  glm::vec3 half_extents{0.5F};
+  float radius{0.5F};
+  float half_height{0.5F};
+
+  static Shape box(const glm::vec3& half_extents);
+  static Shape sphere(float radius);
+  static Shape capsule(float radius, float half_height);
+};
+
+struct BodyDescription {
+  EntityId entity{invalid_entity};
+  Shape shape{};
+  BodyType type{BodyType::Dynamic};
+  glm::vec3 position{0.0F};
+  // GLM quaternion constructor order is w, x, y, z.
+  glm::quat rotation{1.0F, 0.0F, 0.0F, 0.0F};
+  glm::vec3 linear_velocity{0.0F};
+  float mass{1.0F};
+  float friction{0.5F};
+  float restitution{0.0F};
+  bool sensor{false};
+  // Jolt's layer filter uses a group and a reciprocal mask. The defaults
+  // collide with every other body in the default group.
+  std::uint32_t collision_group{1};
+  std::uint32_t collision_mask{0xFFFFFFFFU};
+};
+
+struct Transform {
+  glm::vec3 position{0.0F};
+  glm::quat rotation{1.0F, 0.0F, 0.0F, 0.0F};
+};
+
+// The direction is a displacement, not a normalized vector. Its length is the
+// maximum ray distance, which makes distance limits explicit at the call site.
+struct Ray {
+  glm::vec3 origin{0.0F};
+  glm::vec3 direction{0.0F, 0.0F, -1.0F};
+};
+
+struct RayHit {
+  BodyId body{invalid_body};
+  EntityId entity{invalid_entity};
+  glm::vec3 position{0.0F};
+  float fraction{0.0F};
+  float distance{0.0F};
+};
+
+class PhysicsError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+class World {
+ public:
+  World();
+  explicit World(const glm::vec3& gravity);
+  ~World();
+
+  World(World&&) noexcept;
+  World& operator=(World&&) noexcept;
+  World(const World&) = delete;
+  World& operator=(const World&) = delete;
+
+  BodyId add_body(const BodyDescription& description);
+  bool remove_body(BodyId body);
+  bool remove_entity(EntityId entity);
+  bool contains(BodyId body) const;
+  std::size_t body_count() const noexcept;
+
+  BodyId body_for_entity(EntityId entity) const noexcept;
+  EntityId entity_for_body(BodyId body) const noexcept;
+
+  Transform transform(BodyId body) const;
+  void set_transform(BodyId body, const Transform& transform);
+  glm::vec3 linear_velocity(BodyId body) const;
+  void set_linear_velocity(BodyId body, const glm::vec3& velocity);
+  void add_force(BodyId body, const glm::vec3& force);
+  void add_impulse(BodyId body, const glm::vec3& impulse);
+
+  void set_gravity(const glm::vec3& gravity);
+  glm::vec3 gravity() const;
+
+  // Advances by a fixed 1/60 second step. The accumulator preserves leftover
+  // time between calls. A step never runs with a zero or negative dt.
+  void step(float delta_seconds);
+  void step_fixed(std::size_t steps = 1);
+  float fixed_timestep() const noexcept;
+
+  std::optional<RayHit> cast_ray(const Ray& ray) const;
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace sakura::physics

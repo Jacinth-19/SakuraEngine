@@ -1,4 +1,4 @@
-add_library(SakuraScene src/scene.cpp)
+add_library(SakuraScene src/scene.cpp src/prefab.cpp)
 add_library(Sakura::Scene ALIAS SakuraScene)
 
 target_include_directories(SakuraScene

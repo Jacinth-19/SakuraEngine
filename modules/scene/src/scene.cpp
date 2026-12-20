@@ -1,5 +1,6 @@
 #include "sakura/scene/scene.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <initializer_list>
@@ -168,6 +169,10 @@ bool Scene::destroy_entity(Entity entity) {
   if (!valid(entity)) {
     return false;
   }
+  // Do not leave child components pointing at a destroyed entity.
+  for (const auto child : children_of(entity)) {
+    set_parent(child, null_entity);
+  }
   registry_.destroy(entity);
   return true;
 }
@@ -195,6 +200,79 @@ std::vector<Entity> Scene::entities() const {
     }
   }
   return result;
+}
+
+void Scene::set_parent(Entity child, Entity parent) {
+  require_valid(child);
+  if (parent == null_entity) {
+    (void)remove_component<Parent>(child);
+    return;
+  }
+
+  require_valid(parent);
+  if (would_create_cycle(child, parent)) {
+    throw SceneError("parent relationship would create a cycle");
+  }
+  if (has_component<Parent>(child)) {
+    get_component<Parent>(child).value = parent;
+  } else {
+    add_component<Parent>(child, Parent{parent});
+  }
+}
+
+Entity Scene::parent_of(Entity entity) const {
+  require_valid(entity);
+  const auto* parent = registry_.try_get<Parent>(entity);
+  return parent == nullptr ? null_entity : parent->value;
+}
+
+std::vector<Entity> Scene::children_of(Entity entity) const {
+  require_valid(entity);
+  std::vector<Entity> result;
+  for (const auto candidate : entities()) {
+    const auto* parent = registry_.try_get<Parent>(candidate);
+    if (parent != nullptr && parent->value == entity) {
+      result.push_back(candidate);
+    }
+  }
+  std::sort(result.begin(), result.end(), [](Entity lhs, Entity rhs) {
+    return entt::to_integral(lhs) < entt::to_integral(rhs);
+  });
+  return result;
+}
+
+std::vector<Entity> Scene::descendants_of(Entity entity) const {
+  require_valid(entity);
+  std::vector<Entity> result;
+  std::vector<Entity> pending = children_of(entity);
+  std::unordered_set<EntityId> visited;
+  for (std::size_t index = 0; index < pending.size(); ++index) {
+    const auto current = pending[index];
+    const auto id = entt::to_integral(current);
+    if (!visited.insert(id).second) {
+      continue;
+    }
+    result.push_back(current);
+    const auto children = children_of(current);
+    pending.insert(pending.end(), children.begin(), children.end());
+  }
+  return result;
+}
+
+bool Scene::would_create_cycle(Entity child, Entity parent) const {
+  Entity current = parent;
+  std::size_t remaining = entity_count() + 1U;
+  while (current != null_entity) {
+    if (current == child) {
+      return true;
+    }
+    if (remaining-- == 0U) {
+      throw SceneError("cycle detected in entity hierarchy");
+    }
+    require_valid(current);
+    current = parent_of(current);
+  }
+  return false;
 }
 
 void Scene::require_valid(Entity entity) const {
@@ -254,6 +332,15 @@ Scene::Json Scene::to_json() const {
       if (const auto* transform = registry_.try_get<Transform>(entity); transform != nullptr) {
         item["transform"] = transform_to_json(*transform);
       }
+      if (const auto* parent = registry_.try_get<Parent>(entity); parent != nullptr && parent->value != null_entity) {
+        if (!valid(parent->value)) {
+          throw SceneError("entity hierarchy contains an invalid parent reference");
+        }
+        if (would_create_cycle(entity, parent->value)) {
+          throw SceneError("entity hierarchy contains a cycle");
+        }
+        item["parent"] = static_cast<std::uint64_t>(entt::to_integral(parent->value));
+      }
       root["entities"].push_back(std::move(item));
     }
   }
@@ -280,9 +367,14 @@ Scene Scene::from_json(const Json& root) {
 
     Scene scene(root.at("name").get<std::string>());
     std::unordered_set<EntityId> seen;
+    struct PendingParent {
+      Entity child;
+      Entity parent;
+    };
+    std::vector<PendingParent> pending_parents;
     for (const auto& item : entity_array) {
       require_object(item, "scene entity");
-      reject_unknown_fields(item, {"id", "name", "transform"}, "entity");
+      reject_unknown_fields(item, {"id", "name", "transform", "parent"}, "entity");
       const auto requested = parse_entity_id(item.at("id"));
       if (!seen.insert(entt::to_integral(requested)).second) {
         throw SceneError("duplicate entity identifier in scene JSON");
@@ -305,6 +397,14 @@ Scene Scene::from_json(const Json& root) {
         transform.scale = parse_vec3(transform_json.at("scale"), "transform.scale");
         scene.add_component<Transform>(entity, std::move(transform));
       }
+      if (item.contains("parent")) {
+        pending_parents.push_back({entity, parse_entity_id(item.at("parent"))});
+      }
+    }
+    // Parent references are applied after every entity exists, so forward
+    // references and arbitrary JSON entity ordering are supported.
+    for (const auto& pending : pending_parents) {
+      scene.set_parent(pending.child, pending.parent);
     }
     return scene;
   } catch (const SceneError&) {

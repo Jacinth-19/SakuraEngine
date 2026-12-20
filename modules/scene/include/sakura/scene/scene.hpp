@@ -44,6 +44,11 @@ class Scene {
   std::size_t entity_count() const;
   std::vector<Entity> entities() const;
 
+  void set_parent(Entity child, Entity parent);
+  Entity parent_of(Entity entity) const;
+  std::vector<Entity> children_of(Entity entity) const;
+  std::vector<Entity> descendants_of(Entity entity) const;
+
   template <typename T, typename... Args>
   T& add_component(Entity entity, Args&&... args) {
     static_assert(std::is_object_v<T> && !std::is_const_v<T>, "components must be mutable object types");
@@ -101,8 +106,8 @@ class Scene {
   const std::string& name() const noexcept;
   void set_name(std::string name);
 
-  // Current JSON format serializes Name and Transform. If another component
-  // type is present, serialization fails instead of silently dropping it.
+  // Current JSON format serializes Name, Transform and Parent references. If
+  // another component type is present, serialization fails instead of dropping it.
   Json to_json() const;
   static Scene from_json(const Json& root);
   void save(const std::filesystem::path& path) const;
@@ -111,10 +116,11 @@ class Scene {
  private:
   void require_valid(Entity entity) const;
   Entity create_entity_with_id(Entity requested);
+  bool would_create_cycle(Entity child, Entity parent) const;
 
   template <typename T>
   void track_component() {
-    if constexpr (std::is_same_v<T, Name> || std::is_same_v<T, Transform>) {
+    if constexpr (std::is_same_v<T, Name> || std::is_same_v<T, Transform> || std::is_same_v<T, Parent>) {
       return;
     } else {
       component_presence_.try_emplace(
