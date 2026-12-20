@@ -242,4 +242,19 @@ void SkeletalMesh::apply_pose(const std::vector<glm::mat4>& local_transforms) {
   skinned_vertices_ = std::move(evaluated);
 }
 
+SkeletalMeshComponent::SkeletalMeshComponent(SkeletalMesh mesh,
+                                             std::vector<std::uint32_t> indices,
+                                             bool visible)
+    : mesh(std::move(mesh)), indices(std::move(indices)), visible(visible) {
+  if (this->mesh.vertices().empty() || this->indices.empty() ||
+      this->indices.size() % 3U != 0U) {
+    throw AnimationError("skeletal mesh component requires vertices and triangle indices");
+  }
+  for (const std::uint32_t index : this->indices) {
+    if (index >= this->mesh.vertices().size()) {
+      throw AnimationError("skeletal mesh component index is outside the vertex array");
+    }
+  }
+}
+
 }  // namespace sakura::animation

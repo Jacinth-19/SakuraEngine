@@ -1,5 +1,7 @@
 #include "sakura/renderer_scene/scene_renderer.hpp"
 
+#include "sakura/animation/skinning.hpp"
+
 #include <cmath>
 #include <optional>
 #include <unordered_map>
@@ -65,6 +67,18 @@ Mesh convert_mesh(const scene::MeshComponent& component) {
   Mesh result;
   result.vertices.reserve(component.vertices.size());
   for (const scene::RenderVertex& vertex : component.vertices) {
+    result.vertices.push_back(Vertex{vertex.position, vertex.normal, vertex.uv});
+  }
+  result.indices = component.indices;
+  result.validate();
+  return result;
+}
+
+Mesh convert_skinned_mesh(const animation::SkeletalMeshComponent& component) {
+  Mesh result;
+  const auto& vertices = component.mesh.skinned_vertices();
+  result.vertices.reserve(vertices.size());
+  for (const auto& vertex : vertices) {
     result.vertices.push_back(Vertex{vertex.position, vertex.normal, vertex.uv});
   }
   result.indices = component.indices;
@@ -141,11 +155,19 @@ class SceneRenderer::Impl {
         active_camera = convert_camera(scene.get_component<scene::CameraComponent>(entity),
                                        require_transform(scene, entity));
       }
-      if (!scene.has_component<scene::MeshComponent>(entity)) {
+      const bool has_mesh = scene.has_component<scene::MeshComponent>(entity);
+      const bool has_skeletal_mesh =
+          scene.has_component<animation::SkeletalMeshComponent>(entity);
+      if (!has_mesh && !has_skeletal_mesh) {
         continue;
       }
-      const auto& mesh_component = scene.get_component<scene::MeshComponent>(entity);
-      if (!mesh_component.visible) {
+      if (has_mesh && has_skeletal_mesh) {
+        throw RendererError("an entity cannot have both static and skeletal mesh components");
+      }
+      const bool visible = has_mesh
+                               ? scene.get_component<scene::MeshComponent>(entity).visible
+                               : scene.get_component<animation::SkeletalMeshComponent>(entity).visible;
+      if (!visible) {
         continue;
       }
       const auto& transform = require_transform(scene, entity);
@@ -154,7 +176,11 @@ class SceneRenderer::Impl {
           scene.has_component<scene::MaterialComponent>(entity)
               ? scene.get_component<scene::MaterialComponent>(entity)
               : default_material;
-      requests.push_back(RenderRequest{entity, convert_mesh(mesh_component),
+      Mesh mesh = has_mesh
+                      ? convert_mesh(scene.get_component<scene::MeshComponent>(entity))
+                      : convert_skinned_mesh(
+                            scene.get_component<animation::SkeletalMeshComponent>(entity));
+      requests.push_back(RenderRequest{entity, std::move(mesh),
                                        convert_material(material_component),
                                        transform_matrix(transform)});
       current_meshes.insert(entt::to_integral(entity));

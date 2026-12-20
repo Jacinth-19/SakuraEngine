@@ -25,9 +25,11 @@ class SceneRenderer {
   SceneRenderer(SceneRenderer&&) = delete;
   SceneRenderer& operator=(SceneRenderer&&) = delete;
 
-  // Reconciles visible MeshComponent entities, their optional MaterialComponent
-  // data, and the active CameraComponent. Mesh entities and active cameras
-  // require a Transform. Full EnTT identifiers are used for bindings.
+  // Reconciles visible static MeshComponent and animation::SkeletalMeshComponent
+  // entities, their optional MaterialComponent data, and the active CameraComponent.
+  // Skeletal vertices are evaluated into renderer meshes on every update. Mesh
+  // entities and active cameras require a Transform. Full EnTT identifiers are
+  // used for bindings. An entity cannot have both mesh component types.
   void update(scene::Scene& scene);
 
   // Updates bindings and renders into target. A zero CameraComponent::aspect_ratio

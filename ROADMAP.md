@@ -77,7 +77,7 @@ The initial scene and physics slices provide real runtime behavior with tests. S
 
 ## Phase 6 — Advanced systems
 
-**Status: In progress — keyframed Transform animation, CPU skeletal skinning, named-TRS playback, crossfades, explicit retargeting, animation graphs, audio streaming/mixing/device, and audio–Scene bridge slices implemented; remaining systems planned**
+**Status: In progress — keyframed Transform animation, CPU skeletal skinning and its Scene/renderer bridge, named-TRS playback, crossfades, explicit retargeting, animation graphs, audio streaming/mixing/device, and audio–Scene bridge slices implemented; remaining systems planned**
 
 - [x] Keyframed position/rotation/scale clips with interpolation and validation
 - [x] Looping, non-looping completion, scrubbing and real Scene transform write-back
@@ -89,10 +89,11 @@ The initial scene and physics slices provide real runtime behavior with tests. S
 - [x] Named bone-TRS clip sampling and playback with looping, completion, scrubbing, and explicit mesh binding
 - [x] Weighted skeletal clip blending and timed animation-graph transitions
 - [x] Explicit one-to-one bone-name retargeting with local TRS values
+- [x] CPU-skinned Scene/renderer bridge with evaluated vertices/UVs, animation updates, and resource tests
 - [ ] Audio editor integration, asset resolution, playable examples and verified audible hardware playback
 - [ ] VFX, runtime UI, shader graph and their visual editors
 
-Visual tools must produce runtime-compatible data. The CPU skinning, named-TRS playback, blending, explicit-retargeting, and graph slices do not claim automatic retargeting, Scene/renderer integration, root motion, or editor support. The audio streaming and audio–Scene bridge slices do not claim editor integration, asset resolution, playable examples, or audible hardware validation.
+Visual tools must produce runtime-compatible data. The CPU skinning and animation slices do not claim automatic retargeting, GPU skinning, root motion, a visual animation editor, or skeletal Scene/prefab codecs. The CPU renderer bridge is implemented and tested. The audio streaming and audio–Scene bridge slices do not claim editor integration, asset resolution, playable examples, or audible hardware validation.
 
 ## Phase 7 — AI and networking
 
@@ -133,7 +134,7 @@ A subsystem is complete only when all applicable criteria are true:
 - The software renderer currently handles opaque indexed triangles, clipping/depth testing, nearest/linear textures, simple diffuse/unlit/multi-light/PBR shading, emissive colors, tone mapping, and sRGB output. Alpha blending, shadows, IBL, full PBR, stylized/atmosphere passes, complete post-processing, asset-backed textures, Scene light serialization, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
 - Gameplay currently provides input-driven transform movement with external runtime settings and a separate restricted Lua runtime with basic Scene position bindings and disabled host-file loaders; it does not provide collision-aware character controllers, gameplay component serialization, script assets/hot reload, broader bindings, or playable-game validation.
-- CPU skeletal skinning, named bone-TRS playback, weighted crossfades, explicit one-to-one bone-name retargeting, and timed animation graphs are implemented and tested as standalone data/playback paths. Scene/renderer integration, clip files, automatic retargeting/axis conversion, root motion, and animation editors are not implemented. Keyframed Transform animation remains the only Scene-driven animation path.
+- CPU skeletal skinning, named bone-TRS playback, weighted crossfades, explicit one-to-one bone-name retargeting, timed animation graphs, and the CPU-skinned Scene/renderer bridge are implemented and tested. GPU skinning/renderer integration, clip files, automatic retargeting/axis conversion, root motion, visual animation editors, and skeletal Scene/prefab codecs are not implemented. Keyframed Transform animation remains the only Scene-driven transform-animation path.
 - No Vulkan/OpenGL renderer, visual ImGui editor, full asset pipeline, audio editor integration, advanced script lifecycle/asset integration, UI, VFX, AI, networking, agent server, or game packager exists yet. The implemented renderer is CPU-only, the editor is a headless data/controller slice, and scripting is a restricted initial Lua runtime.
 - Audio currently covers bounded incremental PCM16/float32 WAV streaming, mono/stereo buffers, PCM16 saving, mixing, spatialization, explicit default/null miniaudio devices, and an explicit Scene synchronization bridge; audible hardware playback remains unverified.
 - Local desktop execution remains unavailable in the headless sandbox; desktop GLFW execution requires a graphical session and platform development dependencies, while bare-metal/hardware validation is still pending.
@@ -144,4 +145,4 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Next vertical slice
 
-The minimal real render/runtime vertical slice is complete: a mesh/camera/material path, a Scene integration test, and explicit validation limits. Completed follow-up slices include the headless real-Scene editor command controller, CPU texture/light/PBR/post-processing expansion, and current-component JSON/prefab serialization. The initial Lua scripting/runtime bridge is implemented with Scene bindings, explicit host-file-loader removal, and lifecycle tests. CPU skeletal bones/skinning is implemented with math and validation tests. The next advanced-systems slice is CPU-skinning Scene/renderer integration or a real VFX runtime path; advanced physics and the Phase 2 Vulkan/device/swapchain/render-graph follow-up remain separate milestones.
+The minimal real render/runtime vertical slice is complete: a mesh/camera/material path, a Scene integration test, and explicit validation limits. Completed follow-up slices include the headless real-Scene editor command controller, CPU texture/light/PBR/post-processing expansion, and current-component JSON/prefab serialization. The initial Lua scripting/runtime bridge is implemented with Scene bindings, explicit host-file-loader removal, and lifecycle tests. CPU skeletal bones/skinning is implemented with math and validation tests. The next advanced-systems slice is a real VFX runtime path or visual animation-editor support; advanced physics and the Phase 2 Vulkan/device/swapchain/render-graph follow-up remain separate milestones.

@@ -4,7 +4,7 @@
 
 `SakuraAnimation` implements keyframed `Transform` animation with real Scene integration. `AnimationClip` owns independent optional position, rotation, and scale tracks. `TransformAnimator` owns playback state for full EnTT entity identifiers and writes sampled values into actual `sakura::scene::Transform` components.
 
-It also provides a standalone CPU `SkeletalMesh` runtime in `sakura/animation/skinning.hpp` for bone hierarchies, inverse bind poses, weighted vertices, and transformed positions/normals. `SkeletalAnimator` in `sakura/animation/skeletal_animation.hpp` plays named bone TRS clips on an explicitly bound mesh. `SkeletalClipBlender`, `SkeletalRetargeter`, and `AnimationGraph` provide weighted crossfades, explicit bone-name retargeting, and timed graph transitions. These are not claims of automatic retargeting, Scene/renderer integration, or visual editor support.
+It also provides a standalone CPU `SkeletalMesh` runtime in `sakura/animation/skinning.hpp` for bone hierarchies, inverse bind poses, weighted vertices, and transformed positions/normals. `SkeletalAnimator` in `sakura/animation/skeletal_animation.hpp` plays named bone TRS clips on an explicitly bound mesh. `SkeletalClipBlender`, `SkeletalRetargeter`, and `AnimationGraph` provide weighted crossfades, explicit bone-name retargeting, and timed graph transitions. These are not claims of automatic retargeting, GPU renderer integration, or visual editor support; the explicit CPU Scene/renderer bridge is described below.
 
 ## Clip rules
 
@@ -32,7 +32,7 @@ The animator requires every active target entity to exist and have a `Transform`
 
 A `SkinnedVertex` has a position, normal, and one to four `VertexInfluence` entries. Influence bone indices must be valid; weights must be finite and non-negative with a finite positive sum. Weights are normalized during evaluation, so zero-weight entries are allowed but an all-zero vertex is rejected. Linear blend skinning uses `world * inverse_bind`; positions use homogeneous transformation, and normals use the inverse transpose of the blended linear matrix followed by normalization. Bind and animated world matrices must be finite, affine, and invertible. Invalid poses and vertices throw `AnimationError`; validation failures leave the previous evaluated pose unchanged.
 
-`SkeletalMesh` is a CPU data runtime, not a Scene component or renderer resource. It does not own a Scene, animation clip, GPU buffer, or asset GUID. Skeletal playback, blending, explicit retargeting, and graphs are standalone paths; the Scene/renderer bridge, clip files, automatic retargeting, and editors remain separate work.
+`SkeletalMesh` is a CPU data runtime and does not own a Scene, animation clip, GPU buffer, or asset GUID. `SkeletalMeshComponent` wraps a mesh with render indices and visibility; `SakuraRendererScene` converts its current `skinned_vertices()` (including UVs) into renderer meshes on each update. The component is mutable, so the bridge validates indices again. Current Scene JSON and prefab paths reject this unsupported component rather than dropping it. Playback, blending, explicit retargeting, and graphs remain standalone paths rather than Scene-driven controllers; clip files, automatic retargeting, visual animation editors, and GPU presentation remain separate work.
 
 ## Skeletal clip playback
 

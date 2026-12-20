@@ -56,17 +56,23 @@ but not blended; current draws are opaque/depth-writing.
 ## Scene bridge
 
 `MeshComponent`, `MaterialComponent`, and `CameraComponent` are in-memory Scene
-components. A visible mesh entity requires a `Transform`; an active camera also
-requires one. The bridge uses full versioned EnTT identifiers internally so a
-recycled entity cannot accidentally reuse an old binding. Only one active camera
-is supported. A camera aspect ratio of zero selects the target aspect ratio;
-otherwise the component value is used.
+components. `animation::SkeletalMeshComponent` is the explicit skeletal counterpart:
+the bridge converts its current evaluated vertices and UVs into a renderer `Mesh`
+on every update, then reconciles the existing resource bindings. A visible mesh
+entity requires a `Transform`; an active camera also requires one. An entity
+cannot have both static and skeletal mesh components. The bridge uses full
+versioned EnTT identifiers internally so a recycled entity cannot accidentally
+reuse an old binding. Only one active camera is supported. A camera aspect ratio
+of zero selects the target aspect ratio; otherwise the component value is used.
 
-Scene JSON has strict version-1 codecs for mesh vertices/indices/visibility,
+Scene JSON has strict version-1 codecs for static mesh vertices/indices/visibility,
 material color/PBR fields, and camera projection/active settings. These codecs
 round-trip real render data and reject malformed indices or invalid values.
 Mesh/material asset files, texture GUID references, and Scene light serialization
-remain separate future work.
+remain separate future work. `SkeletalMeshComponent` currently has no Scene JSON
+or prefab codec; scenes containing it throw `SceneError` instead of silently
+losing skeletal data. Its CPU render bridge does not imply GPU skinning or a
+visual animation editor.
 
 ## Software render example
 
@@ -90,7 +96,8 @@ unknown-resource errors, numeric directional/point lighting, Reinhard/sRGB
 output, and invalid PBR/light/options values. The Scene bridge integration tests
 exercise real Scene rendering, transform/material/camera updates, visibility,
 active-camera fallback, recycled entity IDs, cleanup, PBR/light options crossing
-the bridge, and render-component JSON round trips. The example capture was
+the bridge, render-component JSON round trips, and animation-driven skinned
+triangle rendering with visibility/resource and invalid-input coverage. The example capture was
 inspected locally and showed the expected triangle.
 
 No Vulkan/OpenGL renderer or hardware rendering test exists yet. No editor

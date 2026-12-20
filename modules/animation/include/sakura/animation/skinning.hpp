@@ -35,6 +35,7 @@ struct SkinnedVertex {
   glm::vec3 position{0.0F};
   glm::vec3 normal{0.0F, 1.0F, 0.0F};
   std::vector<VertexInfluence> influences;
+  glm::vec2 uv{0.0F};
 };
 
 // CPU linear-blend skinning for a bone hierarchy and weighted vertices.
@@ -74,6 +75,19 @@ class SkeletalMesh {
   std::vector<glm::mat4> bone_world_;
   std::vector<glm::mat4> skinning_matrices_;
   std::vector<SkinnedVertex> skinned_vertices_;
+};
+
+// Renderable Scene component owned by the animation module. The renderer/scene
+// bridge evaluates mesh.skinned_vertices() into renderer vertices. Indices are
+// validated here and again by the bridge because the component is mutable.
+// Scene JSON deliberately rejects this component until a skeletal codec exists.
+struct SkeletalMeshComponent {
+  SkeletalMesh mesh;
+  std::vector<std::uint32_t> indices;
+  bool visible{true};
+
+  SkeletalMeshComponent(SkeletalMesh mesh, std::vector<std::uint32_t> indices,
+                        bool visible = true);
 };
 
 }  // namespace sakura::animation

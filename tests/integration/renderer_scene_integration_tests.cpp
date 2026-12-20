@@ -1,7 +1,10 @@
 #include "sakura/renderer_scene/scene_renderer.hpp"
 
+#include "sakura/animation/skeletal_animation.hpp"
+
 #include <cmath>
 #include <utility>
+#include <vector>
 
 #include "test_framework.hpp"
 
@@ -21,6 +24,16 @@ using sakura::scene::MaterialComponent;
 using sakura::scene::MeshComponent;
 using sakura::scene::Scene;
 using sakura::scene::Transform;
+using sakura::animation::AnimationError;
+using sakura::animation::Bone;
+using sakura::animation::BoneKeyframe;
+using sakura::animation::BoneTransform;
+using sakura::animation::SkeletonClip;
+using sakura::animation::SkeletalAnimator;
+using sakura::animation::SkeletalMesh;
+using sakura::animation::SkeletalMeshComponent;
+using sakura::animation::SkinnedVertex;
+using sakura::scene::SceneError;
 
 bool near(float actual, float expected, float tolerance = 0.0002F) {
   return std::abs(actual - expected) <= tolerance;
@@ -31,6 +44,26 @@ bool renderer_error_from(Function&& function) {
   try {
     std::forward<Function>(function)();
   } catch (const RendererError&) {
+    return true;
+  }
+  return false;
+}
+
+template <typename Function>
+bool scene_error_from(Function&& function) {
+  try {
+    std::forward<Function>(function)();
+  } catch (const SceneError&) {
+    return true;
+  }
+  return false;
+}
+
+template <typename Function>
+bool animation_error_from(Function&& function) {
+  try {
+    std::forward<Function>(function)();
+  } catch (const AnimationError&) {
     return true;
   }
   return false;
@@ -49,6 +82,32 @@ MeshComponent triangle_component() {
   }
   result.indices = triangle.indices;
   return result;
+}
+
+SkeletalMeshComponent skinned_triangle_component() {
+  const Mesh triangle = Mesh::triangle();
+  std::vector<SkinnedVertex> vertices;
+  vertices.reserve(triangle.vertices.size());
+  for (const auto& source : triangle.vertices) {
+    SkinnedVertex vertex;
+    vertex.position = source.position;
+    vertex.normal = source.normal;
+    vertex.uv = source.uv;
+    vertex.influences = {{0, 1.0F}};
+    vertices.push_back(std::move(vertex));
+  }
+  SkeletalMesh mesh({Bone{"root", -1, glm::mat4(1.0F)}}, std::move(vertices));
+  return SkeletalMeshComponent(std::move(mesh), triangle.indices);
+}
+
+void add_skeletal_triangle(Scene& scene, sakura::scene::Entity entity,
+                           const glm::vec4& color) {
+  scene.add_component<Transform>(entity);
+  scene.add_component<SkeletalMeshComponent>(entity, skinned_triangle_component());
+  MaterialComponent material;
+  material.base_color = color;
+  material.unlit = true;
+  scene.add_component<MaterialComponent>(entity, material);
 }
 
 void add_triangle(Scene& scene, sakura::scene::Entity entity, const glm::vec4& color) {
@@ -152,6 +211,84 @@ void scene_render_options_and_pbr() {
   SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.52F, 0.002F));
 }
 
+void scene_skinned_render_path_and_updates() {
+  Scene scene("Skinned renderer path");
+  const auto mesh_entity = scene.create_entity("Skinned triangle");
+  add_skeletal_triangle(scene, mesh_entity, {0.0F, 1.0F, 0.0F, 1.0F});
+  const auto camera_entity = scene.create_entity("Camera");
+  add_camera(scene, camera_entity);
+
+  SoftwareRenderer renderer;
+  SceneRenderer bridge(renderer);
+  RenderTarget target(32, 32);
+  bridge.render(scene, target, {0.0F, 0.0F, 0.0F, 1.0F});
+  SAKURA_CHECK(bridge.draw_count() == 1U);
+  SAKURA_CHECK(renderer.mesh_count() == 1U);
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].y, 1.0F));
+
+  auto& skeletal = scene.get_component<SkeletalMeshComponent>(mesh_entity);
+  SkeletonClip clip("move", 1.0F, false);
+  clip.set_track("root", {
+      BoneKeyframe{0.0F, BoneTransform{}},
+      BoneKeyframe{1.0F, BoneTransform{glm::vec3(2.0F, 0.0F, 0.0F),
+                                      glm::quat(1.0F, 0.0F, 0.0F, 0.0F),
+                                      glm::vec3(1.0F)}},
+  });
+  SkeletalAnimator animator;
+  animator.play(skeletal.mesh, clip);
+  SAKURA_CHECK(animator.update(1.0F) == 1U);
+  bridge.render(scene, target);
+  SAKURA_CHECK(bridge.draw_count() == 1U);
+  SAKURA_CHECK(renderer.mesh_count() == 1U);
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].y, 0.0F));
+
+  skeletal.visible = false;
+  bridge.render(scene, target);
+  SAKURA_CHECK(bridge.draw_count() == 0U);
+  SAKURA_CHECK(renderer.mesh_count() == 0U);
+  SAKURA_CHECK(renderer.material_count() == 0U);
+  skeletal.visible = true;
+
+  // The current Scene format rejects unsupported components instead of
+  // silently dropping skeletal data.
+  SAKURA_CHECK(scene_error_from([&] { (void)scene.to_json(); }));
+  bridge.render(scene, target);
+  SAKURA_CHECK(bridge.draw_count() == 1U);
+}
+
+void scene_skinned_render_validation() {
+  {
+    Scene scene("Ambiguous mesh components");
+    const auto entity = scene.create_entity();
+    add_skeletal_triangle(scene, entity, {1.0F, 0.0F, 0.0F, 1.0F});
+    scene.add_component<MeshComponent>(entity, triangle_component());
+    const auto camera = scene.create_entity();
+    add_camera(scene, camera);
+    SoftwareRenderer renderer;
+    SceneRenderer bridge(renderer);
+    RenderTarget target(8, 8);
+    SAKURA_CHECK(renderer_error_from([&] { bridge.render(scene, target); }));
+  }
+  {
+    Scene scene("Invalid skinned indices");
+    const auto entity = scene.create_entity();
+    add_skeletal_triangle(scene, entity, {1.0F, 0.0F, 0.0F, 1.0F});
+    scene.get_component<SkeletalMeshComponent>(entity).indices = {99};
+    const auto camera = scene.create_entity();
+    add_camera(scene, camera);
+    SoftwareRenderer renderer;
+    SceneRenderer bridge(renderer);
+    RenderTarget target(8, 8);
+    SAKURA_CHECK(renderer_error_from([&] { bridge.render(scene, target); }));
+  }
+  {
+    auto component = skinned_triangle_component();
+    SAKURA_CHECK(animation_error_from([&] {
+      SkeletalMeshComponent invalid(std::move(component.mesh), {});
+    }));
+  }
+}
+
 void scene_render_validation_and_recycled_entities() {
   {
     Scene scene("Missing transform");
@@ -208,6 +345,10 @@ int main() {
                             failures);
   sakura::testing::run_test("renderer scene options and PBR", scene_render_options_and_pbr,
                             failures);
+  sakura::testing::run_test("renderer scene skinned path and updates",
+                            scene_skinned_render_path_and_updates, failures);
+  sakura::testing::run_test("renderer scene skinned validation",
+                            scene_skinned_render_validation, failures);
   sakura::testing::run_test("renderer scene validation and recycled entities",
                             scene_render_validation_and_recycled_entities, failures);
   return failures == 0 ? 0 : 1;

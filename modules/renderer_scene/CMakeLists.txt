@@ -10,6 +10,7 @@ target_link_libraries(SakuraRendererScene
   PUBLIC
     Sakura::Renderer
     Sakura::Scene
+    Sakura::Animation
     glm::glm
 )
 target_compile_features(SakuraRendererScene PUBLIC cxx_std_20)

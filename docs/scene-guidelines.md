@@ -8,8 +8,8 @@ camera components, validated component access, entity views, versioned JSON
 scene load/save, parent-child hierarchies, and in-memory prefabs. Prefabs support
 deep component copying (including audio and render components), nested
 instantiation, cycle detection, and rollback on failed instantiation. Prefab
-asset files, asset GUID references, animation components, and editor integration
-are not yet implemented. Runtime audio binding is provided separately by
+asset files, asset GUID references, Scene-owned animation components, skeletal
+JSON/prefab codecs, and editor integration are not yet implemented. Runtime audio binding is provided separately by
 `SakuraAudioScene`; rendering is provided separately by `SakuraRendererScene`.
 
 ## Entity, hierarchy, and component rules
@@ -71,9 +71,12 @@ All current component types—`Name`, `Transform`, `Parent`, `AudioSource`,
 `AudioListener`, `MeshComponent`, `MaterialComponent`, and `CameraComponent`—have
 JSON codecs. If any other component type is present, `to_json` and `save` throw
 `SceneError` rather than silently dropping it. Removing the unsupported component
-makes the scene serializable again. Custom component codecs must be designed and
-tested before adding them to the format. Texture asset references and asset GUID
-resolution are not part of these codecs yet.
+makes the scene serializable again. In particular, the animation module's
+`SkeletalMeshComponent` is intentionally unsupported by the current JSON and
+prefab paths; the CPU renderer bridge does not change that boundary. Custom
+component codecs must be designed and tested before adding them to the format.
+Texture asset references and asset GUID resolution are not part of these codecs
+yet.
 
 Saves use a temporary file and rename; they do not provide cross-process locking
 or multi-file transactions. In-memory `Prefab` and `PrefabLibrary` objects are
