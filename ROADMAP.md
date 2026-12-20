@@ -48,9 +48,13 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 
 ## Phase 4 — Rendering expansion
 
-**Status: Planned**
+**Status: In progress — CPU textures, simple multi-light/PBR shading, and post-processing slice implemented; advanced rendering remains planned**
 
-PBR, lighting, shadows, IBL, HDR/tonemapping, anime rendering, Nishita atmosphere, post-processing, quality presets, and hardware capability detection. Each feature needs selectable settings and tests; stylized rendering is a first-class pipeline, not a cosmetic label.
+- [x] Backend-independent texture resources with nearest/linear filtering and repeat/clamp wrapping
+- [x] Explicit directional/point lights, emissive colors, roughness/metallic shading, exposure, Reinhard/ACES tone mapping, and sRGB output
+- [x] Scene material PBR fields and render-options forwarding through the Scene bridge
+- [x] Numeric renderer and Scene integration tests plus sanitizer validation
+- [ ] Shadows, IBL, full PBR, anime rendering, Nishita atmosphere, complete post-processing, quality presets, Scene light/asset serialization, and hardware capability detection
 
 ## Phase 5 — Gameplay systems
 
@@ -120,7 +124,7 @@ A subsystem is complete only when all applicable criteria are true:
 - The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and declarative audio/render components, Jolt physics, keyframed Transform animation, audio WAV/streaming/mixer/device and audio–Scene bridge slices, and a deterministic CPU software renderer with a Scene bridge.
 - Scene JSON currently serializes Name, Transform, Parent, and declarative AudioSource/AudioListener data; render components, prefab files, arbitrary component codecs, and asset GUID references are not implemented. Unsupported components cause explicit serialization errors rather than silent data loss.
 - The editor currently edits existing Scene entities through a headless controller; entity creation/destruction commands, ImGui widgets, docking, gizmos, asset browsing, editor layouts, and a windowed viewport are not implemented.
-- The software renderer currently handles opaque indexed triangles, simple diffuse/unlit materials, clipping, and depth testing; alpha blending, textures, PBR, lighting expansion, post-processing, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
+- The software renderer currently handles opaque indexed triangles, clipping/depth testing, nearest/linear textures, simple diffuse/unlit/multi-light/PBR shading, emissive colors, tone mapping, and sRGB output. Alpha blending, shadows, IBL, full PBR, stylized/atmosphere passes, complete post-processing, asset-backed textures, Scene light serialization, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
 - Skeletal animation, animation graphs, clip files, blending, retargeting, and animation editors are not implemented; only keyframed Transform animation is current.
 - No Vulkan/OpenGL renderer, visual ImGui editor, full asset pipeline, audio editor integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet. The implemented renderer is CPU-only and the editor is a headless data/controller slice.

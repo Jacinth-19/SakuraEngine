@@ -34,6 +34,9 @@ class SceneRenderer {
   // uses target.width / target.height; otherwise the component value is used.
   void render(scene::Scene& scene, RenderTarget& target,
               const glm::vec4& clear_color = glm::vec4(0.0F));
+  void render_with_options(scene::Scene& scene, RenderTarget& target,
+                           const RenderOptions& options,
+                           const glm::vec4& clear_color = glm::vec4(0.0F));
 
   // Removes only renderer resources owned by this bridge.
   void clear() noexcept;

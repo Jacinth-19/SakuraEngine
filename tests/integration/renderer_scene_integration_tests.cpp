@@ -8,7 +8,10 @@
 namespace {
 
 using sakura::renderer::Camera;
+using sakura::renderer::Light;
+using sakura::renderer::LightType;
 using sakura::renderer::Mesh;
+using sakura::renderer::RenderOptions;
 using sakura::renderer::RenderTarget;
 using sakura::renderer::RendererError;
 using sakura::renderer::SceneRenderer;
@@ -131,6 +134,30 @@ void scene_render_path_and_updates() {
   SAKURA_CHECK(scene_error_from([&] { (void)scene.to_json(); }));
 }
 
+void scene_render_options_and_pbr() {
+  Scene scene("Scene lighting");
+  const auto mesh_entity = scene.create_entity("Triangle");
+  add_triangle(scene, mesh_entity, {0.5F, 0.5F, 0.5F, 1.0F});
+  auto& material = scene.get_component<MaterialComponent>(mesh_entity);
+  material.unlit = false;
+  material.roughness = 1.0F;
+  material.metallic = 0.0F;
+  const auto camera_entity = scene.create_entity("Camera");
+  add_camera(scene, camera_entity);
+
+  SoftwareRenderer renderer;
+  SceneRenderer bridge(renderer);
+  RenderTarget target(32, 32);
+  RenderOptions options;
+  options.ambient = glm::vec3(0.0F);
+  Light light;
+  light.type = LightType::Directional;
+  light.direction = {0.0F, 0.0F, 1.0F};
+  options.lights = {light};
+  bridge.render_with_options(scene, target, options);
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.52F, 0.002F));
+}
+
 void scene_render_validation_and_recycled_entities() {
   {
     Scene scene("Missing transform");
@@ -184,6 +211,8 @@ void scene_render_validation_and_recycled_entities() {
 int main() {
   int failures = 0;
   sakura::testing::run_test("renderer scene path and updates", scene_render_path_and_updates,
+                            failures);
+  sakura::testing::run_test("renderer scene options and PBR", scene_render_options_and_pbr,
                             failures);
   sakura::testing::run_test("renderer scene validation and recycled entities",
                             scene_render_validation_and_recycled_entities, failures);

@@ -1,7 +1,6 @@
 #include "sakura/renderer/renderer.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
@@ -44,14 +43,18 @@ bool finite(const glm::mat4& value) {
   return true;
 }
 
+bool nonnegative(const glm::vec3& value) {
+  return value.x >= 0.0F && value.y >= 0.0F && value.z >= 0.0F;
+}
+
 std::size_t pixel_count(std::uint32_t width, std::uint32_t height) {
   if (width == 0 || height == 0) {
-    throw RendererError("render target dimensions must be positive");
+    throw RendererError("image dimensions must be positive");
   }
   const std::size_t w = width;
   const std::size_t h = height;
   if (w > std::numeric_limits<std::size_t>::max() / h) {
-    throw RendererError("render target size overflow");
+    throw RendererError("image size overflow");
   }
   return w * h;
 }
@@ -60,6 +63,7 @@ struct ClipVertex {
   glm::vec4 clip{0.0F};
   glm::vec3 world_position{0.0F};
   glm::vec3 world_normal{0.0F};
+  glm::vec2 uv{0.0F};
 };
 
 struct ScreenVertex {
@@ -69,17 +73,10 @@ struct ScreenVertex {
   float inverse_w{0.0F};
   glm::vec3 world_position{0.0F};
   glm::vec3 world_normal{0.0F};
+  glm::vec2 uv{0.0F};
 };
 
-enum class ClipPlane {
-  PositiveW,
-  Left,
-  Right,
-  Bottom,
-  Top,
-  Near,
-  Far,
-};
+enum class ClipPlane { PositiveW, Left, Right, Bottom, Top, Near, Far };
 
 float plane_distance(const ClipVertex& vertex, ClipPlane plane) {
   switch (plane) {
@@ -106,6 +103,7 @@ ClipVertex interpolate_clip(const ClipVertex& from, const ClipVertex& to, float 
   result.clip = glm::mix(from.clip, to.clip, amount);
   result.world_position = glm::mix(from.world_position, to.world_position, amount);
   result.world_normal = glm::mix(from.world_normal, to.world_normal, amount);
+  result.uv = glm::mix(from.uv, to.uv, amount);
   return result;
 }
 
@@ -151,11 +149,157 @@ ScreenVertex make_screen_vertex(const ClipVertex& vertex, std::uint32_t width,
   result.depth = (ndc_z + 1.0F) * 0.5F;
   result.world_position = vertex.world_position;
   result.world_normal = vertex.world_normal;
+  result.uv = vertex.uv;
+  if (!std::isfinite(result.x) || !std::isfinite(result.y) || !std::isfinite(result.depth)) {
+    throw RendererError("clip coordinates produced a non-finite screen vertex");
+  }
   return result;
 }
 
+std::uint32_t wrapped_index(int index, std::uint32_t size, Texture::Wrap wrap) {
+  if (wrap == Texture::Wrap::ClampToEdge) {
+    return static_cast<std::uint32_t>(std::clamp(index, 0, static_cast<int>(size - 1U)));
+  }
+  int wrapped = index % static_cast<int>(size);
+  if (wrapped < 0) {
+    wrapped += static_cast<int>(size);
+  }
+  return static_cast<std::uint32_t>(wrapped);
+}
+
+glm::vec4 sample_texture(const Texture& texture, glm::vec2 uv) {
+  if (!finite(uv)) {
+    throw RendererError("texture coordinates must be finite");
+  }
+  if (texture.wrap == Texture::Wrap::Repeat) {
+    uv.x -= std::floor(uv.x);
+    uv.y -= std::floor(uv.y);
+  } else if (texture.wrap == Texture::Wrap::ClampToEdge) {
+    uv = glm::clamp(uv, glm::vec2(0.0F), glm::vec2(1.0F));
+  } else {
+    throw RendererError("texture wrap mode is invalid");
+  }
+
+  if (texture.filter == Texture::Filter::Nearest) {
+    const int x = static_cast<int>(std::floor(uv.x * static_cast<float>(texture.width)));
+    const int y = static_cast<int>(std::floor(uv.y * static_cast<float>(texture.height)));
+    const auto ix = wrapped_index(x, texture.width, texture.wrap);
+    const auto iy = wrapped_index(y, texture.height, texture.wrap);
+    return texture.pixels[static_cast<std::size_t>(iy) * texture.width + ix];
+  }
+  if (texture.filter != Texture::Filter::Linear) {
+    throw RendererError("texture filter mode is invalid");
+  }
+
+  // Texture coordinates address texel centers at (i + 0.5) / size.
+  const float x = uv.x * static_cast<float>(texture.width) - 0.5F;
+  const float y = uv.y * static_cast<float>(texture.height) - 0.5F;
+  const int x0 = static_cast<int>(std::floor(x));
+  const int y0 = static_cast<int>(std::floor(y));
+  const float tx = x - static_cast<float>(x0);
+  const float ty = y - static_cast<float>(y0);
+  const auto ix0 = wrapped_index(x0, texture.width, texture.wrap);
+  const auto ix1 = wrapped_index(x0 + 1, texture.width, texture.wrap);
+  const auto iy0 = wrapped_index(y0, texture.height, texture.wrap);
+  const auto iy1 = wrapped_index(y0 + 1, texture.height, texture.wrap);
+  const glm::vec4 top_left = texture.pixels[static_cast<std::size_t>(iy0) * texture.width + ix0];
+  const glm::vec4 top_right = texture.pixels[static_cast<std::size_t>(iy0) * texture.width + ix1];
+  const glm::vec4 bottom_left = texture.pixels[static_cast<std::size_t>(iy1) * texture.width + ix0];
+  const glm::vec4 bottom_right = texture.pixels[static_cast<std::size_t>(iy1) * texture.width + ix1];
+  return glm::mix(glm::mix(top_left, top_right, tx), glm::mix(bottom_left, bottom_right, tx), ty);
+}
+
+float aces_tonemap(float value) {
+  const float mapped = (value * (2.51F * value + 0.03F)) /
+                       (value * (2.43F * value + 0.59F) + 0.14F);
+  return std::clamp(mapped, 0.0F, 1.0F);
+}
+
+float linear_to_srgb(float value) {
+  value = std::clamp(value, 0.0F, 1.0F);
+  return value <= 0.0031308F ? value * 12.92F
+                             : 1.055F * std::pow(value, 1.0F / 2.4F) - 0.055F;
+}
+
+glm::vec4 shade_fragment(const glm::vec3& normal, const glm::vec3& world_position,
+                         glm::vec2 uv, const Material& material, const Texture* texture,
+                         const Camera& camera, const RenderOptions& options) {
+  glm::vec4 texel(1.0F);
+  if (texture != nullptr) {
+    texel = sample_texture(*texture, uv);
+  }
+  const glm::vec3 base = glm::vec3(material.base_color.x, material.base_color.y,
+                                   material.base_color.z) *
+                         glm::vec3(texel.x, texel.y, texel.z);
+  const float alpha = material.base_color.a * texel.a;
+  if (material.unlit) {
+    return glm::vec4(base + material.emissive, alpha);
+  }
+
+  glm::vec3 n = normal;
+  if (glm::length(n) <= 1.0e-8F) {
+    n = glm::vec3(0.0F, 0.0F, 1.0F);
+  } else {
+    n = glm::normalize(n);
+  }
+  glm::vec3 view = camera.position - world_position;
+  if (glm::length(view) <= 1.0e-8F) {
+    view = -camera.forward;
+  } else {
+    view = glm::normalize(view);
+  }
+
+  const bool legacy_light = options.lights.empty();
+  const glm::vec3 ambient = legacy_light ? glm::vec3(0.2F) : options.ambient;
+  glm::vec3 color = base * ambient + material.emissive;
+  const float shininess = glm::mix(2.0F, 256.0F, 1.0F - material.roughness);
+  const float specular_strength = glm::mix(0.04F, 1.0F, material.metallic) *
+                                  (1.0F - 0.5F * material.roughness);
+
+  auto accumulate_light = [&](const Light& light) {
+    glm::vec3 toward_light;
+    float attenuation = 1.0F;
+    if (light.type == LightType::Directional) {
+      toward_light = glm::normalize(light.direction);
+    } else if (light.type == LightType::Point) {
+      const glm::vec3 delta = light.position - world_position;
+      const float distance = glm::length(delta);
+      if (distance <= 1.0e-8F || distance >= light.range) {
+        return;
+      }
+      toward_light = delta / distance;
+      attenuation = 1.0F - distance / light.range;
+    } else {
+      return;
+    }
+    const float diffuse = std::max(0.0F, glm::dot(n, toward_light));
+    glm::vec3 half_vector = toward_light + view;
+    float specular = 0.0F;
+    if (glm::length(half_vector) > 1.0e-8F) {
+      half_vector = glm::normalize(half_vector);
+      specular = std::pow(std::max(0.0F, glm::dot(n, half_vector)), shininess) *
+                 specular_strength;
+    }
+    const glm::vec3 light_color = light.color * (light.intensity * attenuation);
+    color += light_color * (base * (diffuse * (1.0F - material.metallic)) +
+                            glm::vec3(specular));
+  };
+
+  if (legacy_light) {
+    Light light;
+    light.direction = glm::normalize(glm::vec3(-0.4F, 0.8F, 0.6F));
+    accumulate_light(light);
+  } else {
+    for (const Light& light : options.lights) {
+      accumulate_light(light);
+    }
+  }
+  return glm::vec4(color, alpha);
+}
+
 void rasterize_triangle(const ScreenVertex& a, const ScreenVertex& b, const ScreenVertex& c,
-                        const Material& material, RenderTarget& target) {
+                        const Material& material, const Texture* texture, const Camera& camera,
+                        const RenderOptions& options, RenderTarget& target) {
   const float area = edge(a, b, c.x, c.y);
   if (!std::isfinite(area) || std::abs(area) <= 1.0e-8F) {
     return;
@@ -189,7 +333,6 @@ void rasterize_triangle(const ScreenVertex& a, const ScreenVertex& b, const Scre
   } else {
     face_normal = glm::vec3(0.0F, 0.0F, 1.0F);
   }
-  const glm::vec3 light_direction = glm::normalize(glm::vec3(-0.4F, 0.8F, 0.6F));
 
   for (int y = y_begin; y <= y_end; ++y) {
     for (int x = x_begin; x <= x_end; ++x) {
@@ -208,7 +351,7 @@ void rasterize_triangle(const ScreenVertex& a, const ScreenVertex& b, const Scre
       }
       const std::size_t pixel = static_cast<std::size_t>(y) * target.width +
                                 static_cast<std::size_t>(x);
-      if (depth >= target.depth[pixel]) {
+      if (depth > target.depth[pixel]) {
         continue;
       }
       const float inverse_w = weight_a * a.inverse_w + weight_b * b.inverse_w +
@@ -228,15 +371,16 @@ void rasterize_triangle(const ScreenVertex& a, const ScreenVertex& b, const Scre
       if (back_facing) {
         normal = -normal;
       }
-
-      float light = 1.0F;
-      if (!material.unlit) {
-        const float diffuse = std::max(0.0F, glm::dot(normal, light_direction));
-        light = 0.2F + 0.8F * diffuse;
-      }
-      const glm::vec3 base_color(material.base_color.x, material.base_color.y,
-                                 material.base_color.z);
-      target.color[pixel] = glm::vec4(base_color * light, material.base_color.a);
+      const glm::vec2 uv = (weight_a * a.uv * a.inverse_w +
+                            weight_b * b.uv * b.inverse_w +
+                            weight_c * c.uv * c.inverse_w) /
+                           inverse_w;
+      const glm::vec3 world_position = (weight_a * a.world_position * a.inverse_w +
+                                        weight_b * b.world_position * b.inverse_w +
+                                        weight_c * c.world_position * c.inverse_w) /
+                                       inverse_w;
+      target.color[pixel] = shade_fragment(normal, world_position, uv, material, texture, camera,
+                                           options);
       target.depth[pixel] = depth;
     }
   }
@@ -245,6 +389,7 @@ void rasterize_triangle(const ScreenVertex& a, const ScreenVertex& b, const Scre
 struct PreparedCommand {
   const Mesh* mesh{nullptr};
   const Material* material{nullptr};
+  const Texture* texture{nullptr};
   glm::mat4 model{1.0F};
   glm::mat4 view_projection{1.0F};
   glm::mat3 normal_matrix{1.0F};
@@ -256,10 +401,33 @@ ClipVertex make_clip_vertex(const Vertex& vertex, const PreparedCommand& command
   result.clip = command.view_projection * world;
   result.world_position = glm::vec3(world);
   result.world_normal = command.normal_matrix * vertex.normal;
-  if (!finite(result.clip) || !finite(result.world_position) || !finite(result.world_normal)) {
+  result.uv = vertex.uv;
+  if (!finite(result.clip) || !finite(result.world_position) || !finite(result.world_normal) ||
+      !finite(result.uv)) {
     throw RendererError("draw transform produced non-finite clip coordinates");
   }
   return result;
+}
+
+void post_process(RenderTarget& target, const RenderOptions& options) {
+  if (options.tone_mapping == ToneMapping::None && !options.output_srgb) {
+    return;
+  }
+  for (glm::vec4& color : target.color) {
+    glm::vec3 rgb(color.x, color.y, color.z);
+    rgb = glm::max(rgb, glm::vec3(0.0F)) * options.exposure;
+    if (options.tone_mapping == ToneMapping::Reinhard) {
+      rgb = rgb / (glm::vec3(1.0F) + rgb);
+    } else if (options.tone_mapping == ToneMapping::ACES) {
+      rgb = {aces_tonemap(rgb.x), aces_tonemap(rgb.y), aces_tonemap(rgb.z)};
+    } else if (options.tone_mapping != ToneMapping::None) {
+      throw RendererError("tone mapping mode is invalid");
+    }
+    if (options.output_srgb) {
+      rgb = {linear_to_srgb(rgb.x), linear_to_srgb(rgb.y), linear_to_srgb(rgb.z)};
+    }
+    color = glm::vec4(rgb, color.a);
+  }
 }
 
 }  // namespace
@@ -289,9 +457,32 @@ Mesh Mesh::triangle() {
   return result;
 }
 
+void Texture::validate() const {
+  const std::size_t count = pixel_count(width, height);
+  if (pixels.size() != count) {
+    throw RendererError("texture pixel buffer does not match its dimensions");
+  }
+  if (filter != Filter::Nearest && filter != Filter::Linear) {
+    throw RendererError("texture filter mode is invalid");
+  }
+  if (wrap != Wrap::Repeat && wrap != Wrap::ClampToEdge) {
+    throw RendererError("texture wrap mode is invalid");
+  }
+  for (const glm::vec4& pixel : pixels) {
+    if (!finite(pixel) || pixel.x < 0.0F || pixel.y < 0.0F || pixel.z < 0.0F ||
+        pixel.a < 0.0F || pixel.a > 1.0F) {
+      throw RendererError("texture pixels must be finite with non-negative RGB and alpha in [0, 1]");
+    }
+  }
+}
+
 void Material::validate() const {
-  if (!finite(base_color) || base_color.a < 0.0F || base_color.a > 1.0F) {
-    throw RendererError("material base color must be finite with alpha in [0, 1]");
+  if (!finite(base_color) || !finite(emissive) || !std::isfinite(roughness) ||
+      !std::isfinite(metallic) || base_color.x < 0.0F || base_color.y < 0.0F ||
+      base_color.z < 0.0F || base_color.a < 0.0F || base_color.a > 1.0F ||
+      !nonnegative(emissive) || roughness < 0.0F || roughness > 1.0F || metallic < 0.0F ||
+      metallic > 1.0F) {
+    throw RendererError("material values must be finite with valid color/PBR ranges");
   }
 }
 
@@ -312,13 +503,35 @@ void Camera::validate() const {
   }
 }
 
+void Light::validate() const {
+  if (!finite(direction) || !finite(position) || !finite(color) ||
+      !std::isfinite(intensity) || !std::isfinite(range) || !nonnegative(color) ||
+      intensity < 0.0F || range <= 0.0F ||
+      (type == LightType::Directional && glm::length(direction) <= 1.0e-6F) ||
+      (type != LightType::Directional && type != LightType::Point)) {
+    throw RendererError("light values or type are invalid");
+  }
+}
+
+void RenderOptions::validate() const {
+  if (!finite(ambient) || !nonnegative(ambient) || !std::isfinite(exposure) || exposure <= 0.0F) {
+    throw RendererError("render ambient/exposure values are invalid");
+  }
+  if (tone_mapping != ToneMapping::None && tone_mapping != ToneMapping::Reinhard &&
+      tone_mapping != ToneMapping::ACES) {
+    throw RendererError("tone mapping mode is invalid");
+  }
+  for (const Light& light : lights) {
+    light.validate();
+  }
+}
+
 RenderTarget::RenderTarget(std::uint32_t width, std::uint32_t height) {
   resize(width, height);
 }
 
 void RenderTarget::resize(std::uint32_t new_width, std::uint32_t new_height) {
   const std::size_t count = pixel_count(new_width, new_height);
-  // Allocate both buffers before changing any observable target state.
   std::vector<glm::vec4> new_color(count);
   std::vector<float> new_depth(count);
   color = std::move(new_color);
@@ -366,9 +579,26 @@ class SoftwareRenderer::Impl {
     return id;
   }
 
+  TextureId add_texture(const Texture& texture) {
+    texture.validate();
+    if (next_texture == invalid_texture) {
+      throw RendererError("texture ID space exhausted");
+    }
+    const TextureId id = next_texture;
+    const auto [it, inserted] = textures.emplace(id, texture);
+    if (!inserted) {
+      throw RendererError("texture ID is already in use");
+    }
+    (void)it;
+    ++next_texture;
+    return id;
+  }
+
   void render(const Camera& camera, const std::vector<DrawCommand>& commands,
-              RenderTarget& target, const glm::vec4& clear_color) const {
+              RenderTarget& target, const RenderOptions& options,
+              const glm::vec4& clear_color) const {
     camera.validate();
+    options.validate();
     target.validate();
     if (!finite(clear_color)) {
       throw RendererError("clear color must be finite");
@@ -398,6 +628,14 @@ class SoftwareRenderer::Impl {
       if (mesh_it == meshes.end() || material_it == materials.end()) {
         throw RendererError("draw command references an unknown mesh or material");
       }
+      const Texture* texture = nullptr;
+      if (material_it->second.texture != invalid_texture) {
+        const auto texture_it = textures.find(material_it->second.texture);
+        if (texture_it == textures.end()) {
+          throw RendererError("material references an unknown texture");
+        }
+        texture = &texture_it->second;
+      }
       if (!finite(command.transform)) {
         throw RendererError("draw transform must be finite");
       }
@@ -406,7 +644,7 @@ class SoftwareRenderer::Impl {
       if (!finite(normal_matrix)) {
         throw RendererError("draw transform must be invertible");
       }
-      prepared.push_back(PreparedCommand{&mesh_it->second, &material_it->second,
+      prepared.push_back(PreparedCommand{&mesh_it->second, &material_it->second, texture,
                                          command.transform, view_projection, normal_matrix});
     }
 
@@ -439,16 +677,19 @@ class SoftwareRenderer::Impl {
           const ScreenVertex b = make_screen_vertex(polygon[corner], target.width, target.height);
           const ScreenVertex c = make_screen_vertex(polygon[corner + 1U], target.width,
                                                      target.height);
-          rasterize_triangle(a, b, c, *command.material, target);
+          rasterize_triangle(a, b, c, *command.material, command.texture, camera, options, target);
         }
       }
     }
+    post_process(target, options);
   }
 
   std::unordered_map<MeshId, Mesh> meshes;
   std::unordered_map<MaterialId, Material> materials;
+  std::unordered_map<TextureId, Texture> textures;
   MeshId next_mesh{1};
   MaterialId next_material{1};
+  TextureId next_texture{1};
 };
 
 SoftwareRenderer::SoftwareRenderer() : impl_(std::make_unique<Impl>()) {}
@@ -463,6 +704,10 @@ MaterialId SoftwareRenderer::add_material(const Material& material) {
   return impl_->add_material(material);
 }
 
+TextureId SoftwareRenderer::add_texture(const Texture& texture) {
+  return impl_->add_texture(texture);
+}
+
 bool SoftwareRenderer::remove_mesh(MeshId mesh) noexcept {
   return impl_->meshes.erase(mesh) != 0U;
 }
@@ -471,9 +716,20 @@ bool SoftwareRenderer::remove_material(MaterialId material) noexcept {
   return impl_->materials.erase(material) != 0U;
 }
 
+bool SoftwareRenderer::remove_texture(TextureId texture) noexcept {
+  for (const auto& [id, material] : impl_->materials) {
+    (void)id;
+    if (material.texture == texture) {
+      return false;
+    }
+  }
+  return impl_->textures.erase(texture) != 0U;
+}
+
 void SoftwareRenderer::clear() noexcept {
   impl_->meshes.clear();
   impl_->materials.clear();
+  impl_->textures.clear();
 }
 
 std::size_t SoftwareRenderer::mesh_count() const noexcept {
@@ -484,9 +740,20 @@ std::size_t SoftwareRenderer::material_count() const noexcept {
   return impl_->materials.size();
 }
 
+std::size_t SoftwareRenderer::texture_count() const noexcept {
+  return impl_->textures.size();
+}
+
 void SoftwareRenderer::render(const Camera& camera, const std::vector<DrawCommand>& commands,
                               RenderTarget& target, const glm::vec4& clear_color) const {
-  impl_->render(camera, commands, target, clear_color);
+  impl_->render(camera, commands, target, RenderOptions{}, clear_color);
+}
+
+void SoftwareRenderer::render_with_options(const Camera& camera,
+                                           const std::vector<DrawCommand>& commands,
+                                           RenderTarget& target, const RenderOptions& options,
+                                           const glm::vec4& clear_color) const {
+  impl_->render(camera, commands, target, options, clear_color);
 }
 
 }  // namespace sakura::renderer

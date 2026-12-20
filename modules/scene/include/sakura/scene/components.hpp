@@ -70,6 +70,10 @@ struct MeshComponent {
 
 struct MaterialComponent {
   glm::vec4 base_color{0.8F, 0.8F, 0.8F, 1.0F};
+  glm::vec3 emissive{0.0F};
+  float roughness{0.5F};
+  float metallic{0.0F};
+  // Texture asset references/resolution are a later asset-pipeline milestone.
   bool double_sided{false};
   bool unlit{false};
 

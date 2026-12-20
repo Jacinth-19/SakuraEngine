@@ -12,7 +12,7 @@ Sakura Engine has tested vertical slices for:
 - **Animation:** keyframed Transform clips with interpolation, looping, scrubbing, and Scene write-back.
 - **Audio:** incremental WAV streaming, WAV input/output, mono/stereo mixing, resampling, looping, spatialization, and miniaudio playback backends.
 - **Audio–Scene bridge:** declarative audio source/listener components, JSON persistence, prefab copying, and explicit mixer/Transform synchronization.
-- **Software rendering:** backend-independent mesh/material/camera resources, deterministic triangle rasterization with clipping and depth testing, and an explicit Scene render bridge. The renderer example writes a verified PPM capture; it does not use a GPU or window.
+- **Software rendering:** backend-independent mesh/material/camera/texture resources, deterministic triangle rasterization with clipping and depth testing, nearest/linear sampling, simple multi-light/PBR shading, tone mapping/sRGB output, and an explicit Scene render bridge. The renderer example writes a verified PPM capture; it does not use a GPU or window.
 - **Editor data foundation:** a headless controller edits real Scene entities through selection, transform/hierarchy/component commands, undo/redo, and persistent settings. It is not a visual ImGui editor or windowed viewport.
 
 The build and CTest pipeline is part of the foundation. Headless, integration, and sanitizer tests are verified. Desktop GLFW execution requires a graphical session and platform development packages. **Audible audio hardware playback has not been validated.**
@@ -49,7 +49,7 @@ The headless option builds and tests the platform-independent core, scene, physi
 | Module | Purpose | Current status |
 | --- | --- | --- |
 | SakuraCore | Lifecycle, logging, events, input, configuration, platform and window abstraction | Foundation implemented; tests in `tests/` |
-| SakuraRenderer | Deterministic software triangle renderer and backend-independent render resources | Initial CPU slice implemented; Vulkan/OpenGL and render graph planned |
+| SakuraRenderer | Deterministic software triangle renderer, textures, simple multi-light/PBR shading and post-processing | Initial CPU expansion implemented; Vulkan/OpenGL, shadows, IBL and render graph planned |
 | SakuraRendererScene | Explicit Scene mesh/material/camera-to-renderer bridge | Implemented and tested; render-component JSON planned |
 | SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render components, JSON scenes, hierarchies and in-memory prefabs | Vertical slice implemented; prefab asset serialization and render codecs planned |
 | SakuraEditor | Headless Scene commands, selection, undo/redo and settings; visual editor planned | Initial controller implemented and tested |

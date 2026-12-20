@@ -211,9 +211,15 @@ void EditorController::set_parent(scene::Entity child, scene::Entity parent) {
 }
 
 void EditorController::validate_material(const scene::MaterialComponent& material) {
-  if (!finite(material.base_color) || material.base_color.a < 0.0F ||
-      material.base_color.a > 1.0F) {
-    throw EditorError("material color must be finite with alpha in [0, 1]");
+  if (!finite(material.base_color) || !finite(material.emissive) ||
+      !std::isfinite(material.roughness) || !std::isfinite(material.metallic) ||
+      material.base_color.x < 0.0F || material.base_color.y < 0.0F ||
+      material.base_color.z < 0.0F || material.base_color.a < 0.0F ||
+      material.base_color.a > 1.0F || material.emissive.x < 0.0F ||
+      material.emissive.y < 0.0F || material.emissive.z < 0.0F ||
+      material.roughness < 0.0F || material.roughness > 1.0F || material.metallic < 0.0F ||
+      material.metallic > 1.0F) {
+    throw EditorError("material color/PBR values must be finite and in valid ranges");
   }
 }
 

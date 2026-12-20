@@ -10,19 +10,36 @@ GPU backend.
 
 The renderer currently supports indexed triangles, model/view/projection
 transforms, perspective clipping, a depth buffer, back-face culling (with an
-explicit double-sided option), unlit or simple diffuse lighting, and linear-color
-pixel output. It does **not** implement Vulkan or OpenGL device/swapchain
-management, GPU command buffers, descriptors, shader compilation/caching, GPU
-memory, a render graph, textures, PBR, shadows, post-processing, or hardware
-presentation. Those remain later roadmap work.
+explicit double-sided option), nearest/linear texture sampling with repeat or
+clamp wrapping, emissive materials, simple multi-light Lambert/specular shading,
+roughness/metallic parameters, optional Reinhard/ACES tone mapping, exposure,
+and optional sRGB output. The original `render()` path retains the legacy single
+directional light; `render_with_options()` enables explicit directional/point
+lights and post-processing. Scene materials carry the backend-independent
+emissive/roughness/metallic values through `SceneRenderer`.
+
+It does **not** implement Vulkan or OpenGL device/swapchain management, GPU
+command buffers, descriptors, shader compilation/caching, GPU memory, a render
+graph, shadows, IBL, anime/stylized rendering, Nishita atmosphere, asset-backed
+texture resolution, Scene light components/serialization, quality presets, or
+hardware presentation. Those remain later roadmap work. Alpha is still stored
+but not blended; current draws are opaque/depth-writing.
 
 ## Public data and ownership
 
 - `Vertex` contains position, normal, and UV attributes. `Mesh` owns vertex and
   index vectors and validates non-empty triangle index lists and bounds.
-- `Material` owns base color and double-sided/unlit flags. Alpha is validated in
+- `Material` owns base color, emissive color, roughness/metallic values,
+  double-sided/unlit flags, and an optional texture ID. Alpha is validated in
   `[0, 1]` and stored in the output, but **alpha blending is not implemented**;
-  current draws are opaque/depth-writing.
+  current draws are opaque/depth-writing. Texture IDs are validated when a draw
+  is prepared; a referenced texture cannot be removed while a material uses it.
+- `Texture` owns a float RGBA pixel buffer and nearest/linear filtering with
+  repeat/clamp wrapping. Pixels use linear color and may contain HDR values.
+- `RenderOptions` owns explicit lights and post-processing settings. Directional
+  lights use a direction toward the light; point lights use position, range,
+  and linear attenuation. An empty light list selects the legacy light. Tone
+  mapping/exposure and sRGB encoding are applied after rasterization.
 - `Camera` validates finite, non-parallel forward/up vectors and a usable
   perspective projection. Positions and directions use right-handed world space;
   the camera looks along its forward vector.
@@ -66,15 +83,19 @@ hardware-validation result.
 
 ## Validation and limitations
 
-The renderer unit tests exercise validation, resource lifecycle, actual pixels,
-clear/depth behavior, draw order, and unknown-resource errors. The Scene bridge
-integration tests exercise real Scene rendering, transform/material/camera
-updates, visibility, active-camera fallback, recycled entity IDs, cleanup, and
-unsupported JSON serialization. The example capture was inspected locally and
-showed the expected triangle.
+The renderer unit tests exercise validation, resource/texture lifecycle, actual
+pixels, clear/depth behavior, draw order, nearest/linear texture sampling,
+unknown-resource errors, numeric directional/point lighting, Reinhard/sRGB
+output, and invalid PBR/light/options values. The Scene bridge integration tests
+exercise real Scene rendering, transform/material/camera updates, visibility,
+active-camera fallback, recycled entity IDs, cleanup, PBR/light options crossing
+the bridge, and unsupported JSON serialization. The example capture was
+inspected locally and showed the expected triangle.
 
 No Vulkan/OpenGL renderer or hardware rendering test exists yet. No editor
 viewport, editor screenshot, GIF, or hardware presentation claim is made by this
 slice. Cross-platform and hardware rendering remain unverified. The renderer is
 deterministic for a fixed input and target, but it is not intended as a
-performance or visual-parity reference for a future GPU backend.
+performance or visual-parity reference for a future GPU backend. Simple PBR and
+post-processing are CPU reference features, not a claim of complete physically
+based rendering or a full post-processing stack.

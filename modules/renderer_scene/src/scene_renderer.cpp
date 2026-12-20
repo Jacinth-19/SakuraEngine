@@ -75,6 +75,9 @@ Mesh convert_mesh(const scene::MeshComponent& component) {
 Material convert_material(const scene::MaterialComponent& component) {
   Material result;
   result.base_color = component.base_color;
+  result.emissive = component.emissive;
+  result.roughness = component.roughness;
+  result.metallic = component.metallic;
   result.double_sided = component.double_sided;
   result.unlit = component.unlit;
   result.validate();
@@ -213,7 +216,8 @@ class SceneRenderer::Impl {
     }
   }
 
-  void render(RenderTarget& target, const glm::vec4& clear_color) {
+  void render(RenderTarget& target, const glm::vec4& clear_color,
+              const RenderOptions* options) {
     if (target.width == 0 || target.height == 0) {
       throw RendererError("render target dimensions must be positive");
     }
@@ -226,7 +230,11 @@ class SceneRenderer::Impl {
     } else {
       camera.aspect_ratio = static_cast<float>(target.width) / static_cast<float>(target.height);
     }
-    renderer_.render(camera, commands_, target, clear_color);
+    if (options == nullptr) {
+      renderer_.render(camera, commands_, target, clear_color);
+    } else {
+      renderer_.render_with_options(camera, commands_, target, *options, clear_color);
+    }
   }
 
   void clear() noexcept {
@@ -274,7 +282,14 @@ void SceneRenderer::update(scene::Scene& scene) {
 void SceneRenderer::render(scene::Scene& scene, RenderTarget& target,
                            const glm::vec4& clear_color) {
   impl_->update(scene);
-  impl_->render(target, clear_color);
+  impl_->render(target, clear_color, nullptr);
+}
+
+void SceneRenderer::render_with_options(scene::Scene& scene, RenderTarget& target,
+                                        const RenderOptions& options,
+                                        const glm::vec4& clear_color) {
+  impl_->update(scene);
+  impl_->render(target, clear_color, &options);
 }
 
 void SceneRenderer::clear() noexcept {
