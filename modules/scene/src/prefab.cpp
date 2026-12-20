@@ -164,6 +164,10 @@ Entity PrefabLibrary::instantiate_impl(Scene& target,
       target.add_component<CameraComponent>(destination,
                                              source.get_component<CameraComponent>(source_entity));
     }
+    if (source.has_component<LightComponent>(source_entity)) {
+      target.add_component<LightComponent>(destination,
+                                            source.get_component<LightComponent>(source_entity));
+    }
     if (source.has_component<RigidBodyComponent>(source_entity)) {
       target.add_component<RigidBodyComponent>(
           destination, source.get_component<RigidBodyComponent>(source_entity));

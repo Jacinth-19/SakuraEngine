@@ -494,6 +494,71 @@ Json camera_to_json(const CameraComponent& camera) {
           {"active", camera.active}};
 }
 
+void validate_light(const LightComponent& light) {
+  if (light.type != LightType::Directional && light.type != LightType::Point) {
+    throw SceneError("unknown light type");
+  }
+  if (!finite_vec3(light.direction) || !finite_vec3(light.position) ||
+      !finite_vec3(light.color) || !std::isfinite(light.intensity) ||
+      !std::isfinite(light.range) || light.color.x < 0.0F || light.color.y < 0.0F ||
+      light.color.z < 0.0F || light.intensity < 0.0F || light.range <= 0.0F ||
+      (light.type == LightType::Directional && glm::length(light.direction) <= 1.0e-6F)) {
+    throw SceneError("light values or type are invalid");
+  }
+}
+
+const char* light_type_to_string(LightType type) {
+  switch (type) {
+    case LightType::Directional:
+      return "directional";
+    case LightType::Point:
+      return "point";
+  }
+  throw SceneError("unknown light type");
+}
+
+LightType parse_light_type(const Json& value) {
+  if (!value.is_string()) {
+    throw SceneError("light.type must be a string");
+  }
+  const std::string type = value.get<std::string>();
+  if (type == "directional") {
+    return LightType::Directional;
+  }
+  if (type == "point") {
+    return LightType::Point;
+  }
+  throw SceneError("unknown light type '" + type + "'");
+}
+
+LightComponent parse_light(const Json& value) {
+  require_object(value, "entity light");
+  reject_unknown_fields(value,
+                        {"type", "direction", "position", "color", "intensity", "range", "active"},
+                        "light");
+  LightComponent light;
+  light.type = parse_light_type(value.at("type"));
+  light.direction = parse_vec3(value.at("direction"), "light.direction");
+  light.position = parse_vec3(value.at("position"), "light.position");
+  light.color = parse_vec3(value.at("color"), "light.color");
+  light.intensity = parse_float(value.at("intensity"), "light.intensity");
+  light.range = parse_float(value.at("range"), "light.range");
+  light.active = parse_bool(value.at("active"), "light.active");
+  validate_light(light);
+  return light;
+}
+
+Json light_to_json(const LightComponent& light) {
+  validate_light(light);
+  return {{"type", light_type_to_string(light.type)},
+          {"direction", vec3_to_json(light.direction)},
+          {"position", vec3_to_json(light.position)},
+          {"color", vec3_to_json(light.color)},
+          {"intensity", light.intensity},
+          {"range", light.range},
+          {"active", light.active}};
+}
+
 void validate_physics_shape(const PhysicsShape& shape) {
   if (!finite_vec3(shape.half_extents) || !std::isfinite(shape.radius) ||
       !std::isfinite(shape.half_height)) {
@@ -926,6 +991,9 @@ Scene::Json Scene::to_json() const {
       if (const auto* camera = registry_.try_get<CameraComponent>(entity); camera != nullptr) {
         item["camera"] = camera_to_json(*camera);
       }
+      if (const auto* light = registry_.try_get<LightComponent>(entity); light != nullptr) {
+        item["light"] = light_to_json(*light);
+      }
       if (const auto* body = registry_.try_get<RigidBodyComponent>(entity); body != nullptr) {
         if (!registry_.valid(entity) || !has_component<Transform>(entity)) {
           throw SceneError("rigid body entities require a Transform component");
@@ -983,7 +1051,7 @@ Scene Scene::from_json(const Json& root) {
       require_object(item, "scene entity");
       reject_unknown_fields(item,
                             {"id", "name", "transform", "parent", "audio_source", "audio_listener",
-                             "mesh", "material", "camera", "rigid_body", "physics_constraint"},
+                             "mesh", "material", "camera", "light", "rigid_body", "physics_constraint"},
                             "entity");
       const auto requested = parse_entity_id(item.at("id"));
       if (!seen.insert(entt::to_integral(requested)).second) {
@@ -1021,6 +1089,9 @@ Scene Scene::from_json(const Json& root) {
       }
       if (item.contains("camera")) {
         scene.add_component<CameraComponent>(entity, parse_camera(item.at("camera")));
+      }
+      if (item.contains("light")) {
+        scene.add_component<LightComponent>(entity, parse_light(item.at("light")));
       }
       if (item.contains("rigid_body")) {
         scene.add_component<RigidBodyComponent>(entity, parse_rigid_body(item.at("rigid_body")));

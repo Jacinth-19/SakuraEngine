@@ -4,10 +4,10 @@
 
 The scene module provides EnTT-backed entities, `Name`, `Transform`, `Parent`,
 declarative `AudioSource`/`AudioListener` components, in-memory mesh/material/
-camera and declarative physics components, validated component access, entity
-views, versioned JSON scene load/save, parent-child hierarchies, and in-memory
-prefabs. Prefabs support deep component copying (including audio, render, and
-physics components), nested instantiation, cycle detection, and rollback on
+camera/light and declarative physics components, validated component access,
+entity views, versioned JSON scene load/save, parent-child hierarchies, and in-memory
+prefabs. Prefabs support deep component copying (including audio, render, light,
+and physics components), nested instantiation, cycle detection, and rollback on
 failed instantiation. Prefab asset files, asset GUID references, Scene-owned
 animation components, skeletal JSON/prefab codecs, and editor integration are
 not yet implemented. Runtime audio binding is provided separately by
@@ -37,8 +37,9 @@ physics binding is provided separately by `SakuraPhysicsScene`.
 The root format is `sakura.scene`, version `1`. The root contains `format`,
 `version`, `name`, and `entities`. Each entity contains an integer `id` and may
 contain `name`, `transform`, `parent`, `audio_source`, `audio_listener`, `mesh`,
-`material`, `camera`, `rigid_body`, and `physics_constraint` fields. New optional
-fields are backward-compatible with version `1` files that do not contain them.
+`material`, `camera`, `light`, `rigid_body`, and `physics_constraint` fields.
+New optional fields are backward-compatible with version `1` files that do not
+contain them.
 
 A `transform` contains:
 
@@ -76,6 +77,15 @@ required and unknown fields are rejected; older version-1 material objects witho
 `aspect_ratio` (zero means automatic), positive `near_plane`, a larger
 `far_plane`, and an `active` boolean.
 
+`light` contains `type` (`directional` or `point`), finite world-space `direction`,
+`position`, and non-negative `color` arrays, non-negative `intensity`, positive
+`range`, and an `active` boolean. Directional lights use `direction` as the
+direction toward the light; point lights use `position` and linear attenuation
+over `range`. Light values are world-space declarative data and do not require a
+`Transform`. Inactive lights are preserved in JSON/prefabs but ignored by the
+renderer bridge. All light fields are required when the optional entity field is
+present, and unknown fields are rejected.
+
 A `rigid_body` object requires an entity `transform` and contains `shape`, `type`,
 `linear_velocity`, `angular_velocity`, `mass`, `friction`, `restitution`, `sensor`,
 `collision_group`, and `collision_mask`. `shape` contains `type` (`box`, `sphere`,
@@ -99,8 +109,9 @@ warm-start state are not serialized.
 
 All current component types—`Name`, `Transform`, `Parent`, `AudioSource`,
 `AudioListener`, `MeshComponent`, `MaterialComponent`, `CameraComponent`,
-`RigidBodyComponent`, and `PhysicsConstraintComponent`—have JSON codecs. If any
-other component type is present, `to_json` and `save` throw `SceneError` rather
+`LightComponent`, `RigidBodyComponent`, and `PhysicsConstraintComponent`—have
+JSON codecs. If any other component type is present, `to_json` and `save` throw
+`SceneError` rather
 than silently dropping it. Removing the unsupported component
 makes the scene serializable again. In particular, the animation module's
 `SkeletalMeshComponent` is intentionally unsupported by the current JSON and
@@ -130,7 +141,7 @@ Tests cover entity creation/destruction, component validation, JSON round trips
 unsupported components, hierarchy cycles/detachment, nested prefab instantiation
 and deep component copying, prefab failure rollback, and real file save/load/
 reload. Physics JSON/prefab reference remapping and the explicit physics bridge
-are covered by `physics_scene_bridge_integration`; toon material JSON/prefab
-copying and renderer forwarding are covered by the renderer tests. Renderer,
+are covered by `physics_scene_bridge_integration`; toon material and light JSON/
+prefab copying and renderer forwarding are covered by the renderer tests. Renderer,
 editor, prefab asset serialization, and audio have separate tests and explicit
 bridge boundaries.

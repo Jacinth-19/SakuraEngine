@@ -2,6 +2,7 @@
 
 #include "sakura/animation/skinning.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <unordered_map>
@@ -113,6 +114,27 @@ ToonSettings convert_toon(const scene::ToonSettings& source) {
   return result;
 }
 
+Light convert_light(const scene::LightComponent& source) {
+  Light result;
+  switch (source.type) {
+    case scene::LightType::Directional:
+      result.type = LightType::Directional;
+      break;
+    case scene::LightType::Point:
+      result.type = LightType::Point;
+      break;
+    default:
+      throw RendererError("scene light type is invalid");
+  }
+  result.direction = source.direction;
+  result.position = source.position;
+  result.color = source.color;
+  result.intensity = source.intensity;
+  result.range = source.range;
+  result.validate();
+  return result;
+}
+
 Material convert_material(const scene::MaterialComponent& component) {
   Material result;
   result.base_color = component.base_color;
@@ -172,9 +194,16 @@ class SceneRenderer::Impl {
 
   void update(scene::Scene& scene) {
     std::vector<RenderRequest> requests;
+    std::vector<std::pair<scene::EntityId, Light>> light_requests;
     std::unordered_set<scene::EntityId> current_meshes;
     std::optional<CameraRequest> active_camera;
     for (const auto entity : scene.entities()) {
+      if (scene.has_component<scene::LightComponent>(entity)) {
+        const auto& light = scene.get_component<scene::LightComponent>(entity);
+        if (light.active) {
+          light_requests.emplace_back(entt::to_integral(entity), convert_light(light));
+        }
+      }
       if (scene.has_component<scene::CameraComponent>(entity) &&
           scene.get_component<scene::CameraComponent>(entity).active) {
         if (active_camera.has_value()) {
@@ -212,6 +241,14 @@ class SceneRenderer::Impl {
                                        convert_material(material_component),
                                        transform_matrix(transform)});
       current_meshes.insert(entt::to_integral(entity));
+    }
+    std::sort(light_requests.begin(), light_requests.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+    scene_lights_.clear();
+    scene_lights_.reserve(light_requests.size());
+    for (auto& [entity_id, light] : light_requests) {
+      (void)entity_id;
+      scene_lights_.push_back(std::move(light));
     }
     active_camera_ = std::move(active_camera);
 
@@ -284,10 +321,16 @@ class SceneRenderer::Impl {
     } else {
       camera.aspect_ratio = static_cast<float>(target.width) / static_cast<float>(target.height);
     }
-    if (options == nullptr) {
+    if (options == nullptr && scene_lights_.empty()) {
       renderer_.render(camera, commands_, target, clear_color);
     } else {
-      renderer_.render_with_options(camera, commands_, target, *options, clear_color);
+      RenderOptions resolved;
+      if (options != nullptr) {
+        resolved = *options;
+      }
+      resolved.lights.insert(resolved.lights.end(), scene_lights_.begin(), scene_lights_.end());
+      resolved.validate();
+      renderer_.render_with_options(camera, commands_, target, resolved, clear_color);
     }
   }
 
@@ -298,6 +341,7 @@ class SceneRenderer::Impl {
     }
     bindings_.clear();
     commands_.clear();
+    scene_lights_.clear();
     active_camera_.reset();
   }
 
@@ -321,6 +365,7 @@ class SceneRenderer::Impl {
   SoftwareRenderer& renderer_;
   std::unordered_map<scene::EntityId, Binding> bindings_;
   std::vector<DrawCommand> commands_;
+  std::vector<Light> scene_lights_;
   std::optional<CameraRequest> active_camera_;
 };
 

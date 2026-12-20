@@ -12,6 +12,8 @@ using sakura::scene::AudioListener;
 using sakura::scene::AudioSource;
 using sakura::scene::CameraComponent;
 using sakura::scene::Entity;
+using sakura::scene::LightComponent;
+using sakura::scene::LightType;
 using sakura::scene::MaterialComponent;
 using sakura::scene::MeshComponent;
 using sakura::scene::Name;
@@ -35,6 +37,16 @@ sakura::scene::Entity find_named(const Scene& scene, const std::string& name) {
     }
   }
   return sakura::scene::null_entity;
+}
+
+std::size_t json_entity_index(const Scene::Json& json, const std::string& name) {
+  const auto& entities = json.at("entities");
+  for (std::size_t index = 0; index < entities.size(); ++index) {
+    if (entities[index].value("name", "") == name) {
+      return index;
+    }
+  }
+  return entities.size();
 }
 
 template <typename Function>
@@ -399,6 +411,83 @@ void render_components_json_and_prefab() {
   SAKURA_CHECK(library.get("render").scene().get_component<MeshComponent>(entity).vertices[0].position.x != 9.0F);
 }
 
+void light_components_json_and_prefab() {
+  Scene scene("Light components");
+  const auto directional_entity = scene.create_entity("Directional");
+  LightComponent directional;
+  directional.type = LightType::Directional;
+  directional.direction = {0.0F, 0.0F, 1.0F};
+  directional.position = {1.0F, 2.0F, 3.0F};
+  directional.color = {0.8F, 0.9F, 1.0F};
+  directional.intensity = 0.75F;
+  directional.range = 20.0F;
+  scene.add_component<LightComponent>(directional_entity, directional);
+
+  const auto point_entity = scene.create_entity("Point");
+  LightComponent point;
+  point.type = LightType::Point;
+  point.direction = glm::vec3(0.0F);
+  point.position = {4.0F, 5.0F, 6.0F};
+  point.color = {0.2F, 0.4F, 0.6F};
+  point.intensity = 2.0F;
+  point.range = 30.0F;
+  point.active = false;
+  scene.add_component<LightComponent>(point_entity, point);
+
+  const auto json = scene.to_json();
+  const auto directional_index = json_entity_index(json, "Directional");
+  const auto point_index = json_entity_index(json, "Point");
+  SAKURA_CHECK(directional_index < json.at("entities").size());
+  SAKURA_CHECK(point_index < json.at("entities").size());
+  SAKURA_CHECK(json.at("entities")[directional_index].at("light").at("type") == "directional");
+  SAKURA_CHECK(json.at("entities")[directional_index].at("light").at("intensity") == 0.75F);
+  SAKURA_CHECK(json.at("entities")[point_index].at("light").at("type") == "point");
+  SAKURA_CHECK(json.at("entities")[point_index].at("light").at("active") == false);
+
+  Scene loaded = Scene::from_json(json);
+  const auto restored_directional = static_cast<Entity>(entt::to_integral(directional_entity));
+  const auto restored_point = static_cast<Entity>(entt::to_integral(point_entity));
+  const auto& restored = loaded.get_component<LightComponent>(restored_directional);
+  SAKURA_CHECK(restored.type == LightType::Directional);
+  SAKURA_CHECK(restored.direction.z == 1.0F);
+  SAKURA_CHECK(restored.position.y == 2.0F);
+  SAKURA_CHECK(near(restored.color.x, 0.8F));
+  SAKURA_CHECK(near(restored.intensity, 0.75F));
+  SAKURA_CHECK(near(restored.range, 20.0F));
+  const auto& restored_point_light = loaded.get_component<LightComponent>(restored_point);
+  SAKURA_CHECK(restored_point_light.type == LightType::Point);
+  SAKURA_CHECK(restored_point_light.position.x == 4.0F);
+  SAKURA_CHECK(!restored_point_light.active);
+
+  auto bad_type = json;
+  bad_type["entities"][directional_index]["light"]["type"] = "spot";
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_type); }));
+  auto bad_range = json;
+  bad_range["entities"][directional_index]["light"]["range"] = 0.0F;
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_range); }));
+  auto bad_direction = json;
+  bad_direction["entities"][directional_index]["light"]["direction"] = {0.0F, 0.0F, 0.0F};
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_direction); }));
+  auto unknown = json;
+  unknown["entities"][directional_index]["light"]["unexpected"] = true;
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(unknown); }));
+
+  auto without_light = json;
+  without_light["entities"][directional_index].erase("light");
+  Scene legacy_loaded = Scene::from_json(without_light);
+  SAKURA_CHECK(!legacy_loaded.has_component<LightComponent>(restored_directional));
+
+  sakura::scene::Prefab prefab(std::move(scene), directional_entity);
+  sakura::scene::PrefabLibrary library;
+  library.add("lights", std::move(prefab));
+  Scene target("Light prefab target");
+  const auto instance = library.instantiate(target, "lights");
+  SAKURA_CHECK(target.get_component<LightComponent>(instance) == directional);
+  const auto copied_point = find_named(target, "Point");
+  SAKURA_CHECK(target.valid(copied_point));
+  SAKURA_CHECK(target.get_component<LightComponent>(copied_point) == point);
+}
+
 void unsupported_components_are_not_dropped() {
   Scene scene("Custom component");
   const auto entity = scene.create_entity();
@@ -423,6 +512,8 @@ int main() {
   sakura::testing::run_test("scene invalid JSON", invalid_json_is_rejected, failures);
   sakura::testing::run_test("scene audio component JSON", audio_components_json_roundtrip, failures);
   sakura::testing::run_test("scene render component JSON and prefab", render_components_json_and_prefab,
+                            failures);
+  sakura::testing::run_test("scene light component JSON and prefab", light_components_json_and_prefab,
                             failures);
   sakura::testing::run_test("scene unsupported components", unsupported_components_are_not_dropped, failures);
   return failures == 0 ? 0 : 1;

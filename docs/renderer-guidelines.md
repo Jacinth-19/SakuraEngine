@@ -16,16 +16,16 @@ roughness/metallic parameters, optional Reinhard/ACES tone mapping, exposure,
 and optional sRGB output. An opt-in original CPU toon path provides 2/3/4-band
 quantized diffuse ramps, shadow/highlight tints, hard specular highlights, and
 view-dependent rim lighting. The original `render()` path retains the legacy
-single directional light; `render_with_options()` enables explicit
-directional/point lights and post-processing. Scene materials carry the
-backend-independent emissive/roughness/metallic and toon values through
-`SceneRenderer`.
+single directional light when a Scene has no active lights; `render_with_options()`
+enables explicit directional/point lights and post-processing. Scene materials
+carry the backend-independent emissive/roughness/metallic and toon values, and
+Scene `LightComponent` values, through `SceneRenderer`.
 
 It does **not** implement Vulkan or OpenGL device/swapchain management, GPU
 command buffers, descriptors, shader compilation/caching, GPU memory, a render
 graph, shadows, IBL, outline passes, advanced stylized/atmosphere passes, Nishita
-atmosphere, asset-backed texture resolution, Scene light components/serialization,
-quality presets, or hardware presentation. Those remain later roadmap work.
+atmosphere, asset-backed texture resolution, quality presets, or hardware
+presentation. Those remain later roadmap work.
 Alpha is still stored but not blended; current draws are opaque/depth-writing.
 
 ## Public data and ownership
@@ -48,6 +48,10 @@ Alpha is still stored but not blended; current draws are opaque/depth-writing.
   lights use a direction toward the light; point lights use position, range,
   and linear attenuation. An empty light list selects the legacy light. Tone
   mapping/exposure and sRGB encoding are applied after rasterization.
+- Scene `LightComponent` values are world-space directional/point light data
+  with an `active` flag. The bridge ignores inactive lights and appends active
+  lights after explicitly supplied `RenderOptions::lights`; plain `render()`
+  uses them with default render options. No Transform conversion is implicit.
 - `Camera` validates finite, non-parallel forward/up vectors and a usable
   perspective projection. Positions and directions use right-handed world space;
   the camera looks along its forward vector.
@@ -63,8 +67,8 @@ Alpha is still stored but not blended; current draws are opaque/depth-writing.
 
 ## Scene bridge
 
-`MeshComponent`, `MaterialComponent`, and `CameraComponent` are in-memory Scene
-components. `animation::SkeletalMeshComponent` is the explicit skeletal counterpart:
+`MeshComponent`, `MaterialComponent`, `CameraComponent`, and `LightComponent` are
+in-memory Scene components. `animation::SkeletalMeshComponent` is the explicit skeletal counterpart:
 the bridge converts its current evaluated vertices and UVs into a renderer `Mesh`
 on every update, then reconciles the existing resource bindings. A visible mesh
 entity requires a `Transform`; an active camera also requires one. An entity
@@ -74,13 +78,13 @@ reuse an old binding. Only one active camera is supported. A camera aspect ratio
 of zero selects the target aspect ratio; otherwise the component value is used.
 
 Scene JSON has strict version-1 codecs for static mesh vertices/indices/visibility,
-material color/PBR and declarative toon fields, and camera projection/active
-settings. These codecs round-trip real render data and reject malformed indices
-or invalid values. `SceneRenderer` explicitly converts toon ramp, tint, specular,
-and rim settings into the renderer material; it does not compile HLSL or invoke a
-GPU shader. Mesh/material asset files, texture GUID references, and Scene light
-serialization
-remain separate future work. `SkeletalMeshComponent` currently has no Scene JSON
+material color/PBR and declarative toon fields, camera projection/active settings,
+and world-space light components. These codecs round-trip real render data and
+reject malformed indices or invalid values. `SceneRenderer` explicitly converts
+toon ramp, tint, specular, and rim settings into the renderer material and active
+lights into the render options; it does not compile HLSL or invoke a GPU shader.
+Mesh/material asset files and texture GUID references remain separate future
+work. `SkeletalMeshComponent` currently has no Scene JSON
 or prefab codec; scenes containing it throw `SceneError` instead of silently
 losing skeletal data. Its CPU render bridge does not imply GPU skinning or a
 visual animation editor.
@@ -108,8 +112,10 @@ ramp bands/tints/specular/rim output and invalid toon/PBR/light/options values,
 Reinhard/sRGB output. The Scene bridge integration tests exercise real Scene
 rendering, transform/material/camera updates, visibility, active-camera fallback,
 recycled entity IDs, cleanup, PBR/light and toon options crossing the bridge,
-render-component JSON round trips (including toon), and animation-driven skinned
-triangle rendering with visibility/resource and invalid-input coverage. The
+Scene directional/point lights, inactive-light filtering, attenuation, and
+render-component JSON round trips (including toon and lights), and
+animation-driven skinned triangle rendering with visibility/resource and
+invalid-input coverage. The
 example capture was inspected locally and showed the expected triangle.
 
 No Vulkan/OpenGL renderer or hardware rendering test exists yet. No editor

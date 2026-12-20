@@ -19,14 +19,19 @@ The files under `docs/reference/toon/` are documentation/reference artifacts, no
 CMake-fetched or built dependencies. They are pinned to these reviewed commits:
 
 - AleToonURP `27c300a85fddd3692aac9a8f86c4fb7b3f00d0a4`: MIT; includes
-  `Function.hlsl`, the repository license, and the package license.
+  `Function.hlsl`, the water-plane shader/source pair, the repository license,
+  and the package license. The external outline-generator dependency and
+  `ProductAssets` are not included.
 - Sandrone NPR Rendering `3d7fac5ea00a1d1d319856ea5c7dc74e44b6d7f9`: MIT for
-  original project software/docs; includes the unlit and toon-ramp shader
-  sources, repository license, and third-party scope notice.
+  original project software/docs; includes the unlit, toon-ramp, main-light,
+  shadow, material-response, face-SDF, hair/eye, outline, emission/VFX, isolation,
+  and overdraw-audit shader sources, repository license, and third-party scope
+  notice.
 
 The exact source URLs, blob IDs, and exclusions are recorded in
 `docs/reference/toon/README.md`. No character models, textures, animation,
-audio, Unity packages, or unclearly licensed JTRP/DanbaidongRP/PBR_Toon_Shading
+audio, Unity packages, AleToon `ProductAssets`, mixed-license JTRP/UTS sources,
+DanbaidongRP Unity Companion License sources, or unlicensed PBR_Toon_Shading
 sources are included. These HLSL/Unity files are not executed by the original
 CPU renderer and do not provide GPU rendering.
 

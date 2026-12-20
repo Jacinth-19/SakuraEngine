@@ -110,6 +110,24 @@ struct CameraComponent {
   bool operator==(const CameraComponent&) const = default;
 };
 
+enum class LightType { Directional, Point };
+
+// Declarative, world-space light data. The renderer/scene bridge converts this
+// component to renderer::Light; runtime light handles are not Scene state.
+struct LightComponent {
+  LightType type{LightType::Directional};
+  // Directional lights point toward the light. Point lights use position and
+  // range with linear attenuation, matching the CPU renderer contract.
+  glm::vec3 direction{0.0F, 1.0F, 0.0F};
+  glm::vec3 position{0.0F};
+  glm::vec3 color{1.0F};
+  float intensity{1.0F};
+  float range{10.0F};
+  bool active{true};
+
+  bool operator==(const LightComponent&) const = default;
+};
+
 // Declarative physics data. Position and rotation come from the entity's
 // Transform; runtime Jolt bodies and constraint handles remain in SakuraPhysics.
 enum class PhysicsBodyType { Static, Dynamic, Kinematic };

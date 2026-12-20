@@ -20,6 +20,7 @@ using sakura::renderer::RendererError;
 using sakura::renderer::SceneRenderer;
 using sakura::renderer::SoftwareRenderer;
 using sakura::scene::CameraComponent;
+using sakura::scene::LightComponent;
 using sakura::scene::MaterialComponent;
 using sakura::scene::MeshComponent;
 using sakura::scene::Scene;
@@ -220,6 +221,68 @@ void scene_render_options_and_pbr() {
   SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.5F, 0.002F));
 }
 
+void scene_lights_cross_bridge() {
+  Scene scene("Scene lights");
+  const auto mesh_entity = scene.create_entity("Triangle");
+  add_triangle(scene, mesh_entity, {0.5F, 0.5F, 0.5F, 1.0F});
+  auto& material = scene.get_component<MaterialComponent>(mesh_entity);
+  material.unlit = false;
+  material.roughness = 1.0F;
+  material.metallic = 0.0F;
+  material.toon.enabled = true;
+  material.toon.ramp = sakura::scene::ToonRamp::TwoStep;
+  material.toon.shadow_color = glm::vec3(0.0F);
+  material.toon.highlight_color = glm::vec3(1.0F);
+  material.toon.specular_strength = 0.0F;
+  material.toon.rim_strength = 0.0F;
+  const auto camera_entity = scene.create_entity("Camera");
+  add_camera(scene, camera_entity);
+
+  const auto light_entity = scene.create_entity("Scene light");
+  LightComponent scene_light;
+  scene_light.type = sakura::scene::LightType::Directional;
+  scene_light.direction = {0.0F, 0.0F, 1.0F};
+  scene.add_component<LightComponent>(light_entity, scene_light);
+
+  SoftwareRenderer renderer;
+  SceneRenderer bridge(renderer);
+  RenderTarget target(32, 32);
+  RenderOptions options;
+  options.ambient = glm::vec3(0.0F);
+  Light opposing_light;
+  opposing_light.direction = {0.0F, 0.0F, -1.0F};
+  options.lights = {opposing_light};
+
+  // The Scene light contributes the lit band; the explicit opposing light does not.
+  bridge.render_with_options(scene, target, options);
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.5F, 0.002F));
+
+  scene.get_component<LightComponent>(light_entity).active = false;
+  bridge.render_with_options(scene, target, options);
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.0F, 0.002F));
+
+  auto& updated_light = scene.get_component<LightComponent>(light_entity);
+  updated_light.active = true;
+  updated_light.type = sakura::scene::LightType::Point;
+  updated_light.position = {0.0F, 0.0F, 1.0F};
+  updated_light.range = 10.0F;
+  options.lights.clear();
+  bridge.render_with_options(scene, target, options);
+  // Distance 1 with range 10 gives 0.9 linear attenuation.
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.45F, 0.002F));
+
+  updated_light.type = sakura::scene::LightType::Directional;
+  updated_light.direction = {0.0F, 0.0F, 1.0F};
+  updated_light.intensity = 0.0F;
+  bridge.render(scene, target);
+  // An active Scene light selects the explicit path even at zero intensity;
+  // the legacy directional light must not be used as a fallback.
+  SAKURA_CHECK(near(target.color[pixel(32, 16, 16)].x, 0.0F, 0.002F));
+
+  updated_light.range = 0.0F;
+  SAKURA_CHECK(renderer_error_from([&] { bridge.render(scene, target); }));
+}
+
 void scene_skinned_render_path_and_updates() {
   Scene scene("Skinned renderer path");
   const auto mesh_entity = scene.create_entity("Skinned triangle");
@@ -353,6 +416,8 @@ int main() {
   sakura::testing::run_test("renderer scene path and updates", scene_render_path_and_updates,
                             failures);
   sakura::testing::run_test("renderer scene options and PBR", scene_render_options_and_pbr,
+                            failures);
+  sakura::testing::run_test("renderer scene lights cross the bridge", scene_lights_cross_bridge,
                             failures);
   sakura::testing::run_test("renderer scene skinned path and updates",
                             scene_skinned_render_path_and_updates, failures);

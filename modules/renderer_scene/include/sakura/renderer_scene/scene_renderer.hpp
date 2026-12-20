@@ -26,16 +26,21 @@ class SceneRenderer {
   SceneRenderer& operator=(SceneRenderer&&) = delete;
 
   // Reconciles visible static MeshComponent and animation::SkeletalMeshComponent
-  // entities, their optional MaterialComponent data, and the active CameraComponent.
-  // Skeletal vertices are evaluated into renderer meshes on every update. Mesh
-  // entities and active cameras require a Transform. Full EnTT identifiers are
-  // used for bindings. An entity cannot have both mesh component types.
+  // entities, their optional MaterialComponent data, active LightComponent data,
+  // and the active CameraComponent. Skeletal vertices are evaluated into renderer
+  // meshes on every update. Mesh entities and active cameras require a Transform.
+  // Full EnTT identifiers are used for bindings. An entity cannot have both mesh
+  // component types.
   void update(scene::Scene& scene);
 
   // Updates bindings and renders into target. A zero CameraComponent::aspect_ratio
   // uses target.width / target.height; otherwise the component value is used.
+  // Active Scene lights use the explicit multi-light path; without them, render()
+  // retains the legacy single directional light.
   void render(scene::Scene& scene, RenderTarget& target,
               const glm::vec4& clear_color = glm::vec4(0.0F));
+  // Explicit options configure ambient/post-processing and additional lights.
+  // Active Scene lights are appended after the supplied light list.
   void render_with_options(scene::Scene& scene, RenderTarget& target,
                            const RenderOptions& options,
                            const glm::vec4& clear_color = glm::vec4(0.0F));
