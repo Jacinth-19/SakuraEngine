@@ -1,5 +1,6 @@
 #include "sakura/renderer/renderer.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,7 @@ using sakura::renderer::RendererError;
 using sakura::renderer::SoftwareRenderer;
 using sakura::renderer::SurfaceModel;
 using sakura::renderer::TransparencyMode;
+using sakura::renderer::Vertex;
 
 bool near(float actual, float expected, float tolerance = 0.0002F) {
   return std::abs(actual - expected) <= tolerance;
@@ -66,6 +68,38 @@ double color_sum(const RenderTarget& target) {
     result += static_cast<double>(color.x) + color.y + color.z;
   }
   return result;
+}
+
+Mesh closed_room_mesh() {
+  Mesh mesh;
+  auto add_face = [&mesh](const std::array<glm::vec3, 4>& positions,
+                          const glm::vec3& normal) {
+    const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+    for (const auto& position : positions) {
+      mesh.vertices.push_back(Vertex{position, normal, glm::vec2(0.0F)});
+    }
+    mesh.indices.insert(mesh.indices.end(),
+                        {base, base + 1U, base + 2U, base, base + 2U, base + 3U});
+  };
+  add_face({glm::vec3(-1.0F, -1.0F, -1.0F), glm::vec3(1.0F, -1.0F, -1.0F),
+            glm::vec3(1.0F, 1.0F, -1.0F), glm::vec3(-1.0F, 1.0F, -1.0F)},
+           {0.0F, 0.0F, -1.0F});
+  add_face({glm::vec3(-1.0F, -1.0F, 1.0F), glm::vec3(1.0F, -1.0F, 1.0F),
+            glm::vec3(1.0F, 1.0F, 1.0F), glm::vec3(-1.0F, 1.0F, 1.0F)},
+           {0.0F, 0.0F, 1.0F});
+  add_face({glm::vec3(-1.0F, -1.0F, -1.0F), glm::vec3(-1.0F, -1.0F, 1.0F),
+            glm::vec3(-1.0F, 1.0F, 1.0F), glm::vec3(-1.0F, 1.0F, -1.0F)},
+           {-1.0F, 0.0F, 0.0F});
+  add_face({glm::vec3(1.0F, -1.0F, -1.0F), glm::vec3(1.0F, -1.0F, 1.0F),
+            glm::vec3(1.0F, 1.0F, 1.0F), glm::vec3(1.0F, 1.0F, -1.0F)},
+           {1.0F, 0.0F, 0.0F});
+  add_face({glm::vec3(-1.0F, -1.0F, -1.0F), glm::vec3(1.0F, -1.0F, -1.0F),
+            glm::vec3(1.0F, -1.0F, 1.0F), glm::vec3(-1.0F, -1.0F, 1.0F)},
+           {0.0F, -1.0F, 0.0F});
+  add_face({glm::vec3(-1.0F, 1.0F, -1.0F), glm::vec3(1.0F, 1.0F, -1.0F),
+            glm::vec3(1.0F, 1.0F, 1.0F), glm::vec3(-1.0F, 1.0F, 1.0F)},
+           {0.0F, 1.0F, 0.0F});
+  return mesh;
 }
 
 void advanced_material_validation_and_response() {
@@ -317,12 +351,74 @@ void path_tracing_emission_determinism_and_validation() {
   SAKURA_CHECK(near(transparent_background.color[pixel(16, 8, 8)].y, 0.2F, 0.001F));
   SAKURA_CHECK(near(transparent_background.color[pixel(16, 8, 8)].z, 0.3F, 0.001F));
 
+  Camera clipped_camera = camera;
+  clipped_camera.far_plane = 2.0F;
+  RenderTarget clipped_target(16, 16);
+  alpha_renderer.path_trace(
+      clipped_camera,
+      {DrawCommand{alpha_mesh, green_material,
+                   glm::translate(glm::mat4(1.0F), glm::vec3(0.0F, 0.0F, -3.0F))}},
+      clipped_target, alpha_path_options, alpha_options,
+      glm::vec4(0.1F, 0.2F, 0.3F, 0.4F));
+  SAKURA_CHECK(near(clipped_target.color[pixel(16, 8, 8)].x, 0.1F, 0.001F));
+  SAKURA_CHECK(near(clipped_target.color[pixel(16, 8, 8)].y, 0.2F, 0.001F));
+  SAKURA_CHECK(near(clipped_target.color[pixel(16, 8, 8)].z, 0.3F, 0.001F));
+
+  RenderOptions indirect_options;
+  Light zero_light;
+  zero_light.intensity = 0.0F;
+  indirect_options.lights = {zero_light};
+  PathTracingOptions indirect_path_options;
+  indirect_path_options.samples_per_pixel = 1;
+  indirect_path_options.max_bounces = 1;
+  indirect_path_options.ambient = glm::vec3(0.0F);
+  indirect_path_options.seed = 23;
+  RenderTarget indirect_target(16, 16);
+  renderer.path_trace(camera, {DrawCommand{mesh, diffuse_material, glm::mat4(1.0F)}},
+                      indirect_target, indirect_path_options, indirect_options,
+                      glm::vec4(0.2F, 0.4F, 0.6F, 1.0F));
+  SAKURA_CHECK(near(indirect_target.color[pixel(16, 8, 8)].x, 0.1F, 0.001F));
+  SAKURA_CHECK(near(indirect_target.color[pixel(16, 8, 8)].y, 0.2F, 0.001F));
+  SAKURA_CHECK(near(indirect_target.color[pixel(16, 8, 8)].z, 0.3F, 0.001F));
+
   RenderTarget background(4, 4);
   renderer.path_trace(camera, {}, background, path_options, options,
                       glm::vec4(0.1F, 0.2F, 0.3F, 0.4F));
   SAKURA_CHECK(near(background.color[0].x, 0.1F));
   SAKURA_CHECK(near(background.color[0].y, 0.2F));
   SAKURA_CHECK(near(background.color[0].z, 0.3F));
+
+  SoftwareRenderer room_renderer;
+  const auto room_mesh = room_renderer.add_mesh(closed_room_mesh());
+  Material room_material;
+  room_material.base_color = {1.0F, 1.0F, 1.0F, 1.0F};
+  room_material.emissive = {1.0F, 1.0F, 1.0F};
+  room_material.roughness = 1.0F;
+  room_material.double_sided = true;
+  const auto room_material_id = room_renderer.add_material(room_material);
+  Camera room_camera;
+  room_camera.position = {0.0F, 0.0F, 0.0F};
+  room_camera.aspect_ratio = 1.0F;
+  RenderOptions room_options;
+  room_options.lights = {zero_light};
+  PathTracingOptions room_path_options;
+  room_path_options.samples_per_pixel = 2048;
+  room_path_options.max_bounces = 4;
+  room_path_options.ambient = glm::vec3(0.0F);
+  room_path_options.seed = 91;
+  room_path_options.russian_roulette = 1.0F;
+  RenderTarget room_full(1, 1);
+  RenderTarget room_roulette(1, 1);
+  const std::vector<DrawCommand> room_commands{
+      DrawCommand{room_mesh, room_material_id, glm::mat4(1.0F)}};
+  room_renderer.path_trace(room_camera, room_commands, room_full, room_path_options, room_options);
+  room_path_options.russian_roulette = 0.5F;
+  room_renderer.path_trace(room_camera, room_commands, room_roulette, room_path_options,
+                           room_options);
+  // An uninterrupted path collects five units. With compensation, roulette
+  // outcomes 3, 5, and 9 have the same expected value; without it they do not.
+  SAKURA_CHECK(near(room_full.color[0].x, 5.0F, 0.001F));
+  SAKURA_CHECK(near(room_roulette.color[0].x, 5.0F, 0.6F));
 
   path_options.samples_per_pixel = 0;
   SAKURA_CHECK(renderer_error_from([&] {
@@ -336,6 +432,18 @@ void path_tracing_emission_determinism_and_validation() {
                         path_options, options);
   }));
   SAKURA_CHECK(near(unchanged.color[0].x, 0.7F));
+
+  const float huge = 3.0e38F;
+  const glm::mat4 huge_transform =
+      glm::translate(glm::mat4(1.0F), glm::vec3(huge)) *
+      glm::scale(glm::mat4(1.0F), glm::vec3(huge));
+  RenderTarget invalid_transform_target(4, 4);
+  invalid_transform_target.color[0] = {0.7F, 0.8F, 0.9F, 1.0F};
+  SAKURA_CHECK(renderer_error_from([&] {
+    renderer.path_trace(camera, {DrawCommand{mesh, diffuse_material, huge_transform}},
+                        invalid_transform_target, path_options, options);
+  }));
+  SAKURA_CHECK(near(invalid_transform_target.color[0].x, 0.7F));
 }
 
 }  // namespace

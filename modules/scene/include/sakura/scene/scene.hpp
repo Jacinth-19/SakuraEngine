@@ -107,7 +107,8 @@ class Scene {
   void set_name(std::string name);
 
   // Current JSON format serializes Name, Transform, Parent references,
-  // declarative AudioSource/AudioListener, render/light, and physics components.
+  // declarative AudioSource/AudioListener, render/advanced-material/light, and
+  // physics components.
   // If another component type is present, serialization fails instead of
   // dropping it. Asset GUID references and prefab asset files are separate.
   Json to_json() const;

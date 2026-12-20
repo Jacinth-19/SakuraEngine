@@ -823,6 +823,10 @@ PathVertex make_path_vertex(const Vertex& vertex, const PreparedCommand& command
   result.position = glm::vec3(world);
   result.normal = command.normal_matrix * vertex.normal;
   result.uv = vertex.uv;
+  if (!finite(world) || !finite(result.position) || !finite(result.normal) ||
+      !finite(result.uv)) {
+    throw RendererError("draw transform produced non-finite path vertex");
+  }
   return result;
 }
 
@@ -870,7 +874,7 @@ bool intersect_path_triangle(const glm::vec3& origin, const glm::vec3& direction
 }
 
 bool trace_path_ray(const std::vector<PathTriangle>& triangles, const glm::vec3& origin,
-                    const glm::vec3& direction, PathHit& hit) {
+                    const glm::vec3& direction, PathHit& hit, float max_distance) {
   float nearest = std::numeric_limits<float>::infinity();
   const PathTriangle* nearest_triangle = nullptr;
   float nearest_u = 0.0F;
@@ -880,7 +884,7 @@ bool trace_path_ray(const std::vector<PathTriangle>& triangles, const glm::vec3&
     float u = 0.0F;
     float v = 0.0F;
     if (intersect_path_triangle(origin, direction, triangle, distance, u, v) &&
-        distance < nearest) {
+        distance <= max_distance && distance < nearest) {
       nearest = distance;
       nearest_triangle = &triangle;
       nearest_u = u;
@@ -933,14 +937,18 @@ glm::vec3 cosine_hemisphere(const glm::vec3& normal, std::mt19937& random) {
 glm::vec3 trace_path(const std::vector<PathTriangle>& triangles, glm::vec3 origin,
                      glm::vec3 direction, const RenderOptions& options,
                      const PathTracingOptions& path_options, const glm::vec3& background,
-                     std::mt19937& random) {
+                     std::mt19937& random, float primary_max_distance) {
   glm::vec3 radiance(0.0F);
   glm::vec3 throughput(1.0F);
   std::uniform_real_distribution<float> distribution(0.0F, 1.0F);
   std::uint32_t bounce = 0;
-  while (bounce < path_options.max_bounces) {
+  bool primary_ray = true;
+  while (true) {
     PathHit hit;
-    if (!trace_path_ray(triangles, origin, direction, hit)) {
+    const float max_distance = primary_ray
+                                   ? primary_max_distance
+                                   : std::numeric_limits<float>::infinity();
+    if (!trace_path_ray(triangles, origin, direction, hit, max_distance)) {
       radiance += throughput * background;
       break;
     }
@@ -955,9 +963,19 @@ glm::vec3 trace_path(const std::vector<PathTriangle>& triangles, glm::vec3 origi
       // Stochastic transparency: continue through the surface without adding
       // its emission or direct lighting. Unlike a scattering bounce, this does
       // not consume the path's bounce budget, so the background remains reachable.
+      if (primary_ray) {
+        primary_max_distance -= hit.distance + 1.0e-4F;
+        if (primary_max_distance <= 0.0F) {
+          radiance += throughput * background;
+          break;
+        }
+      }
       origin = hit.position + direction * 1.0e-4F;
       continue;
     }
+    // Only the camera ray is bounded by the far plane. Secondary rays may
+    // continue through the rest of the scene.
+    primary_ray = false;
     if (alpha < 1.0F) {
       throughput /= alpha;
     }
@@ -1011,11 +1029,16 @@ glm::vec3 trace_path(const std::vector<PathTriangle>& triangles, glm::vec3 origi
     }
     radiance += throughput * direct;
 
-    if (bounce + 1U >= path_options.max_bounces) {
+    if (bounce >= path_options.max_bounces) {
       break;
     }
-    if (bounce >= 2U && distribution(random) > path_options.russian_roulette) {
-      break;
+    if (bounce >= 2U) {
+      if (distribution(random) > path_options.russian_roulette) {
+        break;
+      }
+      // Compensate for stochastic termination so the expected throughput is
+      // preserved rather than systematically darkening longer paths.
+      throughput /= path_options.russian_roulette;
     }
     throughput *= base;
     direction = cosine_hemisphere(hit.normal, random);
@@ -1456,9 +1479,15 @@ class SoftwareRenderer::Impl {
           }
           const glm::vec3 ray_origin = glm::vec3(near_clip) / near_clip.w;
           const glm::vec3 ray_end = glm::vec3(far_clip) / far_clip.w;
-          const glm::vec3 direction = glm::normalize(ray_end - ray_origin);
+          const glm::vec3 ray_delta = ray_end - ray_origin;
+          const float ray_length = glm::length(ray_delta);
+          if (!finite(ray_origin) || !finite(ray_end) || !std::isfinite(ray_length) ||
+              ray_length <= 1.0e-8F) {
+            throw RendererError("camera ray produced an invalid ray");
+          }
+          const glm::vec3 direction = ray_delta / ray_length;
           accumulated += trace_path(triangles, ray_origin, direction, options, path_options,
-                                    glm::vec3(clear_color), random);
+                                    glm::vec3(clear_color), random, ray_length);
         }
         target.color[pixel] = glm::vec4(
             accumulated / static_cast<float>(path_options.samples_per_pixel), clear_color.a);

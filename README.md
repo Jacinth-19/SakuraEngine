@@ -36,7 +36,7 @@ The build and CTest pipeline is part of the foundation. Headless, integration, a
 
 ![Deterministic CPU path-traced capture](docs/media/illusion-path.png)
 
-*Actual 128×128 deterministic CPU path-traced output; advanced skin/hair/fabric BRDFs remain a rasterizer feature.*
+*Actual 128×128 deterministic CPU path-traced output with far-plane clipping and compensated stochastic bounces; advanced skin/hair/fabric BRDFs remain a rasterizer feature.*
 
 ## Still planned
 

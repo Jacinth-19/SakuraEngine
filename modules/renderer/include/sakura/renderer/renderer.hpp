@@ -185,11 +185,12 @@ struct RenderOptions {
 
 struct PathTracingOptions {
   std::uint32_t samples_per_pixel{16};
-  // Maximum scattering bounces; stochastic transparent intersections do not
-  // consume this budget.
+  // Maximum scattering events after the camera intersection; stochastic
+  // transparent intersections do not consume this budget.
   std::uint32_t max_bounces{4};
   std::uint32_t seed{0};
-  // Probability of continuing a path after the first two bounces.
+  // Probability of continuing a path after the first two bounces. Continuing
+  // throughput is divided by this probability to preserve its expectation.
   float russian_roulette{0.85F};
   glm::vec3 ambient{0.05F};
 

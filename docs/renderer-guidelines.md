@@ -39,9 +39,10 @@ default `DepthWrite` mode; `AlphaBlend` and `WeightedBlendedOIT` are opt-in.
   index vectors and validates non-empty triangle index lists and bounds.
 - `Material` owns base color, emissive color, roughness/metallic values,
   double-sided/unlit flags, and an optional texture ID. Alpha is validated in
-  `[0, 1]` and stored in the output, but **alpha blending is not implemented**;
-  current draws are opaque/depth-writing. Texture IDs are validated when a draw
-  is prepared; a referenced texture cannot be removed while a material uses it.
+  `[0, 1]`. The default `DepthWrite` mode preserves the legacy alpha-stored
+  behavior; `AlphaBlend` and `WeightedBlendedOIT` enable translucent
+  compositing as described below. Texture IDs are validated when a draw is
+  prepared; a referenced texture cannot be removed while a material uses it.
   `Material::toon` is opt-in and contains `enabled`, a `TwoStep`/`ThreeStep`/
   `FourStep` ramp, non-negative `shadow_color` and `highlight_color` multipliers,
   hard-cutoff `specular_strength`/`specular_color`, and `rim_strength`/`rim_color`/
@@ -73,17 +74,21 @@ default `DepthWrite` mode; `AlphaBlend` and `WeightedBlendedOIT` are opt-in.
   reused after removal. Draw commands are evaluated in vector order, with depth
   determining the final visible fragment for opaque geometry. `path_trace()` uses
   the same resources for deterministic CPU triangle intersection, direct
-  lighting/emission, stochastic alpha pass-through, and cosine-weighted bounces;
-  it does not evaluate the advanced skin/hair/fabric BRDFs.
+  lighting/emission, stochastic alpha pass-through, cosine-weighted bounces,
+  and expectation-preserving Russian roulette. `max_bounces` counts scattering
+  events after the camera intersection; primary camera rays respect the far
+  plane while secondary bounces remain unclipped. It does not evaluate the
+  advanced skin/hair/fabric BRDFs.
 - `SceneRenderer` borrows a `SoftwareRenderer`; the renderer must outlive the
   bridge. The bridge owns only resources it created and removes them on entity
   removal, replacement, or `clear()`. It is not thread-safe.
 
 ## Scene bridge
 
-`MeshComponent`, `MaterialComponent`, `CameraComponent`, and `LightComponent` are
-in-memory Scene components. `animation::SkeletalMeshComponent` is the explicit skeletal counterpart:
-the bridge converts its current evaluated vertices and UVs into a renderer `Mesh`
+`MeshComponent`, `MaterialComponent`, optional `AdvancedMaterialComponent`,
+`CameraComponent`, and `LightComponent` are in-memory Scene components.
+`animation::SkeletalMeshComponent` is the explicit skeletal counterpart: the
+bridge converts its current evaluated vertices and UVs into a renderer `Mesh`
 on every update, then reconciles the existing resource bindings. A visible mesh
 entity requires a `Transform`; an active camera also requires one. An entity
 cannot have both static and skeletal mesh components. The bridge uses full
@@ -140,7 +145,8 @@ ramp bands/tints/specular/rim output and invalid toon/PBR/light/options values,
 Reinhard/sRGB output. Advanced renderer tests exercise skin/hair/fabric response
 and validation, OIT order independence, alpha blending, bloom/exposure/volumetric
 and advanced tone mapping, path-traced emission/determinism/backgrounds, stochastic
-alpha, and error handling. The Scene bridge integration tests exercise real Scene
+alpha, scattering-bounce budgeting, compensated Russian roulette, camera far-plane
+clipping, and error handling. The Scene bridge integration tests exercise real Scene
 rendering, transform/material/camera updates, visibility, active-camera fallback,
 recycled entity IDs, cleanup, PBR/light and toon options crossing the bridge,
 Scene directional/point lights, inactive-light filtering, attenuation, and

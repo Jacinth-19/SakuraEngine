@@ -12,9 +12,10 @@ namespace sakura::renderer {
 
 // Explicit consumer bridge between in-memory Scene render components and a
 // real SoftwareRenderer. The renderer must outlive this object. The bridge and
-// Scene are not thread-safe. Static material PBR/toon values are converted
-// explicitly; skeletal Scene JSON/prefab codecs and GPU backends remain separate
-// milestones. This class does not claim editor or hardware presentation integration.
+// Scene are not thread-safe. Static material PBR/toon/advanced values are
+// converted explicitly; skeletal Scene JSON/prefab codecs and GPU backends
+// remain separate milestones. This class does not claim editor or hardware
+// presentation integration.
 class SceneRenderer {
  public:
   explicit SceneRenderer(SoftwareRenderer& renderer);
@@ -26,9 +27,10 @@ class SceneRenderer {
   SceneRenderer& operator=(SceneRenderer&&) = delete;
 
   // Reconciles visible static MeshComponent and animation::SkeletalMeshComponent
-  // entities, their optional MaterialComponent data, active LightComponent data,
-  // and the active CameraComponent. Skeletal vertices are evaluated into renderer
-  // meshes on every update. Mesh entities and active cameras require a Transform.
+  // entities, their optional MaterialComponent/AdvancedMaterialComponent data,
+  // active LightComponent data, and the active CameraComponent. Skeletal vertices
+  // are evaluated into renderer meshes on every update. Mesh entities and active
+  // cameras require a Transform.
   // Full EnTT identifiers are used for bindings. An entity cannot have both mesh
   // component types.
   void update(scene::Scene& scene);
