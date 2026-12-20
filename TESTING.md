@@ -37,13 +37,14 @@ ctest --test-dir build -R core_events --output-on-failure
 - **Scene integration tests:** real filesystem save, load, modification, and reload with stable entity IDs.
 - **Physics unit tests:** real Jolt body lifecycle/validation, gravity and fixed stepping, raycasts, transforms, collision response/masks, shapes, forces/impulses, multiple worlds, and concurrent independent-world lifetimes.
 - **Physics–scene integration:** full versioned entity-ID mapping, simulated transform write-back, and body cleanup after scene entity destruction.
+- **Animation unit/integration tests:** clip interpolation and validation, quaternion shortest-path sampling, looping/completion/scrubbing, optional-channel preservation, batch errors, and real Scene Transform write-back.
 - **Optional desktop integration:** GLFW initialization, window creation, close requests, and real key/mouse/cursor callback translation only when windowing is enabled and a display is available. Otherwise the test is skipped with an explanation.
 
 The window test returns CTest's configured skip code (`77`) and prints the reason for a skip. CTest therefore reports it as **Skipped**, rather than as a passing window test. CI logs should still be reviewed for unexpected skips.
 
 ## Tests not yet implemented
 
-There are currently no renderer/Vulkan, prefab-asset-serialization, full component-codec, advanced-physics (constraints/character controllers/contact events), animation, audio, scripting, UI, networking, asset-pipeline, project-packaging, or screenshot tests. Their absence is a known limitation, not a successful validation. The implemented hierarchy, in-memory prefab, and initial physics scopes have the tests listed above.
+There are currently no renderer/Vulkan, prefab-asset-serialization, full component-codec, advanced-physics (constraints/character controllers/contact events), skeletal animation/animation graphs, audio, scripting, UI, networking, asset-pipeline, project-packaging, or screenshot tests. Their absence is a known limitation, not a successful validation. The implemented hierarchy, in-memory prefab, and initial physics scopes have the tests listed above.
 
 ## Adding tests
 

@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene and physics vertical slices; later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, and transform-animation vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -16,7 +16,7 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | `SakuraRenderer` | GPU resources, Vulkan/OpenGL backends, shaders, render graph, materials and passes | SakuraCore |
 | `SakuraScene` | EnTT entities, Name/Transform/Parent, views, versioned JSON scenes, hierarchies and in-memory prefabs | EnTT, GLM and serialization support |
 | `SakuraPhysics` | Jolt rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces and raycasts | GLM and pinned Jolt Physics; scene integration is an explicit consumer bridge |
-| `SakuraAnimation` | Skeletons, clips, blending, state machines and retargeting | SakuraCore, SakuraScene |
+| `SakuraAnimation` | Keyframed Transform clips, interpolation, playback and Scene write-back; skeletal features remain planned | SakuraScene and GLM |
 | `SakuraAudio` | Sources, listeners, mixer, spatialization and streaming | SakuraCore, SakuraScene |
 | `SakuraScripting` | Lua runtime, bindings, script components and reload lifecycle | SakuraCore, SakuraScene and gameplay modules |
 | `SakuraUI` | Runtime controls, layout, fonts, input and events | SakuraCore, SakuraScene, renderer interface |
@@ -76,6 +76,12 @@ The table describes intended ownership. It does not imply that planned modules a
 The initial job system is single-threaded. A `World` and its body maps are not thread-safe; external synchronization is required for concurrent access. Scene integration is an explicit bridge: consumers map the full versioned EnTT identifier to a physics `EntityId`, create bodies from scene transforms, and copy simulated transforms back. The physics module does not silently own or mutate a `Scene`.
 
 Current limitations are no constraints, character controllers, physics serialization, contact-event API, automatic scene synchronization, or multithreaded job system. These are not represented as completed features. See `docs/physics-guidelines.md` for the API contract and validation scope.
+
+### Transform animation
+
+`SakuraAnimation` provides validated keyframe clips and a `TransformAnimator` that writes sampled position, rotation, and scale into real Scene components. Optional tracks preserve unspecified channels. Playback supports looping, non-looping completion, scrubbing, shortest-path quaternion interpolation, and batch updates. Full EnTT identifiers are required so recycled entity versions cannot be confused. The animator does not own the Scene and is not thread-safe.
+
+The current slice does not implement skeletal bones/skinning, clip files, animation graphs, clip blending, retargeting, root motion, or an animation editor. See `docs/animation-guidelines.md` for the exact contract and validation scope.
 
 ## 5. Future rendering and scene boundaries
 

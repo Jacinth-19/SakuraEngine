@@ -23,7 +23,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-This configuration tests platform-independent core, scene, and physics code. It does not test GLFW, Vulkan, OpenGL, or a real window. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled.
+This configuration tests platform-independent core, scene, physics, and transform-animation code. It does not test GLFW, Vulkan, OpenGL, or a real window. Jolt Physics is fetched and built as a pinned CPU-only dependency; its samples and GPU renderer options are disabled.
 
 ## Desktop build
 

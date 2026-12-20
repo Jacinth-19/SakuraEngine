@@ -61,9 +61,14 @@ The initial scene and physics slices provide real runtime behavior with tests. S
 
 ## Phase 6 — Advanced systems
 
-**Status: Planned**
+**Status: In progress — initial keyframed Transform animation implemented; remaining systems planned**
 
-Animation, audio, VFX, runtime UI, shader graph, animation graph, and their visual editors. Visual tools must produce runtime-compatible data.
+- [x] Keyframed position/rotation/scale clips with interpolation and validation
+- [x] Looping, non-looping completion, scrubbing and real Scene transform write-back
+- [ ] Skeletal bones/skinning, animation graphs, blending and retargeting
+- [ ] Audio, VFX, runtime UI, shader graph and their visual editors
+
+Visual tools must produce runtime-compatible data. The initial animation slice does not claim skeletal animation or editor support.
 
 ## Phase 7 — AI and networking
 
@@ -98,11 +103,12 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Known limitations at the current milestone
 
-- The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and Jolt physics slices.
+- The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab, Jolt physics, and keyframed Transform animation slices.
 - Scene JSON currently serializes Name, Transform, and Parent; prefab files, arbitrary component codecs, and asset references are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
-- No Vulkan/OpenGL renderer, editor, full asset pipeline, animation, audio, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
-- Desktop GLFW execution has not been run in the current headless sandbox; its sources pass a real-header syntax check, while full X11/Xvfb validation is pending.
+- Skeletal animation, animation graphs, clip files, blending, retargeting, and animation editors are not implemented; only keyframed Transform animation is current.
+- No Vulkan/OpenGL renderer, editor, full asset pipeline, audio, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
+- Local desktop execution remains unavailable in the headless sandbox; the GitHub Actions Xvfb job passes for the current commit, while bare-metal/hardware validation is still pending.
 - Desktop window creation requires a graphical session and GLFW development dependencies.
 - No hardware rendering or screenshot validation has been performed.
 - No playable example games or Sakura Test World exist yet.
