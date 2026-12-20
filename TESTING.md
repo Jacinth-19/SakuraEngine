@@ -42,13 +42,14 @@ ctest --test-dir build -R core_events --output-on-failure
 - **Audio–Scene integration tests:** real WAV-backed source binding, Transform position and listener-rotation synchronization, pause/resume and EOF write-back, missing-replacement preservation, serialized-scene restoration, validation, and full recycled EnTT identifier handling.
 - **Renderer unit tests:** resource/camera/target validation, resource lifecycle, actual software-rasterized pixels, clear/depth buffers, draw order, clipping-related behavior, and unknown-resource errors.
 - **Renderer–Scene integration tests:** real Scene triangle rendering, transform/material/camera updates, visibility, active-camera fallback, recycled full entity IDs, resource cleanup, and explicit unsupported render-component JSON handling.
+- **Editor unit tests:** real Scene selection, naming, transform/hierarchy/component edits, undo/redo, invalid-input and cycle rejection, stale entity versions, persistent settings, Scene save/load, unsupported render-component errors, and controller lifetime.
 - **Optional desktop integration:** GLFW initialization, window creation, close requests, and real key/mouse/cursor callback translation only when windowing is enabled and a display is available. Otherwise the test is skipped with an explanation.
 
 The window test returns CTest's configured skip code (`77`) and prints the reason for a skip. CTest therefore reports it as **Skipped**, rather than as a passing window test. CI logs should still be reviewed for unexpected skips.
 
 ## Tests not yet implemented
 
-There are currently no Vulkan renderer/device/swapchain, prefab-asset-serialization, full component-codec, advanced-physics (constraints/character controllers/contact events), skeletal animation/animation graphs, audio-editor/hardware-playback, scripting, UI, networking, asset-pipeline, project-packaging, hardware-renderer, editor-capture, or screenshot tests. Their absence is a known limitation, not a successful validation. The implemented hierarchy, in-memory prefab, initial physics, transform-animation, audio streaming/mixing/null-device, audio–Scene bridge, and CPU software-renderer scopes have the tests listed above. The renderer demo's PPM is a verified software-render capture, not a hardware or editor screenshot.
+There are currently no Vulkan renderer/device/swapchain, ImGui/docking/windowed-editor, prefab-asset-serialization, full component-codec, advanced-physics (constraints/character controllers/contact events), skeletal animation/animation graphs, audio-editor/hardware-playback, scripting, UI, networking, asset-pipeline, project-packaging, hardware-renderer, editor-capture, or screenshot tests. Their absence is a known limitation, not a successful validation. The implemented hierarchy, in-memory prefab, initial physics, transform-animation, audio streaming/mixing/null-device, audio–Scene bridge, CPU software-renderer, and headless editor-controller scopes have the tests listed above. The renderer demo's PPM is a verified software-render capture, not a hardware or editor screenshot.
 
 ## Adding tests
 

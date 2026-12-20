@@ -72,3 +72,9 @@ target_link_libraries(sakura_renderer_scene_integration_tests PRIVATE Sakura::Re
 target_include_directories(sakura_renderer_scene_integration_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 sakura_configure_target(sakura_renderer_scene_integration_tests)
 add_test(NAME renderer_scene_integration COMMAND sakura_renderer_scene_integration_tests)
+
+add_executable(sakura_editor_unit_tests unit/editor_tests.cpp)
+target_link_libraries(sakura_editor_unit_tests PRIVATE Sakura::Editor)
+target_include_directories(sakura_editor_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+sakura_configure_target(sakura_editor_unit_tests)
+add_test(NAME editor_unit COMMAND sakura_editor_unit_tests)

@@ -4,7 +4,7 @@
 
 Sakura Engine uses explicit module boundaries, owned resources, deterministic lifecycle rules, and testable interfaces. A feature is not considered complete because a file exists: it needs an implementation, integration with its consumers, tests, documentation, error handling, and recorded limitations.
 
-The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, and deterministic software-rendering vertical slices; later modules are architectural targets, not claims of current functionality.
+The engine is being developed incrementally. The current milestone is Phase 1 foundations plus initial scene, physics, transform-animation, audio, deterministic software-rendering, and headless editor-command vertical slices; later modules are architectural targets, not claims of current functionality.
 
 ## 2. Module layout
 
@@ -26,7 +26,7 @@ Each eventual module lives under `modules/<module-name>/` with its own `CMakeLis
 | `SakuraAI` | Navigation, behavior trees, state machines and perception | SakuraCore, SakuraScene, SakuraPhysics |
 | `SakuraNetworking` | Transport, sessions, replication, RPC and interpolation | SakuraCore, SakuraScene |
 | `SakuraAssetPipeline` | Importers, asset database, GUIDs, cache and dependency graph | SakuraCore; importer libraries |
-| `SakuraEditor` | Docked editor, inspectors, viewports and visual tools | Engine modules; Dear ImGui |
+| `SakuraEditor` | Headless Scene editing commands, selection, undo/redo and persistent settings; visual editor remains planned | SakuraCore and SakuraScene; future Dear ImGui UI |
 | `SakuraBuild` | Project validation, packaging and deployment | Engine modules and platform tooling |
 
 The table describes intended ownership. It does not imply that planned modules already exist.
@@ -97,9 +97,9 @@ The current slice does not implement skeletal bones/skinning, clip files, animat
 
 `SakuraRenderer` currently provides a real deterministic CPU backend. It owns copied mesh/material resources, renders indexed triangles with clipping and depth testing into owned color/depth targets, and exposes backend-independent data types. `SakuraRendererScene` explicitly converts visible Scene mesh entities, optional materials, transforms, and one active camera into renderer resources and draw commands. The bridge borrows its renderer, owns and cleans up only its own resource IDs, and uses full versioned entity identifiers. See `docs/renderer-guidelines.md` for the exact contract.
 
-The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current JSON codecs cover `Name`, `Transform`, optional `Parent` references, and declarative `AudioSource`/`AudioListener` data; scenes containing other component types, including the new in-memory render components, fail serialization explicitly rather than losing data. In-memory prefabs support deep component copying, including audio and render components, nested instantiation, cycle detection, and rollback; prefab asset files are not yet implemented. Audio clip paths remain string references until the asset pipeline implements GUIDs and resolution. Physics, animation, audio, rendering, UI, and scripting consume scene interfaces rather than duplicating scene state.
+The initial `SakuraScene` module uses EnTT storage for entities and components, preserves EnTT identifier versions in JSON, and validates component access. Its current JSON codecs cover `Name`, `Transform`, optional `Parent` references, and declarative `AudioSource`/`AudioListener` data; scenes containing other component types, including the new in-memory render components, fail serialization explicitly rather than losing data. In-memory prefabs support deep component copying, including audio components, nested instantiation, cycle detection, and rollback; prefab asset files are not yet implemented. Prefab instantiation currently rejects scenes containing unsupported render components rather than silently omitting them. Audio clip paths remain string references until the asset pipeline implements GUIDs and resolution. Physics, animation, audio, rendering, UI, and scripting consume scene interfaces rather than duplicating scene state.
 
-The planned Vulkan/OpenGL backends, render graph, textures, PBR, lighting expansion, and hardware presentation are not implemented by the CPU slice. The planned editor will be a client of scene, asset, material, and runtime APIs; no editor viewport or editor integration is claimed. See `docs/scene-guidelines.md` for the current scene format and limitations.
+The planned Vulkan/OpenGL backends, render graph, textures, PBR, lighting expansion, and hardware presentation are not implemented by the CPU slice. `SakuraEditor` currently provides a headless controller that edits real Scene data through undoable commands and persists real settings; it is not an ImGui application and has no windowed viewport, docking, gizmos, or asset browser. See `docs/editor-guidelines.md` and `docs/scene-guidelines.md` for the current contracts and limitations.
 
 ## 6. Architecture decision records
 

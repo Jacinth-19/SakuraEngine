@@ -38,9 +38,13 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 
 ## Phase 3 — Editor foundation
 
-**Status: Planned**
+**Status: In progress — headless Scene-editing controller implemented; visual editor remains planned**
 
-Dear ImGui docking, scene hierarchy, inspector, scene viewport, gizmos, asset browser, serialization, undo/redo, and persistent editor settings. Editor controls must update real engine data.
+- [x] Headless selection, naming, transform, hierarchy, mesh/material/camera editing through real Scene APIs
+- [x] Undo/redo with full versioned entity IDs, validation, rollback, and stale-entity rejection
+- [x] Persistent viewport/grid settings and Scene save integration
+- [x] Editor unit tests covering real mutations, failures, files, and controller lifetime
+- [ ] Dear ImGui docking, scene hierarchy/inspector widgets, windowed scene viewport, gizmos, asset browser, editor layouts, and editor integration tests
 
 ## Phase 4 — Rendering expansion
 
@@ -115,10 +119,11 @@ A subsystem is complete only when all applicable criteria are true:
 
 - The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and declarative audio/render components, Jolt physics, keyframed Transform animation, audio WAV/streaming/mixer/device and audio–Scene bridge slices, and a deterministic CPU software renderer with a Scene bridge.
 - Scene JSON currently serializes Name, Transform, Parent, and declarative AudioSource/AudioListener data; render components, prefab files, arbitrary component codecs, and asset GUID references are not implemented. Unsupported components cause explicit serialization errors rather than silent data loss.
+- The editor currently edits existing Scene entities through a headless controller; entity creation/destruction commands, ImGui widgets, docking, gizmos, asset browsing, editor layouts, and a windowed viewport are not implemented.
 - The software renderer currently handles opaque indexed triangles, simple diffuse/unlit materials, clipping, and depth testing; alpha blending, textures, PBR, lighting expansion, post-processing, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
 - Skeletal animation, animation graphs, clip files, blending, retargeting, and animation editors are not implemented; only keyframed Transform animation is current.
-- No Vulkan/OpenGL renderer, editor, full asset pipeline, audio editor integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet. The implemented renderer is CPU-only.
+- No Vulkan/OpenGL renderer, visual ImGui editor, full asset pipeline, audio editor integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet. The implemented renderer is CPU-only and the editor is a headless data/controller slice.
 - Audio currently covers bounded incremental PCM16/float32 WAV streaming, mono/stereo buffers, PCM16 saving, mixing, spatialization, explicit default/null miniaudio devices, and an explicit Scene synchronization bridge; audible hardware playback remains unverified.
 - Local desktop execution remains unavailable in the headless sandbox; desktop GLFW execution requires a graphical session and platform development dependencies, while bare-metal/hardware validation is still pending.
 - Desktop window creation requires a graphical session and GLFW development dependencies.
@@ -128,4 +133,4 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Next vertical slice
 
-The completed next vertical slice is a minimal real render/runtime path using the existing scene entities and transforms: a mesh/camera/material path, a scene integration test, and explicit validation limits. The following graphics milestone is the Vulkan/device/swapchain/render-graph foundation; do not claim it from the CPU renderer. Editor and later-phase work remain separate milestones.
+The minimal real render/runtime vertical slice is complete: a mesh/camera/material path, a Scene integration test, and explicit validation limits. The current editor-foundation vertical slice is the headless real-Scene command controller with undo/redo and persistent settings; it does not claim a visual editor. The Phase 2 Vulkan/device/swapchain/render-graph follow-up and later-phase work remain separate milestones.

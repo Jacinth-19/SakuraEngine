@@ -33,6 +33,7 @@ add_subdirectory(modules/physics)
 add_subdirectory(modules/audio)
 add_subdirectory(modules/audio_scene)
 add_subdirectory(modules/renderer_scene)
+add_subdirectory(modules/editor)
 
 if(SAKURA_BUILD_EXAMPLES)
   add_subdirectory(examples)

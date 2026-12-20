@@ -13,6 +13,7 @@ Sakura Engine has tested vertical slices for:
 - **Audio:** incremental WAV streaming, WAV input/output, mono/stereo mixing, resampling, looping, spatialization, and miniaudio playback backends.
 - **Audio–Scene bridge:** declarative audio source/listener components, JSON persistence, prefab copying, and explicit mixer/Transform synchronization.
 - **Software rendering:** backend-independent mesh/material/camera resources, deterministic triangle rasterization with clipping and depth testing, and an explicit Scene render bridge. The renderer example writes a verified PPM capture; it does not use a GPU or window.
+- **Editor data foundation:** a headless controller edits real Scene entities through selection, transform/hierarchy/component commands, undo/redo, and persistent settings. It is not a visual ImGui editor or windowed viewport.
 
 The build and CTest pipeline is part of the foundation. Headless, integration, and sanitizer tests are verified. Desktop GLFW execution requires a graphical session and platform development packages. **Audible audio hardware playback has not been validated.**
 
@@ -24,7 +25,7 @@ The build and CTest pipeline is part of the foundation. Headless, integration, a
 
 ## Still planned
 
-The Vulkan/OpenGL renderer and render graph, editor, prefab asset serialization/full component codecs, skeletal animation/animation graphs, audio editor integration and playable audio examples, scripting, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
+The Vulkan/OpenGL renderer and render graph, visual ImGui editor/docking/viewport, prefab asset serialization/full component codecs, skeletal animation/animation graphs, audio editor integration and playable audio examples, scripting, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
 
 No claim in this repository should be read as validation of an unimplemented subsystem or of hardware that was not tested.
 
@@ -51,7 +52,7 @@ The headless option builds and tests the platform-independent core, scene, physi
 | SakuraRenderer | Deterministic software triangle renderer and backend-independent render resources | Initial CPU slice implemented; Vulkan/OpenGL and render graph planned |
 | SakuraRendererScene | Explicit Scene mesh/material/camera-to-renderer bridge | Implemented and tested; render-component JSON planned |
 | SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio/render components, JSON scenes, hierarchies and in-memory prefabs | Vertical slice implemented; prefab asset serialization and render codecs planned |
-| SakuraEditor | Docked visual editor and runtime data editing | Planned |
+| SakuraEditor | Headless Scene commands, selection, undo/redo and settings; visual editor planned | Initial controller implemented and tested |
 | SakuraPhysics | Jolt rigid bodies, collision masks, fixed stepping and raycasts | Initial implementation and tests; advanced features planned |
 | SakuraAnimation | Keyframed Transform clips, interpolation and Scene playback | Initial implementation and tests; skeletal animation/graphs planned |
 | SakuraAudio | Incremental WAV streaming, WAV I/O, spatial mixing, and miniaudio playback | Streaming/mixer tests pass; hardware playback unverified |
@@ -78,6 +79,7 @@ Dependencies flow inward toward SakuraCore. Higher-level systems must not includ
 - [docs/animation-guidelines.md](docs/animation-guidelines.md) — animation clips, playback and limitations
 - [docs/audio-guidelines.md](docs/audio-guidelines.md) — audio buffers, WAV I/O, mixing and device limits
 - [docs/renderer-guidelines.md](docs/renderer-guidelines.md) — software renderer, Scene bridge and validation limits
+- [docs/editor-guidelines.md](docs/editor-guidelines.md) — headless editor commands, lifetime and validation limits
 - [docs/media/README.md](docs/media/README.md) — verified project media and provenance
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — dependency provenance and licenses
 
