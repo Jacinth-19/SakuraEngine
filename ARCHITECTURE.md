@@ -74,11 +74,11 @@ The table describes intended ownership. It does not imply that planned modules a
 
 ### Physics world and scene bridge
 
-`SakuraPhysics` owns a Jolt `PhysicsSystem` behind `sakura::physics::World`. Its public API uses GLM values and opaque body/entity IDs; Jolt types do not leak into consumers. A world supports static, dynamic and kinematic bodies, box/sphere/capsule shapes, mass, friction/restitution, sensors, collision group/mask filtering, fixed-step updates, forces/impulses, transforms, velocity and raycasts. Body creation validates input and rolls back partial resources on failure. Worlds share reference-counted Jolt runtime initialization but own independent simulations.
+`SakuraPhysics` owns a Jolt `PhysicsSystem` behind `sakura::physics::World`. Its public API uses GLM values and opaque body/entity IDs; Jolt types do not leak into consumers. A world supports static, dynamic and kinematic bodies, box/sphere/capsule shapes, mass, friction/restitution, sensors, collision group/mask filtering, fixed-step updates, forces/impulses, transforms, velocity, raycasts, and fixed/point constraints. Body creation validates input and rolls back partial resources on failure. Worlds share reference-counted Jolt runtime initialization but own independent simulations.
 
 The initial job system is single-threaded. A `World` and its body maps are not thread-safe; external synchronization is required for concurrent access. Scene integration is an explicit bridge: consumers map the full versioned EnTT identifier to a physics `EntityId`, create bodies from scene transforms, and copy simulated transforms back. The physics module does not silently own or mutate a `Scene`. `World::set_contact_event_handler` delivers queued solid/sensor contact events after each Jolt update, with full body/entity IDs, per-side sensor flags, and cached removal geometry; callbacks cannot mutate or recursively step the same world. See `docs/physics-guidelines.md` for event and lifetime rules.
 
-Current limitations are no constraints, character controllers, physics serialization, automatic scene synchronization, or multithreaded job system. These are not represented as completed features. See `docs/physics-guidelines.md` for the API contract and validation scope.
+Current limitations are no hinge/slider/gear/pulley or other advanced joint types, motors/limits/breakable constraints, character controllers, physics serialization, automatic scene synchronization, or multithreaded job system. These are not represented as completed features. See `docs/physics-guidelines.md` for the API contract and validation scope.
 
 ### Transform animation
 

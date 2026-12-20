@@ -9,6 +9,9 @@
 #include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLockInterface.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceMask.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterMask.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterMask.h>
@@ -293,6 +296,10 @@ class World::Impl {
   ~Impl() {
     physics.SetContactListener(nullptr);
     pending_events.clear();
+    for (const auto& entry : constraints_by_id) {
+      physics.RemoveConstraint(entry.second.constraint.GetPtr());
+    }
+    constraints_by_id.clear();
     auto& bodies = physics.GetBodyInterface();
     for (const auto& entry : bodies_by_id) {
       const BodyRecord& record = entry.second;
@@ -313,6 +320,25 @@ class World::Impl {
     std::uint32_t collision_mask{0xFFFFFFFFU};
     bool sensor{false};
   };
+
+  struct ConstraintRecord {
+    ConstraintId id{invalid_constraint};
+    JPH::Ref<JPH::Constraint> constraint;
+    BodyId body1{invalid_body};
+    BodyId body2{invalid_body};
+  };
+
+  ConstraintRecord& require_constraint(ConstraintId id);
+  const ConstraintRecord& require_constraint(ConstraintId id) const;
+  ConstraintId add_fixed_constraint(BodyId body1, BodyId body2, bool enabled);
+  ConstraintId add_point_constraint(BodyId body1, BodyId body2, const glm::vec3& point1,
+                                    const glm::vec3& point2, bool enabled);
+  ConstraintId store_constraint(BodyId body1, BodyId body2,
+                                JPH::Ref<JPH::Constraint> constraint);
+  bool remove_constraint(ConstraintId id);
+  void remove_constraints_for_body(BodyId body);
+  void set_constraint_enabled(ConstraintId id, bool enabled);
+  bool constraint_enabled(ConstraintId id) const;
 
   ContactEvent make_contact_event(const JPH::Body& body1, const JPH::Body& body2,
                                   const JPH::ContactManifold& manifold,
@@ -423,6 +449,7 @@ class World::Impl {
       return false;
     }
     const BodyRecord record = it->second;
+    remove_constraints_for_body(id);
     auto& body_interface = physics.GetBodyInterface();
     if (body_interface.IsAdded(record.jolt_id)) {
       body_interface.RemoveBody(record.jolt_id);
@@ -575,10 +602,138 @@ class World::Impl {
   std::unordered_map<BodyId, BodyRecord> bodies_by_id;
   std::unordered_map<EntityId, BodyId> bodies_by_entity;
   std::unordered_map<std::uint32_t, BodyId> bodies_by_jolt;
+  std::unordered_map<ConstraintId, ConstraintRecord> constraints_by_id;
   BodyId next_body_id{1};
+  ConstraintId next_constraint_id{1};
   float accumulator{0.0F};
   float fixed_timestep{kFixedTimestep};
 };
+
+World::Impl::ConstraintRecord& World::Impl::require_constraint(ConstraintId id) {
+  const auto found = constraints_by_id.find(id);
+  if (found == constraints_by_id.end()) {
+    throw PhysicsError("unknown or destroyed physics constraint");
+  }
+  return found->second;
+}
+
+const World::Impl::ConstraintRecord& World::Impl::require_constraint(ConstraintId id) const {
+  const auto found = constraints_by_id.find(id);
+  if (found == constraints_by_id.end()) {
+    throw PhysicsError("unknown or destroyed physics constraint");
+  }
+  return found->second;
+}
+
+ConstraintId World::Impl::store_constraint(
+    BodyId body1, BodyId body2, JPH::Ref<JPH::Constraint> constraint) {
+  if (constraint.GetPtr() == nullptr) {
+    throw PhysicsError("cannot store an empty physics constraint");
+  }
+  if (next_constraint_id == invalid_constraint) {
+    throw PhysicsError("physics constraint ID space exhausted");
+  }
+  const ConstraintId id = next_constraint_id++;
+  JPH::Constraint* const raw = constraint.GetPtr();
+  physics.AddConstraint(raw);
+  try {
+    ConstraintRecord record;
+    record.id = id;
+    record.constraint = std::move(constraint);
+    record.body1 = body1;
+    record.body2 = body2;
+    constraints_by_id.emplace(id, std::move(record));
+  } catch (...) {
+    physics.RemoveConstraint(raw);
+    throw;
+  }
+  return id;
+}
+
+ConstraintId World::Impl::add_fixed_constraint(BodyId body1, BodyId body2, bool enabled) {
+  require_not_dispatching();
+  if (body1 == body2) {
+    throw PhysicsError("a constraint requires two different bodies");
+  }
+  const BodyRecord& first = require_body(body1);
+  const BodyRecord& second = require_body(body2);
+  if (first.type != BodyType::Dynamic && second.type != BodyType::Dynamic) {
+    throw PhysicsError("a constraint requires at least one dynamic body");
+  }
+  JPH::Body* const first_body = physics.GetBodyLockInterfaceNoLock().TryGetBody(first.jolt_id);
+  JPH::Body* const second_body = physics.GetBodyLockInterfaceNoLock().TryGetBody(second.jolt_id);
+  if (first_body == nullptr || second_body == nullptr) {
+    throw PhysicsError("constraint body is no longer valid");
+  }
+  JPH::FixedConstraintSettings settings;
+  settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+  settings.mAutoDetectPoint = true;
+  settings.mEnabled = enabled;
+  JPH::Ref<JPH::Constraint> constraint =
+      new JPH::FixedConstraint(*first_body, *second_body, settings);
+  return store_constraint(body1, body2, std::move(constraint));
+}
+
+ConstraintId World::Impl::add_point_constraint(BodyId body1, BodyId body2,
+                                               const glm::vec3& point1,
+                                               const glm::vec3& point2, bool enabled) {
+  require_not_dispatching();
+  require_finite_vector(point1, "constraint point1");
+  require_finite_vector(point2, "constraint point2");
+  if (body1 == body2) {
+    throw PhysicsError("a constraint requires two different bodies");
+  }
+  const BodyRecord& first = require_body(body1);
+  const BodyRecord& second = require_body(body2);
+  if (first.type != BodyType::Dynamic && second.type != BodyType::Dynamic) {
+    throw PhysicsError("a constraint requires at least one dynamic body");
+  }
+  JPH::Body* const first_body = physics.GetBodyLockInterfaceNoLock().TryGetBody(first.jolt_id);
+  JPH::Body* const second_body = physics.GetBodyLockInterfaceNoLock().TryGetBody(second.jolt_id);
+  if (first_body == nullptr || second_body == nullptr) {
+    throw PhysicsError("constraint body is no longer valid");
+  }
+  JPH::PointConstraintSettings settings;
+  settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+  settings.mPoint1 = to_rvec3(point1);
+  settings.mPoint2 = to_rvec3(point2);
+  settings.mEnabled = enabled;
+  JPH::Ref<JPH::Constraint> constraint =
+      new JPH::PointConstraint(*first_body, *second_body, settings);
+  return store_constraint(body1, body2, std::move(constraint));
+}
+
+bool World::Impl::remove_constraint(ConstraintId id) {
+  require_not_dispatching();
+  const auto found = constraints_by_id.find(id);
+  if (found == constraints_by_id.end()) {
+    return false;
+  }
+  physics.RemoveConstraint(found->second.constraint.GetPtr());
+  constraints_by_id.erase(found);
+  return true;
+}
+
+void World::Impl::remove_constraints_for_body(BodyId body) {
+  std::vector<ConstraintId> attached;
+  for (const auto& [id, record] : constraints_by_id) {
+    if (record.body1 == body || record.body2 == body) {
+      attached.push_back(id);
+    }
+  }
+  for (const ConstraintId id : attached) {
+    (void)remove_constraint(id);
+  }
+}
+
+void World::Impl::set_constraint_enabled(ConstraintId id, bool enabled) {
+  require_not_dispatching();
+  require_constraint(id).constraint->SetEnabled(enabled);
+}
+
+bool World::Impl::constraint_enabled(ConstraintId id) const {
+  return require_constraint(id).constraint->GetEnabled();
+}
 
 ContactEvent World::Impl::make_contact_event(const JPH::Body& body1,
                                              const JPH::Body& body2,
@@ -741,6 +896,42 @@ EntityId World::entity_for_body(BodyId body) const noexcept {
   }
   const auto it = impl_->bodies_by_id.find(body);
   return it == impl_->bodies_by_id.end() ? invalid_entity : it->second.entity;
+}
+
+ConstraintId World::add_fixed_constraint(BodyId body1, BodyId body2, bool enabled) {
+  return impl_->add_fixed_constraint(body1, body2, enabled);
+}
+
+ConstraintId World::add_point_constraint(BodyId body1, BodyId body2,
+                                         const glm::vec3& world_point, bool enabled) {
+  return impl_->add_point_constraint(body1, body2, world_point, world_point, enabled);
+}
+
+ConstraintId World::add_point_constraint(BodyId body1, BodyId body2,
+                                         const glm::vec3& point1, const glm::vec3& point2,
+                                         bool enabled) {
+  return impl_->add_point_constraint(body1, body2, point1, point2, enabled);
+}
+
+bool World::remove_constraint(ConstraintId constraint) {
+  return impl_->remove_constraint(constraint);
+}
+
+bool World::contains_constraint(ConstraintId constraint) const {
+  return impl_ != nullptr &&
+         impl_->constraints_by_id.find(constraint) != impl_->constraints_by_id.end();
+}
+
+std::size_t World::constraint_count() const noexcept {
+  return impl_ == nullptr ? 0U : impl_->constraints_by_id.size();
+}
+
+void World::set_constraint_enabled(ConstraintId constraint, bool enabled) {
+  impl_->set_constraint_enabled(constraint, enabled);
+}
+
+bool World::constraint_enabled(ConstraintId constraint) const {
+  return impl_->constraint_enabled(constraint);
 }
 
 Transform World::transform(BodyId body) const {

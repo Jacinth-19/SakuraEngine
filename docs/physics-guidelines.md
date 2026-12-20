@@ -17,6 +17,8 @@ Implemented body features:
 - nearest-hit raycasts with body/entity mapping, hit position, fraction, and distance
 - added, persisted, and removed contact events for solid and sensor body pairs,
   including full body/entity IDs, per-side sensor flags, and contact geometry
+- fixed constraints that preserve the current relative pose and point constraints
+  that keep explicit world-space attachment points coincident
 
 ## Units and API conventions
 
@@ -28,11 +30,30 @@ Entity ID `0` is valid. `sakura::physics::invalid_entity` is the maximum `Entity
 
 ## Lifetime and threading
 
-Jolt allocator, factory, type registration, temporary allocator, and job-system initialization are reference counted across worlds. Each world still owns its own bodies and simulation. Destroying a world destroys its Jolt bodies before the physics system and runtime are released.
+Jolt allocator, factory, type registration, temporary allocator, and job-system initialization are reference counted across worlds. Each world still owns its own bodies and simulation. Destroying a world removes its Jolt constraints and bodies before the physics system and runtime are released. Removing a body also removes every constraint attached to it; constraint IDs are not reused.
 
 The initial implementation uses Jolt's single-threaded job system. A `World` is not thread-safe. Do not add, remove, step, query, or mutate a world concurrently without external synchronization. Moved-from worlds should only be destroyed or assigned to; use the destination world for further operations.
 
 `step(delta_seconds)` accumulates time and runs 1/60-second updates. `step_fixed(steps)` runs an exact number of fixed updates and is useful for deterministic tests. Zero delta is a no-op; negative or non-finite delta is rejected. Fixed-step time is consumed before contact callbacks run, so a callback exception cannot request the same interval twice.
+
+## Constraints
+
+`add_fixed_constraint(body1, body2)` welds the bodies' current relative position
+and orientation. `add_point_constraint` accepts either one shared world-space
+point or separate `point1`/`point2` world-space attachment points and keeps those
+points coincident. Both return an opaque `ConstraintId`; `constraint_count`,
+`contains_constraint`, `remove_constraint`, `set_constraint_enabled`, and
+`constraint_enabled` manage the real Jolt constraint. At least one connected body
+must be dynamic, body IDs must differ and exist, and point values must be finite.
+Pairs without a dynamic body are rejected because Jolt has no dynamic body to
+solve for.
+
+Constraints do not automatically disable collisions between their bodies; set
+collision masks explicitly when that is required. Fixed constraints do not expose
+custom axes, and point constraints do not expose motors, limits, or breakage.
+Hinge, slider, gear, pulley, and other joint types remain separate work. Constraint
+creation validates before insertion and removes the Jolt constraint if world
+record insertion fails. Body/world destruction performs the corresponding cleanup.
 
 ## Contact and sensor events
 
@@ -68,8 +89,8 @@ Automatic transform synchronization, scene component codecs for physics bodies, 
 
 ## Validation and known limitations
 
-Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, lifecycle validation, solid and sensor contact events, persisted/removed delivery, body-removal cache handling, collision-mask event filtering, callback exceptions, reentrant/mutation rejection, multiple worlds, concurrent independent-world lifetimes, and scene integration. Normal and ASan/UBSan runs are required before claiming changes.
+Tests execute real Jolt simulation for gravity, fixed stepping, collision response, collision masks, raycasts, shapes, forces/impulses, fixed-pose and point-anchor constraints, enable/disable and removal, invalid constraint/body/point validation, automatic body-removal cleanup, lifecycle validation, solid and sensor contact events, persisted/removed delivery, body-removal cache handling, collision-mask event filtering, callback exceptions, reentrant/mutation rejection, multiple worlds, concurrent independent-world lifetimes, and scene integration. Normal and ASan/UBSan runs are required before claiming changes.
 
-Not yet implemented: constraints/joints, character controllers, mesh/height-field/terrain colliders, physics serialization, broad-phase optimization policy, multithreaded job system, deterministic cross-platform simulation guarantees, and automatic scene/prefab synchronization. Contact events do not expose contact impulses, subshape IDs, custom validation filters, or persistent event queues.
+Not yet implemented: hinge/slider/gear/pulley and other advanced joint types, motors/limits/breakable constraints, character controllers, mesh/height-field/terrain colliders, physics serialization, broad-phase optimization policy, multithreaded job system, deterministic cross-platform simulation guarantees, and automatic scene/prefab synchronization. Contact events do not expose contact impulses, subshape IDs, custom validation filters, or persistent event queues.
 
 The current raycast returns the nearest hit and does not yet expose a surface-normal/filter-options API. No hardware-specific physics performance claim is made.

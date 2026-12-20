@@ -15,7 +15,9 @@ namespace sakura::physics {
 
 using EntityId = std::uint64_t;
 using BodyId = std::uint64_t;
+using ConstraintId = std::uint64_t;
 inline constexpr BodyId invalid_body = 0;
+inline constexpr ConstraintId invalid_constraint = 0;
 inline constexpr EntityId invalid_entity = std::numeric_limits<EntityId>::max();
 
 enum class BodyType {
@@ -131,6 +133,21 @@ class World {
 
   BodyId body_for_entity(EntityId entity) const noexcept;
   EntityId entity_for_body(BodyId body) const noexcept;
+
+  // Fixed constraints weld the bodies' current relative pose. Point constraints
+  // keep two explicit world-space attachment points coincident. At least one
+  // connected body must be dynamic. Constraints do not disable body collisions.
+  ConstraintId add_fixed_constraint(BodyId body1, BodyId body2, bool enabled = true);
+  ConstraintId add_point_constraint(BodyId body1, BodyId body2,
+                                    const glm::vec3& world_point, bool enabled = true);
+  ConstraintId add_point_constraint(BodyId body1, BodyId body2,
+                                    const glm::vec3& point1, const glm::vec3& point2,
+                                    bool enabled = true);
+  bool remove_constraint(ConstraintId constraint);
+  bool contains_constraint(ConstraintId constraint) const;
+  std::size_t constraint_count() const noexcept;
+  void set_constraint_enabled(ConstraintId constraint, bool enabled);
+  bool constraint_enabled(ConstraintId constraint) const;
 
   Transform transform(BodyId body) const;
   void set_transform(BodyId body, const Transform& transform);

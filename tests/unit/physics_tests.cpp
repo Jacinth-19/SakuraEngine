@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <future>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -149,6 +150,111 @@ void collision_and_collision_masks() {
   const auto filtered_ball_body = filtered.add_body(filtered_ball);
   filtered.step_fixed(120);
   SAKURA_CHECK(filtered.transform(filtered_ball_body).position.y < 0.0F);
+}
+
+void fixed_constraints_and_validation() {
+  World world(glm::vec3(0.0F));
+  auto first = body(400, Shape::sphere(0.5F));
+  first.collision_mask = 0;
+  const auto first_id = world.add_body(first);
+  auto second = body(401, Shape::sphere(0.5F));
+  second.position = glm::vec3(2.0F, 0.0F, 0.0F);
+  second.collision_mask = 0;
+  const auto second_id = world.add_body(second);
+
+  const auto constraint = world.add_fixed_constraint(first_id, second_id);
+  SAKURA_CHECK(constraint != sakura::physics::invalid_constraint);
+  SAKURA_CHECK(world.contains_constraint(constraint));
+  SAKURA_CHECK(world.constraint_count() == 1U);
+  SAKURA_CHECK(world.constraint_enabled(constraint));
+  SAKURA_CHECK(physics_error_from([&] { (void)world.add_fixed_constraint(first_id, first_id); }));
+  SAKURA_CHECK(physics_error_from([&] {
+    (void)world.add_fixed_constraint(sakura::physics::invalid_body, second_id);
+  }));
+  SAKURA_CHECK(world.constraint_count() == 1U);
+
+  world.set_linear_velocity(first_id, glm::vec3(1.0F, 0.0F, 0.0F));
+  world.step_fixed(60);
+  const auto first_transform = world.transform(first_id);
+  const auto second_transform = world.transform(second_id);
+  SAKURA_CHECK(second_transform.position.x > 0.1F);
+  SAKURA_CHECK(near((first_transform.position - second_transform.position).x, -2.0F, 0.3F));
+  SAKURA_CHECK(near((first_transform.position - second_transform.position).y, 0.0F, 0.3F));
+  SAKURA_CHECK(near((first_transform.position - second_transform.position).z, 0.0F, 0.3F));
+
+  world.set_constraint_enabled(constraint, false);
+  SAKURA_CHECK(!world.constraint_enabled(constraint));
+  world.set_linear_velocity(first_id, glm::vec3(1.0F, 0.0F, 0.0F));
+  world.set_linear_velocity(second_id, glm::vec3(-1.0F, 0.0F, 0.0F));
+  world.step_fixed(30);
+  const auto separated = world.transform(first_id).position -
+                         world.transform(second_id).position;
+  SAKURA_CHECK(std::abs(separated.x + 2.0F) > 0.1F);
+  SAKURA_CHECK(world.remove_constraint(constraint));
+  SAKURA_CHECK(!world.contains_constraint(constraint));
+  SAKURA_CHECK(world.constraint_count() == 0U);
+  SAKURA_CHECK(!world.remove_constraint(constraint));
+  SAKURA_CHECK(physics_error_from([&] { world.set_constraint_enabled(constraint, true); }));
+
+  auto static_first = body(402, Shape::sphere(0.5F));
+  static_first.type = BodyType::Static;
+  const auto static_first_id = world.add_body(static_first);
+  auto static_second = body(403, Shape::sphere(0.5F));
+  static_second.type = BodyType::Static;
+  const auto static_second_id = world.add_body(static_second);
+  SAKURA_CHECK(physics_error_from([&] {
+    (void)world.add_fixed_constraint(static_first_id, static_second_id);
+  }));
+  SAKURA_CHECK(physics_error_from([&] {
+    (void)world.add_point_constraint(static_first_id, static_second_id, glm::vec3(0.0F));
+  }));
+}
+
+void point_constraints_and_body_cleanup() {
+  World world(glm::vec3(0.0F));
+  auto first = body(410, Shape::sphere(0.5F));
+  first.collision_mask = 0;
+  const auto first_id = world.add_body(first);
+  auto second = body(411, Shape::sphere(0.5F));
+  second.position = glm::vec3(2.0F, 0.0F, 0.0F);
+  second.collision_mask = 0;
+  const auto second_id = world.add_body(second);
+  const auto constraint = world.add_point_constraint(
+      first_id, second_id, glm::vec3(1.0F, 0.0F, 0.0F),
+      glm::vec3(1.0F, 0.0F, 0.0F));
+  SAKURA_CHECK(world.contains_constraint(constraint));
+  SAKURA_CHECK(physics_error_from([&] {
+    (void)world.add_point_constraint(first_id, second_id,
+                                     glm::vec3(std::numeric_limits<float>::quiet_NaN()));
+  }));
+
+  world.set_linear_velocity(first_id, glm::vec3(1.0F, 0.0F, 0.0F));
+  world.step_fixed(60);
+  const auto first_transform = world.transform(first_id);
+  const auto second_transform = world.transform(second_id);
+  const glm::vec3 first_anchor = first_transform.position +
+                                 first_transform.rotation * glm::vec3(1.0F, 0.0F, 0.0F);
+  const glm::vec3 second_anchor = second_transform.position +
+                                  second_transform.rotation * glm::vec3(-1.0F, 0.0F, 0.0F);
+  SAKURA_CHECK(glm::length(first_anchor - second_anchor) < 0.3F);
+
+  SAKURA_CHECK(world.remove_constraint(constraint));
+  const auto one_point = world.add_point_constraint(first_id, second_id, glm::vec3(1.0F, 0.0F, 0.0F));
+  SAKURA_CHECK(world.contains_constraint(one_point));
+  SAKURA_CHECK(world.remove_body(first_id));
+  SAKURA_CHECK(!world.contains_constraint(one_point));
+  SAKURA_CHECK(world.constraint_count() == 0U);
+  world.step_fixed(1);
+
+  {
+    World scoped(glm::vec3(0.0F));
+    auto scoped_first = body(420, Shape::sphere(0.5F));
+    const auto scoped_first_id = scoped.add_body(scoped_first);
+    auto scoped_second = body(421, Shape::sphere(0.5F));
+    scoped_second.position = glm::vec3(2.0F, 0.0F, 0.0F);
+    const auto scoped_second_id = scoped.add_body(scoped_second);
+    (void)scoped.add_fixed_constraint(scoped_first_id, scoped_second_id);
+  }
 }
 
 void contact_and_sensor_events() {
@@ -354,6 +460,10 @@ int main() {
   sakura::testing::run_test("physics raycast and transforms", raycast_and_transforms, failures);
   sakura::testing::run_test("physics collision and masks", collision_and_collision_masks, failures);
   sakura::testing::run_test("physics shapes forces and multiple worlds", shapes_forces_and_multiple_worlds, failures);
+  sakura::testing::run_test("physics fixed constraints and validation",
+                            fixed_constraints_and_validation, failures);
+  sakura::testing::run_test("physics point constraints and body cleanup",
+                            point_constraints_and_body_cleanup, failures);
   sakura::testing::run_test("physics contact and sensor events", contact_and_sensor_events, failures);
   sakura::testing::run_test("physics contact removal survives body removal",
                             contact_removal_survives_body_removal, failures);
