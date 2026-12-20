@@ -69,7 +69,8 @@ The immediate goal is a reliable, buildable foundation. Documentation and tests 
 - [x] Strict JSON codecs for all current audio/render components and deep-copy prefab support
 - [ ] Prefab asset serialization and asset GUID references
 - [ ] Physics constraints, character controllers, contact events and physics serialization
-- [ ] Gameplay movement/input systems and Lua scripting
+- [x] Input-driven MovementSystem with real Scene Transform updates and batch validation
+- [ ] Lua scripting and script lifecycle
 
 The initial scene and physics slices provide real runtime behavior with tests. Stable entity references, explicit scene bridging, safe lifecycle behavior, and documented limitations are required for the remaining systems.
 
@@ -127,6 +128,7 @@ A subsystem is complete only when all applicable criteria are true:
 - The editor currently edits existing Scene entities through a headless controller; entity creation/destruction commands, ImGui widgets, docking, gizmos, asset browsing, editor layouts, and a windowed viewport are not implemented.
 - The software renderer currently handles opaque indexed triangles, clipping/depth testing, nearest/linear textures, simple diffuse/unlit/multi-light/PBR shading, emissive colors, tone mapping, and sRGB output. Alpha blending, shadows, IBL, full PBR, stylized/atmosphere passes, complete post-processing, asset-backed textures, Scene light serialization, Vulkan/OpenGL backends, hardware presentation, and render graphs are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
+- Gameplay currently provides input-driven transform movement with external runtime settings; it does not provide collision-aware character controllers, gameplay component serialization, Lua scripting, or playable-game validation.
 - Skeletal animation, animation graphs, clip files, blending, retargeting, and animation editors are not implemented; only keyframed Transform animation is current.
 - No Vulkan/OpenGL renderer, visual ImGui editor, full asset pipeline, audio editor integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet. The implemented renderer is CPU-only and the editor is a headless data/controller slice.
 - Audio currently covers bounded incremental PCM16/float32 WAV streaming, mono/stereo buffers, PCM16 saving, mixing, spatialization, explicit default/null miniaudio devices, and an explicit Scene synchronization bridge; audible hardware playback remains unverified.
@@ -138,4 +140,4 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Next vertical slice
 
-The minimal real render/runtime vertical slice is complete: a mesh/camera/material path, a Scene integration test, and explicit validation limits. Completed follow-up slices include the headless real-Scene editor command controller, CPU texture/light/PBR/post-processing expansion, and current-component JSON/prefab serialization. The next gameplay slice is input-driven movement or Lua scripting; the Phase 2 Vulkan/device/swapchain/render-graph follow-up and later-phase work remain separate milestones.
+The minimal real render/runtime vertical slice is complete: a mesh/camera/material path, a Scene integration test, and explicit validation limits. Completed follow-up slices include the headless real-Scene editor command controller, CPU texture/light/PBR/post-processing expansion, and current-component JSON/prefab serialization. The next gameplay slice is a real Lua scripting/runtime bridge with Scene bindings and lifecycle tests; input-driven movement is implemented, while advanced physics and the Phase 2 Vulkan/device/swapchain/render-graph follow-up remain separate milestones.

@@ -34,6 +34,7 @@ add_subdirectory(modules/audio)
 add_subdirectory(modules/audio_scene)
 add_subdirectory(modules/renderer_scene)
 add_subdirectory(modules/editor)
+add_subdirectory(modules/gameplay)
 
 if(SAKURA_BUILD_EXAMPLES)
   add_subdirectory(examples)
