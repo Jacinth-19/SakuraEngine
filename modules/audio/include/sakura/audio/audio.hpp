@@ -37,6 +37,45 @@ struct AudioBuffer {
   void save_wav(const std::filesystem::path& path) const;
 };
 
+// Pull-based WAV playback with bounded native-frame caching. The stream does
+// not load the entire file and does not depend on miniaudio types. Calls must
+// be externally synchronized when a stream is shared between threads.
+class AudioStream {
+ public:
+  explicit AudioStream(const std::filesystem::path& path,
+                       std::size_t read_ahead_frames = 4096);
+  ~AudioStream();
+
+  AudioStream(const AudioStream&) = delete;
+  AudioStream& operator=(const AudioStream&) = delete;
+  AudioStream(AudioStream&&) = delete;
+  AudioStream& operator=(AudioStream&&) = delete;
+
+  std::uint32_t sample_rate() const noexcept;
+  std::uint32_t channels() const noexcept;
+  double duration() const noexcept;
+  double time() const noexcept;
+  bool finished() const noexcept;
+  bool looping() const noexcept;
+  void set_looping(bool looping);
+  void seek(double seconds);
+  void rewind();
+
+  // Reads interleaved float PCM at the requested output rate/channel count.
+  // The output is zero-filled first; the return value is the number of frames
+  // containing source samples. EOF and non-finite input are handled explicitly.
+  std::size_t read(float* output, std::size_t frame_count,
+                   std::uint32_t output_sample_rate, std::uint32_t output_channels);
+
+  std::size_t read_ahead_frames() const noexcept;
+  // Capacity of the native-frame cache; this never exceeds the read-ahead.
+  std::size_t buffered_frames() const noexcept;
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
 struct SourceSettings {
   bool looping{false};
   float volume{1.0F};
@@ -66,12 +105,17 @@ class AudioMixer {
   AudioMixer& operator=(AudioMixer&&) = delete;
 
   SourceId add_source(const AudioBuffer& buffer, const SourceSettings& settings = {});
+  // The mixer shares ownership of the stream. Stream reads are serialized by
+  // the mixer mutex; direct stream calls still require external synchronization.
+  SourceId add_stream_source(std::shared_ptr<AudioStream> stream,
+                             const SourceSettings& settings = {});
   bool remove_source(SourceId source);
   void clear() noexcept;
   std::size_t source_count() const noexcept;
 
   void set_source_volume(SourceId source, float volume);
   void set_source_position(SourceId source, const glm::vec3& position);
+  void set_source_settings(SourceId source, const SourceSettings& settings);
   void set_source_looping(SourceId source, bool looping);
   void set_source_playing(SourceId source, bool playing);
   void seek(SourceId source, double seconds);

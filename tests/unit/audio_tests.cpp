@@ -1,5 +1,6 @@
 #include "sakura/audio/audio.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -22,6 +24,7 @@ using sakura::audio::AudioBuffer;
 using sakura::audio::AudioDevice;
 using sakura::audio::AudioError;
 using sakura::audio::AudioMixer;
+using sakura::audio::AudioStream;
 using sakura::audio::DeviceConfig;
 using sakura::audio::Listener;
 using sakura::audio::SourceSettings;
@@ -460,6 +463,7 @@ void mixer_controls_and_validation() {
   SAKURA_CHECK(audio_error_from([] { AudioMixer invalid(4, 3); }));
 
   AudioMixer mixer(4, 1);
+  SAKURA_CHECK(audio_error_from([&] { (void)mixer.add_stream_source(nullptr); }));
   AudioBuffer buffer;
   buffer.sample_rate = 4;
   buffer.channels = 1;
@@ -484,6 +488,236 @@ void mixer_controls_and_validation() {
   SAKURA_CHECK(mixer.remove_source(source));
   SAKURA_CHECK(!mixer.remove_source(source));
   SAKURA_CHECK(audio_error_from([&] { (void)mixer.source_time(source); }));
+}
+
+void stream_pcm16_cache_eof_and_controls() {
+  const auto path = fixture_path("stream_pcm16");
+  AudioBuffer pcm;
+  pcm.sample_rate = 4;
+  pcm.channels = 1;
+  pcm.samples = {-1.0F, -0.5F, 0.0F, 0.5F, 1.0F};
+  pcm.save_wav(path);
+
+  {
+    AudioStream stream(path, 2);
+    SAKURA_CHECK(stream.sample_rate() == 4U);
+    SAKURA_CHECK(stream.channels() == 1U);
+    SAKURA_CHECK(near(static_cast<float>(stream.duration()), 1.25F));
+    SAKURA_CHECK(stream.read_ahead_frames() == 2U);
+    SAKURA_CHECK(stream.buffered_frames() == 2U);
+    SAKURA_CHECK(!stream.finished());
+
+    float output[8];
+    std::fill_n(output, 8, 42.0F);
+    const std::size_t count = stream.read(output, 8, 4, 1);
+    SAKURA_CHECK(count == 5U);
+    const float expected[] = {-1.0F, -0.5F, 0.0F, 0.5F, 1.0F};
+    for (std::size_t index = 0; index < 5; ++index) {
+      SAKURA_CHECK(near(output[index], expected[index], 0.0001F));
+    }
+    for (std::size_t index = 5; index < 8; ++index) {
+      SAKURA_CHECK(near(output[index], 0.0F));
+    }
+    SAKURA_CHECK(stream.finished());
+    SAKURA_CHECK(near(static_cast<float>(stream.time()), 1.25F));
+
+    std::fill_n(output, 8, 42.0F);
+    SAKURA_CHECK(stream.read(output, 8, 4, 1) == 0U);
+    for (const float sample : output) {
+      SAKURA_CHECK(near(sample, 0.0F));
+    }
+
+    stream.seek(0.5);
+    SAKURA_CHECK(!stream.finished());
+    float two[2] = {};
+    SAKURA_CHECK(stream.read(two, 2, 4, 1) == 2U);
+    SAKURA_CHECK(near(two[0], 0.0F));
+    SAKURA_CHECK(near(two[1], 0.5F, 0.0001F));
+    stream.rewind();
+    SAKURA_CHECK(near(static_cast<float>(stream.time()), 0.0F));
+    SAKURA_CHECK(!stream.finished());
+    SAKURA_CHECK(audio_error_from([&] { stream.seek(-1.0); }));
+    SAKURA_CHECK(audio_error_from([&] { stream.seek(2.0); }));
+    SAKURA_CHECK(audio_error_from([&] { stream.seek(std::numeric_limits<double>::quiet_NaN()); }));
+    SAKURA_CHECK(audio_error_from([&] { (void)stream.read(nullptr, 1, 4, 1); }));
+    SAKURA_CHECK(audio_error_from([&] { (void)stream.read(output, 1, 0, 1); }));
+    SAKURA_CHECK(audio_error_from([&] { (void)stream.read(output, 1, 4, 3); }));
+    SAKURA_CHECK(stream.read(nullptr, 0, 4, 1) == 0U);
+
+    stream.set_looping(true);
+    stream.seek(stream.duration());
+    SAKURA_CHECK(near(static_cast<float>(stream.time()), 0.0F));
+    float looped[6] = {};
+    SAKURA_CHECK(stream.read(looped, 6, 4, 1) == 6U);
+    for (std::size_t index = 0; index < 5; ++index) {
+      SAKURA_CHECK(near(looped[index], expected[index], 0.0001F));
+    }
+    SAKURA_CHECK(near(looped[5], expected[0], 0.0001F));
+    SAKURA_CHECK(!stream.finished());
+    stream.set_looping(false);
+    stream.seek(stream.duration());
+    SAKURA_CHECK(stream.finished());
+    stream.set_looping(true);
+    SAKURA_CHECK(!stream.finished());
+    SAKURA_CHECK(near(static_cast<float>(stream.time()), 0.0F));
+  }
+  std::filesystem::remove(path);
+
+  const auto missing = fixture_path("stream_missing");
+  SAKURA_CHECK(audio_error_from([&] { AudioStream stream(missing); }));
+  const auto invalid = fixture_path("stream_zero_cache");
+  pcm.save_wav(invalid);
+  SAKURA_CHECK(audio_error_from([&] { AudioStream stream(invalid, 0); }));
+  std::filesystem::remove(invalid);
+}
+
+void stream_float_resampling_matches_buffer() {
+  const auto path = fixture_path("stream_float32");
+  const Bytes wav = make_riff(
+      {make_chunk("fmt ", make_fmt(3, 2, 4, 32)),
+       make_chunk("data ", float_samples({0.0F, 1.0F, 1.0F, 0.0F, -1.0F, -1.0F}))});
+  write_fixture(path, wav);
+  const AudioBuffer loaded = AudioBuffer::load_wav(path);
+
+  {
+    AudioStream direct(path, 1);  // One native frame per cache chunk.
+    direct.set_looping(true);
+    float output[12] = {};
+    SAKURA_CHECK(direct.read(output, 6, 8, 2) == 6U);
+    const float expected[] = {0.0F, 1.0F, 0.5F, 0.5F, 1.0F, 0.0F,
+                              0.0F, -0.5F, -1.0F, -1.0F, -0.5F, 0.0F};
+    for (std::size_t index = 0; index < 12; ++index) {
+      SAKURA_CHECK(near(output[index], expected[index], 0.0002F));
+    }
+
+    direct.rewind();
+    float mono[3] = {};
+    SAKURA_CHECK(direct.read(mono, 3, 4, 1) == 3U);
+    SAKURA_CHECK(near(mono[0], 0.5F));
+    SAKURA_CHECK(near(mono[1], 0.5F));
+    SAKURA_CHECK(near(mono[2], -1.0F));
+  }
+
+  {
+    SourceSettings looping;
+    looping.looping = true;
+    AudioMixer buffered_mixer(8, 2);
+    (void)buffered_mixer.add_source(loaded, looping);
+    const auto expected = buffered_mixer.render(8);
+    AudioMixer streamed_mixer(8, 2);
+    auto stream = std::make_shared<AudioStream>(path, 1);
+    const auto source = streamed_mixer.add_stream_source(stream, looping);
+    const auto actual = streamed_mixer.render(8);
+    SAKURA_CHECK(actual.size() == expected.size());
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+      SAKURA_CHECK(near(actual[index], expected[index], 0.0002F));
+    }
+    SAKURA_CHECK(near(static_cast<float>(streamed_mixer.source_time(source)), 0.25F, 0.0001F));
+    SAKURA_CHECK(streamed_mixer.source_playing(source));
+  }
+  std::filesystem::remove(path);
+}
+
+void stream_mixer_null_device_and_errors() {
+  const auto path = fixture_path("stream_mixer");
+  AudioBuffer pcm;
+  pcm.sample_rate = 4;
+  pcm.channels = 1;
+  pcm.samples = {0.25F, 0.25F, 0.25F, 0.25F};
+  pcm.save_wav(path);
+
+  {
+    auto stream = std::make_shared<AudioStream>(path, 2);
+    AudioMixer mixer(4, 1);
+    SourceSettings looping;
+    looping.looping = true;
+    const auto source = mixer.add_stream_source(stream, looping);
+    SAKURA_CHECK(mixer.source_count() == 1U);
+    SAKURA_CHECK(stream.use_count() == 2U);
+
+    mixer.set_source_playing(source, false);
+    const auto paused = mixer.render(2);
+    SAKURA_CHECK(near(paused[0], 0.0F));
+    SAKURA_CHECK(near(paused[1], 0.0F));
+    SAKURA_CHECK(near(static_cast<float>(mixer.source_time(source)), 0.0F));
+    mixer.set_source_playing(source, true);
+    const auto rendered = mixer.render(2);
+    SAKURA_CHECK(near(rendered[0], 0.25F, 0.0001F));
+    SAKURA_CHECK(near(rendered[1], 0.25F, 0.0001F));
+    mixer.set_source_looping(source, false);
+    mixer.seek(source, 0.25);
+    SAKURA_CHECK(near(static_cast<float>(mixer.source_time(source)), 0.25F));
+
+    DeviceConfig config;
+    config.backend = AudioBackend::Null;
+    config.sample_rate = 4;
+    config.channels = 1;
+    config.frames_per_buffer = 2;
+    AudioDevice device(mixer, config);
+    device.start();
+    SAKURA_CHECK(device.running());
+    for (int attempt = 0;
+         attempt < 200 && std::abs(mixer.source_time(source) - 0.25) < 0.000001; ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    device.stop();
+    SAKURA_CHECK(!device.running());
+    SAKURA_CHECK(std::abs(mixer.source_time(source) - 0.25) >= 0.000001);
+    SAKURA_CHECK(mixer.remove_source(source));
+    SAKURA_CHECK(stream.use_count() == 1U);
+  }
+
+  {
+    auto stream = std::make_shared<AudioStream>(path, 2);
+    AudioMixer mixer(4, 1);
+    const auto source = mixer.add_stream_source(stream);
+    const auto output = mixer.render(8);
+    SAKURA_CHECK(output.size() == 8U);
+    for (std::size_t index = 0; index < 4; ++index) {
+      SAKURA_CHECK(near(output[index], 0.25F, 0.0001F));
+    }
+    for (std::size_t index = 4; index < 8; ++index) {
+      SAKURA_CHECK(near(output[index], 0.0F));
+    }
+    SAKURA_CHECK(!mixer.source_playing(source));
+    SAKURA_CHECK(near(static_cast<float>(mixer.source_time(source)), 1.0F));
+    mixer.set_source_playing(source, true);
+    const auto restarted = mixer.render(1);
+    SAKURA_CHECK(near(restarted[0], 0.25F, 0.0001F));
+    SAKURA_CHECK(mixer.source_playing(source));
+  }
+  std::filesystem::remove(path);
+
+  const auto truncated_path = fixture_path("stream_truncated");
+  const Bytes truncated_wav = make_riff(
+      {make_chunk("fmt ", make_fmt(3, 1, 4, 32)),
+       make_chunk("data ", float_samples({0.0F, 0.25F, 0.5F, 0.75F}))});
+  write_fixture(truncated_path, truncated_wav);
+  {
+    AudioStream stream(truncated_path, 2);
+    std::filesystem::resize_file(truncated_path, 46U);
+    float output[2] = {7.0F, 7.0F};
+    const double before = stream.time();
+    SAKURA_CHECK(audio_error_from([&] { (void)stream.read(output, 2, 4, 1); }));
+    SAKURA_CHECK(near(output[0], 0.0F));
+    SAKURA_CHECK(near(output[1], 0.0F));
+    SAKURA_CHECK(stream.time() == before);
+  }
+  std::filesystem::remove(truncated_path);
+
+  const auto nonfinite_path = fixture_path("stream_nonfinite");
+  const Bytes nonfinite_wav = make_riff(
+      {make_chunk("fmt ", make_fmt(3, 1, 4, 32)),
+       make_chunk("data ", float_samples({std::numeric_limits<float>::quiet_NaN()}))});
+  write_fixture(nonfinite_path, nonfinite_wav);
+  {
+    AudioStream stream(nonfinite_path, 1);
+    float output = 7.0F;
+    SAKURA_CHECK(audio_error_from([&] { (void)stream.read(&output, 1, 4, 1); }));
+    SAKURA_CHECK(near(output, 0.0F));
+    SAKURA_CHECK(near(static_cast<float>(stream.time()), 0.0F));
+  }
+  std::filesystem::remove(nonfinite_path);
 }
 
 void null_device_runs_real_callback() {
@@ -559,6 +793,12 @@ int main() {
                             listener_transforms_and_deterministic_volume, failures);
   sakura::testing::run_test("audio mixer controls and validation", mixer_controls_and_validation,
                             failures);
+  sakura::testing::run_test("audio stream PCM16 cache and EOF", stream_pcm16_cache_eof_and_controls,
+                            failures);
+  sakura::testing::run_test("audio stream float resampling and mixer parity",
+                            stream_float_resampling_matches_buffer, failures);
+  sakura::testing::run_test("audio stream mixer null device and errors",
+                            stream_mixer_null_device_and_errors, failures);
   sakura::testing::run_test("audio null device callback", null_device_runs_real_callback, failures);
   return failures == 0 ? 0 : 1;
 }

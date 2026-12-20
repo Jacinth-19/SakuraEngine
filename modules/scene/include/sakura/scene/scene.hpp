@@ -106,8 +106,9 @@ class Scene {
   const std::string& name() const noexcept;
   void set_name(std::string name);
 
-  // Current JSON format serializes Name, Transform and Parent references. If
-  // another component type is present, serialization fails instead of dropping it.
+  // Current JSON format serializes Name, Transform, Parent references, and
+  // declarative AudioSource/AudioListener data. If another component type is
+  // present, serialization fails instead of dropping it.
   Json to_json() const;
   static Scene from_json(const Json& root);
   void save(const std::filesystem::path& path) const;
@@ -120,7 +121,9 @@ class Scene {
 
   template <typename T>
   void track_component() {
-    if constexpr (std::is_same_v<T, Name> || std::is_same_v<T, Transform> || std::is_same_v<T, Parent>) {
+    if constexpr (std::is_same_v<T, Name> || std::is_same_v<T, Transform> ||
+                  std::is_same_v<T, Parent> || std::is_same_v<T, AudioSource> ||
+                  std::is_same_v<T, AudioListener>) {
       return;
     } else {
       component_presence_.try_emplace(

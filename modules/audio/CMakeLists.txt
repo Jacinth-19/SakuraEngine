@@ -1,5 +1,6 @@
 add_library(SakuraAudio
   src/wav.cpp
+  src/stream.cpp
   src/mixer.cpp
   src/device.cpp
 )

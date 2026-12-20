@@ -146,6 +146,65 @@ Json transform_to_json(const Transform& transform) {
           {"scale", vec3_to_json(transform.scale)}};
 }
 
+bool parse_bool(const Json& value, const char* field) {
+  if (!value.is_boolean()) {
+    throw SceneError(std::string(field) + " must be a boolean");
+  }
+  return value.get<bool>();
+}
+
+void validate_audio_source(const AudioSource& source) {
+  if (!std::isfinite(source.volume) || source.volume < 0.0F || source.volume > 1.0F ||
+      !std::isfinite(source.reference_distance) || source.reference_distance <= 0.0F ||
+      !std::isfinite(source.max_distance) || source.max_distance < source.reference_distance ||
+      !std::isfinite(source.rolloff) || source.rolloff < 0.0F) {
+    throw SceneError("audio source settings must be finite and have valid gain/distance ranges");
+  }
+}
+
+AudioSource parse_audio_source(const Json& value) {
+  require_object(value, "entity audio_source");
+  reject_unknown_fields(value,
+                        {"clip_path", "looping", "playing", "volume", "reference_distance",
+                         "max_distance", "rolloff"},
+                        "audio_source");
+  AudioSource source;
+  if (!value.at("clip_path").is_string()) {
+    throw SceneError("audio_source.clip_path must be a string");
+  }
+  source.clip_path = value.at("clip_path").get<std::string>();
+  source.looping = parse_bool(value.at("looping"), "audio_source.looping");
+  source.playing = parse_bool(value.at("playing"), "audio_source.playing");
+  source.volume = parse_float(value.at("volume"), "audio_source.volume");
+  source.reference_distance =
+      parse_float(value.at("reference_distance"), "audio_source.reference_distance");
+  source.max_distance = parse_float(value.at("max_distance"), "audio_source.max_distance");
+  source.rolloff = parse_float(value.at("rolloff"), "audio_source.rolloff");
+  validate_audio_source(source);
+  return source;
+}
+
+Json audio_source_to_json(const AudioSource& source) {
+  validate_audio_source(source);
+  return {{"clip_path", source.clip_path},
+          {"looping", source.looping},
+          {"playing", source.playing},
+          {"volume", source.volume},
+          {"reference_distance", source.reference_distance},
+          {"max_distance", source.max_distance},
+          {"rolloff", source.rolloff}};
+}
+
+AudioListener parse_audio_listener(const Json& value) {
+  require_object(value, "entity audio_listener");
+  reject_unknown_fields(value, {"active"}, "audio_listener");
+  return AudioListener{parse_bool(value.at("active"), "audio_listener.active")};
+}
+
+Json audio_listener_to_json(const AudioListener& listener) {
+  return {{"active", listener.active}};
+}
+
 }  // namespace
 
 Scene::Scene() : name_("Untitled") {}
@@ -341,6 +400,12 @@ Scene::Json Scene::to_json() const {
         }
         item["parent"] = static_cast<std::uint64_t>(entt::to_integral(parent->value));
       }
+      if (const auto* source = registry_.try_get<AudioSource>(entity); source != nullptr) {
+        item["audio_source"] = audio_source_to_json(*source);
+      }
+      if (const auto* listener = registry_.try_get<AudioListener>(entity); listener != nullptr) {
+        item["audio_listener"] = audio_listener_to_json(*listener);
+      }
       root["entities"].push_back(std::move(item));
     }
   }
@@ -374,7 +439,8 @@ Scene Scene::from_json(const Json& root) {
     std::vector<PendingParent> pending_parents;
     for (const auto& item : entity_array) {
       require_object(item, "scene entity");
-      reject_unknown_fields(item, {"id", "name", "transform", "parent"}, "entity");
+      reject_unknown_fields(item, {"id", "name", "transform", "parent", "audio_source", "audio_listener"},
+                            "entity");
       const auto requested = parse_entity_id(item.at("id"));
       if (!seen.insert(entt::to_integral(requested)).second) {
         throw SceneError("duplicate entity identifier in scene JSON");
@@ -396,6 +462,12 @@ Scene Scene::from_json(const Json& root) {
         transform.rotation = parse_quaternion(transform_json.at("rotation"));
         transform.scale = parse_vec3(transform_json.at("scale"), "transform.scale");
         scene.add_component<Transform>(entity, std::move(transform));
+      }
+      if (item.contains("audio_source")) {
+        scene.add_component<AudioSource>(entity, parse_audio_source(item.at("audio_source")));
+      }
+      if (item.contains("audio_listener")) {
+        scene.add_component<AudioListener>(entity, parse_audio_listener(item.at("audio_listener")));
       }
       if (item.contains("parent")) {
         pending_parents.push_back({entity, parse_entity_id(item.at("parent"))});

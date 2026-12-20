@@ -147,6 +147,12 @@ Entity PrefabLibrary::instantiate_impl(Scene& target,
     if (source.has_component<Transform>(source_entity)) {
       target.add_component<Transform>(destination, source.get_component<Transform>(source_entity));
     }
+    if (source.has_component<AudioSource>(source_entity)) {
+      target.add_component<AudioSource>(destination, source.get_component<AudioSource>(source_entity));
+    }
+    if (source.has_component<AudioListener>(source_entity)) {
+      target.add_component<AudioListener>(destination, source.get_component<AudioListener>(source_entity));
+    }
   }
 
   for (const auto source_entity : source.entities()) {

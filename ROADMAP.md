@@ -61,17 +61,19 @@ The initial scene and physics slices provide real runtime behavior with tests. S
 
 ## Phase 6 — Advanced systems
 
-**Status: In progress — initial keyframed Transform animation and audio mixing/device slices implemented; remaining systems planned**
+**Status: In progress — initial keyframed Transform animation, audio streaming/mixing/device, and audio–Scene bridge slices implemented; remaining systems planned**
 
 - [x] Keyframed position/rotation/scale clips with interpolation and validation
 - [x] Looping, non-looping completion, scrubbing and real Scene transform write-back
 - [x] Mono/stereo PCM buffers, strict WAV I/O, resampling, looping, gain and listener spatialization
 - [x] Explicit default/null miniaudio device backends; null callback tested, hardware validation pending
+- [x] Incremental PCM16/float32 WAV streaming with bounded caches and lifecycle/error tests
+- [x] Declarative Scene audio source/listener components, JSON/prefab support, and explicit synchronization bridge
 - [ ] Skeletal bones/skinning, animation graphs, blending and retargeting
-- [ ] Audio streaming, scene/editor integration and verified audible hardware playback
+- [ ] Audio editor integration, asset resolution, playable examples and verified audible hardware playback
 - [ ] VFX, runtime UI, shader graph and their visual editors
 
-Visual tools must produce runtime-compatible data. The initial animation slice does not claim skeletal animation or editor support. The audio slice does not claim streaming, scene/editor integration, or audible hardware validation.
+Visual tools must produce runtime-compatible data. The initial animation slice does not claim skeletal animation or editor support. The audio streaming and audio–Scene bridge slices do not claim editor integration, asset resolution, playable examples, or audible hardware validation.
 
 ## Phase 7 — AI and networking
 
@@ -106,12 +108,12 @@ A subsystem is complete only when all applicable criteria are true:
 
 ## Known limitations at the current milestone
 
-- The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab, Jolt physics, keyframed Transform animation, and audio WAV/mixer/device slices.
-- Scene JSON currently serializes Name, Transform, and Parent; prefab files, arbitrary component codecs, and asset references are not implemented.
+- The implemented scope is the Phase 1 core plus initial SakuraScene hierarchy/in-memory-prefab and declarative audio components, Jolt physics, keyframed Transform animation, and audio WAV/streaming/mixer/device and audio–Scene bridge slices.
+- Scene JSON currently serializes Name, Transform, Parent, and declarative AudioSource/AudioListener data; prefab files, arbitrary component codecs, and asset GUID references are not implemented.
 - Physics currently supports rigid bodies, box/sphere/capsule shapes, collision masks, fixed stepping, forces/impulses, and raycasts; constraints, character controllers, contact events, physics serialization, automatic scene synchronization, and multithreaded stepping are not implemented.
 - Skeletal animation, animation graphs, clip files, blending, retargeting, and animation editors are not implemented; only keyframed Transform animation is current.
-- No Vulkan/OpenGL renderer, editor, full asset pipeline, audio streaming/scene integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
-- Audio currently covers mono/stereo buffers, PCM16/float32 WAV loading, PCM16 saving, mixing, spatialization, and explicit default/null miniaudio devices; audible hardware playback remains unverified.
+- No Vulkan/OpenGL renderer, editor, full asset pipeline, audio editor integration, Lua scripting, UI, VFX, AI, networking, agent server, or game packager exists yet.
+- Audio currently covers bounded incremental PCM16/float32 WAV streaming, mono/stereo buffers, PCM16 saving, mixing, spatialization, explicit default/null miniaudio devices, and an explicit Scene synchronization bridge; audible hardware playback remains unverified.
 - Local desktop execution remains unavailable in the headless sandbox; desktop GLFW execution requires a graphical session and platform development dependencies, while bare-metal/hardware validation is still pending.
 - Desktop window creation requires a graphical session and GLFW development dependencies.
 - No hardware rendering or screenshot validation has been performed.

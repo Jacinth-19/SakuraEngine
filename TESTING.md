@@ -33,19 +33,20 @@ ctest --test-dir build -R core_events --output-on-failure
 
 - **Core unit tests:** event publication/subscription/removal, input transitions, configuration round trips and errors, platform utilities, and logging behavior.
 - **Core integration tests:** application startup/update/stop using a real `IWindow` test implementation.
-- **Scene unit tests:** entity lifecycle, component validation, JSON validation, recycled identifiers, hierarchy cycles/detachment, nested prefabs, rollback, and unsupported-component handling.
+- **Scene unit tests:** entity lifecycle, component validation, JSON validation (including declarative audio components), recycled identifiers, hierarchy cycles/detachment, nested prefabs and audio-component copying, rollback, and unsupported-component handling.
 - **Scene integration tests:** real filesystem save, load, modification, and reload with stable entity IDs.
 - **Physics unit tests:** real Jolt body lifecycle/validation, gravity and fixed stepping, raycasts, transforms, collision response/masks, shapes, forces/impulses, multiple worlds, and concurrent independent-world lifetimes.
 - **Physics–scene integration:** full versioned entity-ID mapping, simulated transform write-back, and body cleanup after scene entity destruction.
 - **Animation unit/integration tests:** clip interpolation and validation, quaternion shortest-path sampling, looping/completion/scrubbing, optional-channel preservation, batch errors, and real Scene Transform write-back.
-- **Audio unit tests:** PCM generation and WAV round trips, strict malformed-RIFF rejection, IEEE-float32 loading, PCM16 extrema/clipping, resampling and loop-boundary interpolation, stereo/channel conversion, copied-buffer ownership, deterministic gain, listener transforms, spatialization, validation, device restart, and a real miniaudio null-backend callback. The null callback is not a physical playback test.
+- **Audio unit tests:** PCM generation and WAV round trips, strict malformed-RIFF rejection, IEEE-float32 loading, PCM16 extrema/clipping, bounded incremental stream reads, stream resampling/loop/seek/EOF and error handling, buffered/streamed mixer parity, stereo/channel conversion, copied-buffer ownership, deterministic gain, listener transforms, spatialization, validation, device restart, and real miniaudio null-backend callbacks for buffered and streamed sources. Null callbacks are not physical playback tests.
+- **Audio–Scene integration tests:** real WAV-backed source binding, Transform position and listener-rotation synchronization, pause/resume and EOF write-back, missing-replacement preservation, serialized-scene restoration, validation, and full recycled EnTT identifier handling.
 - **Optional desktop integration:** GLFW initialization, window creation, close requests, and real key/mouse/cursor callback translation only when windowing is enabled and a display is available. Otherwise the test is skipped with an explanation.
 
 The window test returns CTest's configured skip code (`77`) and prints the reason for a skip. CTest therefore reports it as **Skipped**, rather than as a passing window test. CI logs should still be reviewed for unexpected skips.
 
 ## Tests not yet implemented
 
-There are currently no renderer/Vulkan, prefab-asset-serialization, full component-codec, advanced-physics (constraints/character controllers/contact events), skeletal animation/animation graphs, audio streaming/hardware-playback, scripting, UI, networking, asset-pipeline, project-packaging, or screenshot tests. Their absence is a known limitation, not a successful validation. The implemented hierarchy, in-memory prefab, initial physics, transform-animation, and audio mixing/null-device scopes have the tests listed above.
+There are currently no renderer/Vulkan, prefab-asset-serialization, full component-codec, advanced-physics (constraints/character controllers/contact events), skeletal animation/animation graphs, audio-editor/hardware-playback, scripting, UI, networking, asset-pipeline, project-packaging, or screenshot tests. Their absence is a known limitation, not a successful validation. The implemented hierarchy, in-memory prefab, initial physics, transform-animation, audio streaming/mixing/null-device, and audio–Scene bridge scopes have the tests listed above.
 
 ## Adding tests
 

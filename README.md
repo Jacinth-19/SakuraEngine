@@ -10,7 +10,8 @@ Sakura Engine has tested vertical slices for:
 - **Scene:** EnTT entities, `Name`/`Transform`/`Parent` components, versioned JSON, parent hierarchies, and in-memory nested prefabs.
 - **Physics:** Jolt rigid bodies, shapes, collision masks, fixed stepping, forces, and raycasts.
 - **Animation:** keyframed Transform clips with interpolation, looping, scrubbing, and Scene write-back.
-- **Audio:** WAV input/output, mono/stereo mixing, resampling, looping, spatialization, and miniaudio playback backends.
+- **Audio:** incremental WAV streaming, WAV input/output, mono/stereo mixing, resampling, looping, spatialization, and miniaudio playback backends.
+- **Audio–Scene bridge:** declarative audio source/listener components, JSON persistence, prefab copying, and explicit mixer/Transform synchronization.
 
 The build and CTest pipeline is part of the foundation. Headless, integration, and sanitizer tests are verified. Desktop GLFW execution requires a graphical session and platform development packages. **Audible audio hardware playback has not been validated.**
 
@@ -22,7 +23,7 @@ The build and CTest pipeline is part of the foundation. Headless, integration, a
 
 ## Still planned
 
-The renderer, editor, prefab asset serialization/full component codecs, skeletal animation/animation graphs, audio streaming and scene/editor integration, scripting, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
+The renderer, editor, prefab asset serialization/full component codecs, skeletal animation/animation graphs, audio editor integration and playable audio examples, scripting, UI, VFX, AI, networking, agent protocol, and packaging pipeline are **not implemented yet**. The initial physics module does not yet include constraints, character controllers, physics serialization, or automatic scene synchronization. See [ROADMAP.md](ROADMAP.md) for the ordered plan and [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries.
 
 No claim in this repository should be read as validation of an unimplemented subsystem or of hardware that was not tested.
 
@@ -39,7 +40,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The headless option builds and tests the platform-independent core, scene, physics, transform-animation, and audio code without GLFW. Audio's null backend is testable headlessly; default hardware playback requires platform audio support. For a desktop build with window support, install the platform dependencies listed in [BUILDING.md](BUILDING.md) and omit that option.
+The headless option builds and tests the platform-independent core, scene, physics, transform-animation, audio streaming, and audio–Scene bridge code without GLFW. Audio's null backend is testable headlessly; default hardware playback requires platform audio support. For a desktop build with window support, install the platform dependencies listed in [BUILDING.md](BUILDING.md) and omit that option.
 
 ## Architecture at a glance
 
@@ -47,11 +48,12 @@ The headless option builds and tests the platform-independent core, scene, physi
 | --- | --- | --- |
 | SakuraCore | Lifecycle, logging, events, input, configuration, platform and window abstraction | Foundation implemented; tests in `tests/` |
 | SakuraRenderer | Vulkan/OpenGL rendering and render graph | Planned |
-| SakuraScene | EnTT entities, Name/Transform/Parent, JSON scenes, hierarchies and in-memory prefabs | Vertical slice implemented; prefab asset serialization planned |
+| SakuraScene | EnTT entities, Name/Transform/Parent and declarative audio components, JSON scenes, hierarchies and in-memory prefabs | Vertical slice implemented; prefab asset serialization planned |
 | SakuraEditor | Docked visual editor and runtime data editing | Planned |
 | SakuraPhysics | Jolt rigid bodies, collision masks, fixed stepping and raycasts | Initial implementation and tests; advanced features planned |
 | SakuraAnimation | Keyframed Transform clips, interpolation and Scene playback | Initial implementation and tests; skeletal animation/graphs planned |
-| SakuraAudio | WAV I/O, spatial mixing, and miniaudio playback | Initial slice and tests; hardware playback unverified |
+| SakuraAudio | Incremental WAV streaming, WAV I/O, spatial mixing, and miniaudio playback | Streaming/mixer tests pass; hardware playback unverified |
+| SakuraAudioScene | Declarative audio components bound to Scene transforms and a real mixer | Explicit bridge implemented and tested; editor integration planned |
 | SakuraScripting | Lua gameplay API and script lifecycle | Planned |
 | SakuraAssetPipeline | Import, GUIDs, caching and dependencies | Planned |
 | SakuraUI / SakuraVFX | Runtime UI and visual effects | Planned |

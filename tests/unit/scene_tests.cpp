@@ -1,12 +1,15 @@
 #include "sakura/scene/scene.hpp"
 #include "sakura/scene/prefab.hpp"
 
+#include <cmath>
 #include <string>
 
 #include "test_framework.hpp"
 
 namespace {
 
+using sakura::scene::AudioListener;
+using sakura::scene::AudioSource;
 using sakura::scene::Entity;
 using sakura::scene::Name;
 using sakura::scene::Scene;
@@ -16,6 +19,10 @@ using sakura::scene::Transform;
 struct CustomComponent {
   int value;
 };
+
+bool near(float actual, float expected, float tolerance = 0.0001F) {
+  return std::abs(actual - expected) <= tolerance;
+}
 
 sakura::scene::Entity find_named(const Scene& scene, const std::string& name) {
   for (const auto entity : scene.entities()) {
@@ -157,6 +164,11 @@ void prefab_instantiation_and_nested_prefabs() {
   Transform leaf_transform;
   leaf_transform.position = {3.0F, 4.0F, 5.0F};
   leaf_scene.add_component<Transform>(leaf_child, leaf_transform);
+  AudioSource leaf_audio;
+  leaf_audio.clip_path = "clips/leaf.wav";
+  leaf_audio.looping = true;
+  leaf_scene.add_component<AudioSource>(leaf_child, leaf_audio);
+  leaf_scene.add_component<AudioListener>(leaf_child, AudioListener{false});
   sakura::scene::Prefab leaf(std::move(leaf_scene), leaf_root);
 
   Scene assembly_scene("Assembly");
@@ -187,6 +199,9 @@ void prefab_instantiation_and_nested_prefabs() {
   SAKURA_CHECK(target.parent_of(instantiated_leaf) == mounted);
   SAKURA_CHECK(target.parent_of(instantiated_leaf_child) == instantiated_leaf);
   SAKURA_CHECK(target.get_component<Transform>(instantiated_leaf_child).position.x == 3.0F);
+  SAKURA_CHECK(target.get_component<AudioSource>(instantiated_leaf_child).clip_path == "clips/leaf.wav");
+  SAKURA_CHECK(target.get_component<AudioSource>(instantiated_leaf_child).looping);
+  SAKURA_CHECK(!target.get_component<AudioListener>(instantiated_leaf_child).active);
   SAKURA_CHECK(target.descendants_of(instance).size() == 3U);
 
   const auto second_instance = library.instantiate(target, "assembly");
@@ -252,6 +267,50 @@ void invalid_json_is_rejected() {
   SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_transform); }));
 }
 
+void audio_components_json_roundtrip() {
+  Scene scene("Audio components");
+  const auto entity = scene.create_entity("Audio");
+  scene.add_component<Transform>(entity);
+  AudioSource source;
+  source.clip_path = "clips/test.wav";
+  source.looping = true;
+  source.playing = false;
+  source.volume = 0.4F;
+  source.reference_distance = 2.0F;
+  source.max_distance = 20.0F;
+  source.rolloff = 1.5F;
+  scene.add_component<AudioSource>(entity, source);
+  scene.add_component<AudioListener>(entity, AudioListener{false});
+
+  const auto json = scene.to_json();
+  SAKURA_CHECK(json.at("version") == 1);
+  SAKURA_CHECK(json.at("entities")[0].at("audio_source").at("clip_path") == "clips/test.wav");
+  SAKURA_CHECK(json.at("entities")[0].at("audio_source").at("playing") == false);
+  SAKURA_CHECK(json.at("entities")[0].at("audio_listener").at("active") == false);
+
+  Scene loaded = Scene::from_json(json);
+  const auto restored = static_cast<Entity>(entt::to_integral(entity));
+  const auto& restored_source = loaded.get_component<AudioSource>(restored);
+  SAKURA_CHECK(restored_source.clip_path == "clips/test.wav");
+  SAKURA_CHECK(restored_source.looping);
+  SAKURA_CHECK(!restored_source.playing);
+  SAKURA_CHECK(near(restored_source.volume, 0.4F));
+  SAKURA_CHECK(near(restored_source.reference_distance, 2.0F));
+  SAKURA_CHECK(near(restored_source.max_distance, 20.0F));
+  SAKURA_CHECK(near(restored_source.rolloff, 1.5F));
+  SAKURA_CHECK(!loaded.get_component<AudioListener>(restored).active);
+
+  auto bad_gain = json;
+  bad_gain["entities"][0]["audio_source"]["volume"] = -0.1F;
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_gain); }));
+  auto bad_listener = json;
+  bad_listener["entities"][0]["audio_listener"]["active"] = "yes";
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(bad_listener); }));
+  auto unknown = json;
+  unknown["entities"][0]["audio_source"]["unexpected"] = true;
+  SAKURA_CHECK(scene_error_from([&] { (void)Scene::from_json(unknown); }));
+}
+
 void unsupported_components_are_not_dropped() {
   Scene scene("Custom component");
   const auto entity = scene.create_entity();
@@ -274,6 +333,7 @@ int main() {
   sakura::testing::run_test("scene prefab instantiation and nesting", prefab_instantiation_and_nested_prefabs, failures);
   sakura::testing::run_test("scene prefab failure rollback", prefab_cycles_and_failures_roll_back, failures);
   sakura::testing::run_test("scene invalid JSON", invalid_json_is_rejected, failures);
+  sakura::testing::run_test("scene audio component JSON", audio_components_json_roundtrip, failures);
   sakura::testing::run_test("scene unsupported components", unsupported_components_are_not_dropped, failures);
   return failures == 0 ? 0 : 1;
 }

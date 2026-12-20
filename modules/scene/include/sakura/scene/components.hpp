@@ -28,4 +28,23 @@ struct Transform {
   glm::vec3 scale{1.0F};
 };
 
+// Declarative audio data. Runtime AudioStream and mixer source handles belong
+// to the audio/scene bridge and are deliberately not part of this component.
+// clip_path is a string asset reference until the asset pipeline assigns GUIDs.
+struct AudioSource {
+  std::string clip_path;
+  bool looping{false};
+  bool playing{true};
+  float volume{1.0F};
+  float reference_distance{1.0F};
+  float max_distance{100.0F};
+  float rolloff{1.0F};
+};
+
+// The listener pose is read from this entity's Transform. Inactive listeners
+// are ignored by the audio/scene synchronization bridge.
+struct AudioListener {
+  bool active{true};
+};
+
 }  // namespace sakura::scene
