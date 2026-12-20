@@ -52,6 +52,54 @@ class SkeletonClip {
   std::vector<BoneTrack> tracks_;
 };
 
+// TRS utilities shared by playback, blending, graphs, and retargeting.
+glm::mat4 compose_bone_transform(const BoneTransform& value);
+BoneTransform decompose_bone_transform(const glm::mat4& value);
+BoneTransform blend_bone_transforms(const BoneTransform& first,
+                                    const BoneTransform& second, float weight);
+
+// Samples every bone in a mesh. Tracked bones come from the clip; untracked
+// bones are decomposed from the mesh's current local pose. This path requires
+// untracked matrices to be representable as TRS without shear.
+std::vector<BoneTransform> sample_skeleton_pose(const SkeletonClip& clip,
+                                                const SkeletalMesh& mesh, float time);
+
+// Owns two clips and a normalized crossfade weight. Zero selects the first
+// clip and one selects the second. Evaluation does not advance either clip.
+class SkeletalClipBlender {
+ public:
+  SkeletalClipBlender(SkeletonClip first, SkeletonClip second);
+
+  void set_weight(float weight);
+  float weight() const noexcept;
+  const SkeletonClip& first_clip() const noexcept;
+  const SkeletonClip& second_clip() const noexcept;
+
+  std::vector<glm::mat4> evaluate(const SkeletalMesh& mesh, float first_time,
+                                  float second_time) const;
+  void apply(SkeletalMesh& mesh, float first_time, float second_time) const;
+
+ private:
+  SkeletonClip first_;
+  SkeletonClip second_;
+  float weight_{0.0F};
+};
+
+struct RetargetBinding {
+  std::string source_bone;
+  std::string target_bone;
+};
+
+// Copies clip tracks through an explicit source-to-target bone-name map.
+// Values remain in local TRS space; no automatic axis conversion, scale
+// compensation, or root-motion transfer is performed.
+class SkeletalRetargeter {
+ public:
+  SkeletonClip retarget(const SkeletonClip& clip, const SkeletalMesh& source,
+                        const SkeletalMesh& target,
+                        const std::vector<RetargetBinding>& bindings) const;
+};
+
 // Owns playback state for explicitly bound SkeletalMesh instances. A bound mesh
 // must not be moved or destroyed while it is bound; the animator does not own
 // or reset the mesh. The animator and bound meshes are not thread-safe.

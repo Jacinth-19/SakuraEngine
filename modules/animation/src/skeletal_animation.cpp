@@ -123,11 +123,6 @@ BoneTransform sample_track(const BoneTrack& track, float time, float duration) {
   return result;
 }
 
-glm::mat4 compose(const BoneTransform& value) {
-  return glm::translate(glm::mat4(1.0F), value.position) * glm::mat4_cast(value.rotation) *
-         glm::scale(glm::mat4(1.0F), value.scale);
-}
-
 bool affine(const glm::mat4& value) {
   return value[0][3] == 0.0F && value[1][3] == 0.0F &&
          value[2][3] == 0.0F && value[3][3] == 1.0F;
@@ -142,6 +137,126 @@ void validate_pose_matrix(const glm::mat4& value) {
 }
 
 }  // namespace
+
+glm::mat4 compose_bone_transform(const BoneTransform& value) {
+  validate_transform(value);
+  BoneTransform normalized_value = value;
+  normalized_value.rotation = normalized(normalized_value.rotation);
+  return glm::translate(glm::mat4(1.0F), normalized_value.position) *
+         glm::mat4_cast(normalized_value.rotation) *
+         glm::scale(glm::mat4(1.0F), normalized_value.scale);
+}
+
+BoneTransform decompose_bone_transform(const glm::mat4& value) {
+  validate_pose_matrix(value);
+  BoneTransform result;
+  result.position = glm::vec3(value[3].x, value[3].y, value[3].z);
+  const glm::vec3 columns[3] = {
+      glm::vec3(value[0].x, value[0].y, value[0].z),
+      glm::vec3(value[1].x, value[1].y, value[1].z),
+      glm::vec3(value[2].x, value[2].y, value[2].z),
+  };
+  float lengths[3] = {glm::length(columns[0]), glm::length(columns[1]),
+                      glm::length(columns[2])};
+  for (float length : lengths) {
+    if (!finite(length) || length <= 1.0e-12F) {
+      throw AnimationError("bone matrix has a degenerate basis");
+    }
+  }
+
+  glm::mat3 rotation(1.0F);
+  for (std::size_t index = 0; index < 3; ++index) {
+    rotation[index] = columns[index] / lengths[index];
+  }
+  for (std::size_t first = 0; first < 3; ++first) {
+    for (std::size_t second = first + 1; second < 3; ++second) {
+      if (std::abs(glm::dot(rotation[first], rotation[second])) > 1.0e-3F) {
+        throw AnimationError("bone matrix contains shear and cannot be represented as TRS");
+      }
+    }
+  }
+
+  result.scale = glm::vec3(lengths[0], lengths[1], lengths[2]);
+  if (glm::determinant(rotation) < 0.0F) {
+    // Choose a proper rotation and put the negative scale on X. This is one
+    // valid TRS representation of a matrix with a negative determinant.
+    result.scale.x = -result.scale.x;
+    rotation[0] = -rotation[0];
+  }
+  result.rotation = normalized(glm::quat_cast(rotation));
+  return result;
+}
+
+BoneTransform blend_bone_transforms(const BoneTransform& first,
+                                    const BoneTransform& second, float weight) {
+  if (!finite(weight) || weight < 0.0F || weight > 1.0F) {
+    throw AnimationError("bone blend weight must be finite and within [0, 1]");
+  }
+  validate_transform(first);
+  validate_transform(second);
+  BoneTransform a = first;
+  BoneTransform b = second;
+  a.rotation = normalized(a.rotation);
+  b.rotation = normalized(b.rotation);
+  if (weight == 0.0F) {
+    return a;
+  }
+  if (weight == 1.0F) {
+    return b;
+  }
+
+  BoneTransform result;
+  result.position = glm::mix(a.position, b.position, weight);
+  result.scale = glm::mix(a.scale, b.scale, weight);
+  glm::quat end = b.rotation;
+  if (glm::dot(a.rotation, end) < 0.0F) {
+    end = -end;
+  }
+  const glm::quat mixed = glm::mix(a.rotation, end, weight);
+  const float length_squared = glm::dot(mixed, mixed);
+  if (!finite(length_squared) || length_squared <= 1.0e-12F) {
+    throw AnimationError("bone rotations cannot be blended through a zero quaternion");
+  }
+  result.rotation = glm::normalize(mixed);
+  validate_transform(result);
+  return result;
+}
+
+std::vector<BoneTransform> sample_skeleton_pose(const SkeletonClip& clip,
+                                                const SkeletalMesh& mesh, float time) {
+  (void)clamped_time(time, clip.duration());
+  const auto& bones = mesh.bones();
+  const auto& fallback = mesh.local_pose();
+  if (fallback.size() != bones.size()) {
+    throw AnimationError("mesh has an inconsistent local pose");
+  }
+  std::unordered_map<std::string, std::size_t> bone_indices;
+  for (std::size_t index = 0; index < bones.size(); ++index) {
+    if (bones[index].name.empty() || !bone_indices.emplace(bones[index].name, index).second) {
+      throw AnimationError("skeletal animation requires unique, non-empty bone names");
+    }
+  }
+  std::unordered_map<std::string, const BoneTrack*> tracks;
+  for (const auto& track : clip.tracks()) {
+    if (bone_indices.find(track.bone_name) == bone_indices.end()) {
+      throw AnimationError("skeleton clip references a bone absent from the mesh");
+    }
+    if (!tracks.emplace(track.bone_name, &track).second) {
+      throw AnimationError("skeleton clip contains duplicate bone tracks");
+    }
+  }
+
+  std::vector<BoneTransform> result(bones.size());
+  for (std::size_t index = 0; index < bones.size(); ++index) {
+    const auto track = tracks.find(bones[index].name);
+    if (track == tracks.end()) {
+      result[index] = decompose_bone_transform(fallback[index]);
+    } else {
+      result[index] = sample_track(*track->second, time, clip.duration());
+    }
+  }
+  return result;
+}
 
 SkeletonClip::SkeletonClip(std::string name, float duration, bool looping)
     : name_(std::move(name)), duration_(duration), looping_(looping) {
@@ -209,6 +324,94 @@ BoneTransform SkeletonClip::sample(const std::string& bone_name, float time) con
   return sample_track(*it, time, duration_);
 }
 
+SkeletalClipBlender::SkeletalClipBlender(SkeletonClip first, SkeletonClip second)
+    : first_(std::move(first)), second_(std::move(second)) {}
+
+void SkeletalClipBlender::set_weight(float weight) {
+  if (!finite(weight) || weight < 0.0F || weight > 1.0F) {
+    throw AnimationError("clip blend weight must be finite and within [0, 1]");
+  }
+  weight_ = weight;
+}
+
+float SkeletalClipBlender::weight() const noexcept {
+  return weight_;
+}
+
+const SkeletonClip& SkeletalClipBlender::first_clip() const noexcept {
+  return first_;
+}
+
+const SkeletonClip& SkeletalClipBlender::second_clip() const noexcept {
+  return second_;
+}
+
+std::vector<glm::mat4> SkeletalClipBlender::evaluate(const SkeletalMesh& mesh,
+                                                     float first_time,
+                                                     float second_time) const {
+  const auto first_pose = sample_skeleton_pose(first_, mesh, first_time);
+  const auto second_pose = sample_skeleton_pose(second_, mesh, second_time);
+  if (first_pose.size() != second_pose.size()) {
+    throw AnimationError("cannot blend poses with different bone counts");
+  }
+  std::vector<glm::mat4> result(first_pose.size());
+  for (std::size_t index = 0; index < result.size(); ++index) {
+    result[index] = compose_bone_transform(
+        blend_bone_transforms(first_pose[index], second_pose[index], weight_));
+    validate_pose_matrix(result[index]);
+  }
+  return result;
+}
+
+void SkeletalClipBlender::apply(SkeletalMesh& mesh, float first_time,
+                                float second_time) const {
+  std::vector<glm::mat4> pose = evaluate(mesh, first_time, second_time);
+  mesh.set_pose(pose);
+}
+
+SkeletonClip SkeletalRetargeter::retarget(
+    const SkeletonClip& clip, const SkeletalMesh& source, const SkeletalMesh& target,
+    const std::vector<RetargetBinding>& bindings) const {
+  auto bone_names = [](const SkeletalMesh& mesh, const char* description) {
+    std::unordered_map<std::string, std::size_t> names;
+    for (const auto& bone : mesh.bones()) {
+      if (bone.name.empty() || !names.emplace(bone.name, 0).second) {
+        throw AnimationError(std::string(description) +
+                             " requires unique, non-empty bone names");
+      }
+    }
+    return names;
+  };
+  const auto source_names = bone_names(source, "source skeleton");
+  const auto target_names = bone_names(target, "target skeleton");
+  std::unordered_map<std::string, std::string> mapping;
+  std::unordered_map<std::string, std::string> reverse_mapping;
+  for (const auto& binding : bindings) {
+    if (binding.source_bone.empty() || binding.target_bone.empty() ||
+        source_names.find(binding.source_bone) == source_names.end() ||
+        target_names.find(binding.target_bone) == target_names.end()) {
+      throw AnimationError("retarget binding references an unknown or empty bone");
+    }
+    if (!mapping.emplace(binding.source_bone, binding.target_bone).second ||
+        !reverse_mapping.emplace(binding.target_bone, binding.source_bone).second) {
+      throw AnimationError("retarget bindings must be one-to-one");
+    }
+  }
+
+  SkeletonClip result(clip.name(), clip.duration(), clip.looping());
+  for (const auto& track : clip.tracks()) {
+    if (source_names.find(track.bone_name) == source_names.end()) {
+      throw AnimationError("source clip references a bone absent from the source mesh");
+    }
+    const auto mapped = mapping.find(track.bone_name);
+    if (mapped == mapping.end()) {
+      throw AnimationError("every source clip track requires a retarget binding");
+    }
+    result.set_track(mapped->second, track.keys);
+  }
+  return result;
+}
+
 SkeletalAnimator::Player& SkeletalAnimator::require_player(const SkeletalMesh& mesh) {
   const auto it = players_.find(&mesh);
   if (it == players_.end()) {
@@ -259,7 +462,7 @@ std::vector<glm::mat4> SkeletalAnimator::evaluate_pose(const Player& player,
     if (track == tracks.end()) {
       pose[index] = fallback[index];
     } else {
-      pose[index] = compose(sample_track(*track->second, time, player.clip.duration()));
+      pose[index] = compose_bone_transform(sample_track(*track->second, time, player.clip.duration()));
     }
     validate_pose_matrix(pose[index]);
   }

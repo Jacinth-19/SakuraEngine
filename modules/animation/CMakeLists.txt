@@ -2,6 +2,7 @@ add_library(SakuraAnimation
   src/animation.cpp
   src/skinning.cpp
   src/skeletal_animation.cpp
+  src/animation_graph.cpp
 )
 add_library(Sakura::Animation ALIAS SakuraAnimation)
 

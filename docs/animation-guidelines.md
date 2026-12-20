@@ -4,7 +4,7 @@
 
 `SakuraAnimation` implements keyframed `Transform` animation with real Scene integration. `AnimationClip` owns independent optional position, rotation, and scale tracks. `TransformAnimator` owns playback state for full EnTT entity identifiers and writes sampled values into actual `sakura::scene::Transform` components.
 
-It also provides a standalone CPU `SkeletalMesh` runtime in `sakura/animation/skinning.hpp` for bone hierarchies, inverse bind poses, weighted vertices, and transformed positions/normals. `SkeletalAnimator` in `sakura/animation/skeletal_animation.hpp` plays named bone TRS clips on an explicitly bound mesh. This is not a claim of animation graphs, retargeting, renderer integration, or visual editor support.
+It also provides a standalone CPU `SkeletalMesh` runtime in `sakura/animation/skinning.hpp` for bone hierarchies, inverse bind poses, weighted vertices, and transformed positions/normals. `SkeletalAnimator` in `sakura/animation/skeletal_animation.hpp` plays named bone TRS clips on an explicitly bound mesh. `SkeletalClipBlender`, `SkeletalRetargeter`, and `AnimationGraph` provide weighted crossfades, explicit bone-name retargeting, and timed graph transitions. These are not claims of automatic retargeting, Scene/renderer integration, or visual editor support.
 
 ## Clip rules
 
@@ -32,7 +32,7 @@ The animator requires every active target entity to exist and have a `Transform`
 
 A `SkinnedVertex` has a position, normal, and one to four `VertexInfluence` entries. Influence bone indices must be valid; weights must be finite and non-negative with a finite positive sum. Weights are normalized during evaluation, so zero-weight entries are allowed but an all-zero vertex is rejected. Linear blend skinning uses `world * inverse_bind`; positions use homogeneous transformation, and normals use the inverse transpose of the blended linear matrix followed by normalization. Bind and animated world matrices must be finite, affine, and invertible. Invalid poses and vertices throw `AnimationError`; validation failures leave the previous evaluated pose unchanged.
 
-`SkeletalMesh` is a CPU data runtime, not a Scene component or renderer resource. It does not own a Scene, animation clip, GPU buffer, or asset GUID. Skeletal clip playback, Scene/renderer bridge, clip files, graphs, blending between clips, retargeting, and editors remain separate work.
+`SkeletalMesh` is a CPU data runtime, not a Scene component or renderer resource. It does not own a Scene, animation clip, GPU buffer, or asset GUID. Skeletal playback, blending, explicit retargeting, and graphs are standalone paths; the Scene/renderer bridge, clip files, automatic retargeting, and editors remain separate work.
 
 ## Skeletal clip playback
 
@@ -42,6 +42,18 @@ A `SkinnedVertex` has a position, normal, and one to four `VertexInfluence` entr
 
 A bound mesh must outlive its animator binding and must not be moved or destroyed while bound. The animator does not own or reset the mesh and is not thread-safe. Each `SkeletalMesh::set_pose` call has validation rollback; the animator does not claim a transaction across multiple independently bound meshes.
 
+## Clip blending and retargeting
+
+`SkeletalClipBlender` owns two clips and a weight in `[0, 1]`; zero selects the first clip and one selects the second. `evaluate` samples both clips independently at the supplied times, blends position and scale linearly, and blends rotations with shortest-path normalized quaternion interpolation. Sparse tracks are supported: an untracked bone uses the bound mesh's current local pose, which must be decomposable as TRS without shear. Evaluation does not advance clip time. `apply` writes the blended pose to the mesh.
+
+`SkeletalRetargeter` copies a clip through an explicit one-to-one source-to-target bone-name map. Every source track must have a mapping, and every mapped name must exist on the corresponding mesh. Unmapped target bones remain untracked. Values stay in local TRS space: automatic axis conversion, scale compensation, root-motion transfer, and hierarchy-aware space conversion are not implemented.
+
+## Animation graphs
+
+`AnimationGraph` owns a named clip library and one playback state per explicitly bound mesh. `play` selects a clip at time zero. `transition_to` starts a linear crossfade over a finite, non-negative duration; zero duration selects the target immediately. A transition advances both clips, respects looping and non-looping completion, and finishes at the target clip. Starting a second transition while one is active is rejected; `play` can explicitly replace the state. `apply` evaluates without advancing time, and `update` advances all active states. `clear` removes bound states but retains the clip library.
+
+Graph and blender mesh bindings have the same lifetime and thread-safety rules as `SkeletalAnimator`. Graph evaluation requires untracked fallback matrices to be TRS-decomposable without shear. As with the animator, updates do not claim a transaction across multiple independently bound meshes.
+
 ## Scene and identifier integration
 
 Map `entt::to_integral(entity)` to `sakura::animation::EntityId`, preserving EnTT version bits. The animator does not own the Scene and does not serialize clips into the current `sakura.scene` format. Scene JSON and prefab asset serialization remain separate work.
@@ -50,6 +62,6 @@ The animator and `SkeletalMesh` are not thread-safe. External synchronization is
 
 ## Validation and limitations
 
-Tests execute interpolation, shortest-path quaternion sampling, malformed clip rejection, looping, non-looping completion, scrubbing/resume, optional-channel preservation, batch updates, missing-transform errors, and real Scene transform write-back. Skinning tests execute hierarchy and inverse-bind evaluation, normalized weighted blending, non-uniform-scale normal transformation, bind-pose reset, malformed hierarchy/vertex/pose rejection, and rollback after invalid poses. Skeletal playback tests execute named TRS sampling, quaternion interpolation, looping/completion, scrubbing, fallback-pose preservation, mesh binding, invalid-track rejection, and player replacement rollback. Normal and ASan/UBSan runs are required.
+Tests execute interpolation, shortest-path quaternion sampling, malformed clip rejection, looping, non-looping completion, scrubbing/resume, optional-channel preservation, batch updates, missing-transform errors, and real Scene transform write-back. Skinning tests execute hierarchy and inverse-bind evaluation, normalized weighted blending, non-uniform-scale normal transformation, bind-pose reset, malformed hierarchy/vertex/pose rejection, and rollback after invalid poses. Skeletal playback tests execute named TRS sampling, quaternion interpolation, looping/completion, scrubbing, fallback-pose preservation, mesh binding, invalid-track rejection, and player replacement rollback. Blending/retargeting tests execute TRS decomposition round trips, sparse crossfades, weight validation, explicit map validation, and retargeted playback. Graph tests execute named clip libraries, timed crossfades, completion, immediate transitions, sparse fallback preservation, and error rollback. Normal and ASan/UBSan runs are required.
 
-Not yet implemented: animation clips from files, animation graphs/state machines, blending between multiple skeletal clips, retargeting, root motion, events/callback tracks, compression, Scene/renderer skinning integration, and an animation editor. No hardware animation-performance claim is made.
+Not yet implemented: animation clips from files, automatic retargeting or axis conversion, root motion, events/callback tracks, compression, Scene/renderer skinning integration, and an animation editor. No hardware animation-performance claim is made.

@@ -16,9 +16,12 @@ using sakura::animation::AnimationError;
 using sakura::animation::Bone;
 using sakura::animation::BoneKeyframe;
 using sakura::animation::BoneTransform;
+using sakura::animation::RetargetBinding;
 using sakura::animation::SkeletonClip;
 using sakura::animation::SkeletalAnimator;
+using sakura::animation::SkeletalClipBlender;
 using sakura::animation::SkeletalMesh;
+using sakura::animation::SkeletalRetargeter;
 
 bool near(float actual, float expected, float tolerance = 0.0001F) {
   return std::abs(actual - expected) <= tolerance;
@@ -176,6 +179,73 @@ void skeletal_animation_validation_and_replacement() {
   SAKURA_CHECK(animation_error_from([&] { animator.play(duplicate_names, valid); }));
 }
 
+void skeletal_blending_decomposition_and_retargeting() {
+  const glm::mat4 original = glm::translate(glm::mat4(1.0F), glm::vec3(1.0F, 2.0F, 3.0F)) *
+                             glm::mat4_cast(glm::angleAxis(0.7F, glm::vec3(0.0F, 1.0F, 0.0F))) *
+                             glm::scale(glm::mat4(1.0F), glm::vec3(2.0F, 3.0F, 4.0F));
+  const auto decomposed = sakura::animation::decompose_bone_transform(original);
+  SAKURA_CHECK(near(sakura::animation::compose_bone_transform(decomposed), original));
+  const glm::mat4 negative_scale = glm::scale(glm::mat4(1.0F), glm::vec3(-2.0F, 3.0F, 4.0F));
+  SAKURA_CHECK(near(sakura::animation::compose_bone_transform(
+                        sakura::animation::decompose_bone_transform(negative_scale)),
+                    negative_scale));
+  glm::mat4 shear = glm::mat4(1.0F);
+  shear[1][0] = 0.5F;
+  SAKURA_CHECK(animation_error_from([&] {
+    (void)sakura::animation::decompose_bone_transform(shear);
+  }));
+
+  auto mesh = make_mesh();
+  SkeletonClip first("first", 1.0F, true);
+  first.set_track("root", {BoneKeyframe{0.0F, transform()},
+                           BoneKeyframe{1.0F, transform(glm::vec3(2.0F, 0.0F, 0.0F))}});
+  SkeletonClip second("second", 1.0F, true);
+  second.set_track("root", {BoneKeyframe{0.0F, transform(glm::vec3(2.0F, 0.0F, 0.0F))},
+                            BoneKeyframe{1.0F, transform(glm::vec3(4.0F, 0.0F, 0.0F))}});
+  second.set_track("child", {BoneKeyframe{0.0F, transform(glm::vec3(0.0F, 4.0F, 0.0F))},
+                             BoneKeyframe{1.0F, transform(glm::vec3(0.0F, 6.0F, 0.0F))}});
+  SkeletalClipBlender blender(first, second);
+  blender.set_weight(0.25F);
+  const auto blended = blender.evaluate(mesh, 0.0F, 0.0F);
+  SAKURA_CHECK(near(blended[0][3], glm::vec4(0.5F, 0.0F, 0.0F, 1.0F)));
+  // The first clip has no child track, so its fallback is the mesh's y=2 pose.
+  SAKURA_CHECK(near(blended[1][3], glm::vec4(0.0F, 2.5F, 0.0F, 1.0F)));
+  blender.apply(mesh, 0.0F, 0.0F);
+  SAKURA_CHECK(near(mesh.local_pose()[0][3], glm::vec4(0.5F, 0.0F, 0.0F, 1.0F)));
+  SAKURA_CHECK(animation_error_from([&] { blender.set_weight(1.1F); }));
+  SAKURA_CHECK(animation_error_from([&] {
+    blender.set_weight(std::numeric_limits<float>::quiet_NaN());
+  }));
+
+  auto target = SkeletalMesh({Bone{"hips", -1, glm::mat4(1.0F)},
+                              Bone{"spine", 0, translation(0.0F, 3.0F, 0.0F)}}, {});
+  SkeletalRetargeter retargeter;
+  const auto mapped = retargeter.retarget(
+      first, mesh, target, {RetargetBinding{"root", "hips"}});
+  // The source clip's only track is root; the target's other bone remains
+  // untracked and therefore uses its current pose during playback.
+  SAKURA_CHECK(mapped.has_track("hips"));
+  SAKURA_CHECK(!mapped.has_track("spine"));
+  SAKURA_CHECK(near(mapped.sample("hips", 1.0F).position, glm::vec3(2.0F, 0.0F, 0.0F)));
+  SkeletalAnimator target_animator;
+  target_animator.play(target, mapped);
+  target_animator.set_time(target, 1.0F);
+  target_animator.apply(target);
+  SAKURA_CHECK(near(target.local_pose()[0][3], glm::vec4(2.0F, 0.0F, 0.0F, 1.0F)));
+  SAKURA_CHECK(animation_error_from([&] {
+    (void)retargeter.retarget(first, mesh, target, {});
+  }));
+  SAKURA_CHECK(animation_error_from([&] {
+    (void)retargeter.retarget(first, mesh, target,
+                              {RetargetBinding{"root", "missing"}});
+  }));
+  SAKURA_CHECK(animation_error_from([&] {
+    (void)retargeter.retarget(first, mesh, target,
+                              {RetargetBinding{"root", "hips"},
+                               RetargetBinding{"root", "spine"}});
+  }));
+}
+
 }  // namespace
 
 int main() {
@@ -186,5 +256,7 @@ int main() {
                             skeletal_rotation_and_looping, failures);
   sakura::testing::run_test("skeletal animation validation and replacement",
                             skeletal_animation_validation_and_replacement, failures);
+  sakura::testing::run_test("skeletal blending decomposition and retargeting",
+                            skeletal_blending_decomposition_and_retargeting, failures);
   return failures == 0 ? 0 : 1;
 }
